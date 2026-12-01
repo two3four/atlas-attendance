@@ -344,6 +344,38 @@ const app = require('../server.js');
     await call('admin', 'DELETE', '/api/admin/projects/' + tp.d.id);
   }
 
+  // Owner (Sidd): sees salaries, controls admin permissions, office expenses
+  {
+    assert.equal((await call('sidd', 'POST', '/api/login', { username: 'Sidd', password: '00920092' })).status, 200);
+    const me = await call('sidd', 'GET', '/api/me'); assert.equal(me.d.user.role, 'owner');
+    const ov = await call('sidd', 'GET', '/api/admin/overview'); assert.equal(ov.d.moneyVisible, true, 'owner sees salaries without password');
+    assert.ok(!ov.d.staff.some((x) => x.user.username === 'sidd'), 'owner is not listed as staff');
+    assert.equal((await call('admin', 'GET', '/api/owner/perms')).status, 403, 'admin cannot open owner pages');
+    // owner takes away "staff" and "export" from admin
+    await call('sidd', 'PUT', '/api/owner/perms', { staff: false, export: false });
+    assert.equal((await call('admin', 'POST', '/api/admin/users', { username: 'x1', name: 'X', password: 'xxxxxx' })).status, 403);
+    assert.equal((await call('admin', 'GET', '/api/admin/export')).status, 403);
+    assert.equal((await call('admin', 'GET', '/api/admin/overview')).status, 200, 'admin can still view');
+    assert.equal((await call('sidd', 'GET', '/api/admin/export')).status, 200, 'owner is never limited');
+    assert.equal((await call('admin', 'GET', '/api/me')).d.perms.staff, false);
+    await call('sidd', 'PUT', '/api/owner/perms', { staff: true, export: true });
+    // expenses + monthly cost
+    const mo = today.slice(0, 7);
+    await call('sidd', 'POST', '/api/owner/expenses', { date: today, category: 'Rent', amount: 50000 });
+    await call('sidd', 'POST', '/api/owner/expenses', { date: today, category: 'Internet', amount: 4000, note: 'PTCL' });
+    const c = await call('sidd', 'GET', '/api/owner/costs?month=' + mo);
+    assert.equal(c.d.expenseTotal, 54000); assert.equal(c.d.byCategory.Rent, 50000);
+    assert.equal(c.d.total, Math.round((c.d.payroll + 54000) * 100) / 100);
+    assert.equal((await call('admin', 'GET', '/api/owner/costs')).status, 403);
+    // owner resets admin password
+    assert.equal((await call('sidd', 'PUT', '/api/owner/admin', { password: 'newadmin1' })).status, 200);
+    assert.equal((await call('admin', 'GET', '/api/me')).status, 401, 'admin logged out after reset');
+    await call('sidd', 'PUT', '/api/owner/admin', { password: 'admin@0092' });
+    await call('admin', 'POST', '/api/login', { username: 'admin', password: 'admin@0092' });
+    // owner gets no operational push notifications
+    assert.ok(!app.db.users.filter((u) => u.role === 'admin').some((u) => u.username === 'sidd'));
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

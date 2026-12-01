@@ -144,8 +144,12 @@ function setMe(r) {
   S.me = r.user; S.settings = r.settings; S.today = r.today;
   S.clockOffset = r.serverTime - Date.now();
   S.month = r.today.slice(0, 7);
-  S.tab = S.me.role === 'admin' ? 'dashboard' : 'today';
+  S.perms = r.perms || {};
+  S.tab = isMgr() ? 'dashboard' : 'today';
 }
+const isMgr = () => S.me && (S.me.role === 'admin' || S.me.role === 'owner');
+const isOwner = () => S.me && S.me.role === 'owner';
+const can = (perm) => isOwner() || !!(S.perms && S.perms[perm]);
 
 function renderLogin() {
   clearInterval(S.clockTimer); stopReminders();
@@ -184,15 +188,16 @@ async function logout() {
 
 /* ---------------- shell ---------------- */
 const USER_TABS = [['today', '⏱', 'Today'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
+const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
   document.title = 'Atlas Geo Attendance';
-  const tabs = S.me.role === 'admin' ? ADMIN_TABS : USER_TABS;
+  const tabs = isOwner() ? OWNER_TABS : S.me.role === 'admin' ? ADMIN_TABS : USER_TABS;
   $app.innerHTML = `
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
-      <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
+      <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${isOwner() ? 'Owner' : S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
       <button class="sm" id="logoutBtn">Log out</button>
     </header>
     <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}</button>`).join('')}</nav>
@@ -244,13 +249,13 @@ async function pushStatus() {
   return 'on';
 }
 async function askForNotifications(force = false) {
-  if (!S.me) return;
+  if (!S.me || (isOwner() && !force)) return;
   const st = await pushStatus();
   if (st === 'on' || st === 'unsupported') return;
   let later = false; try { later = sessionStorage.getItem('notifLater') === '1'; } catch {}
   if (later && !force) return;
   if (modalOpen() && !force) { setTimeout(askForNotifications, 5000); return; }
-  const who = S.me.role === 'admin'
+  const who = isMgr()
     ? 'late punch-ins, forgotten punch-outs, leave requests and reminders to update daily work'
     : 'your shift start, punch-in/out reminders, hourly work progress, count updates and leave decisions (nothing on your leave or off days)';
   openModal(`
@@ -285,7 +290,7 @@ async function notifCard() {
 /* =================================================================== */
 function stopReminders() { clearInterval(S.remindTimer); clearTimeout(S.remindFirst); S.remindTimer = null; }
 function startReminders() {
-  if (S.remindTimer) return;
+  if (S.remindTimer || isOwner()) return; // the owner doesn't get the day-to-day reminders
   const fn = S.me.role === 'admin' ? checkLateAlerts : checkHourly;
   S.remindFirst = setTimeout(fn, 2500);
   S.remindTimer = setInterval(fn, 60000);
@@ -505,7 +510,7 @@ async function renderView() {
   try {
     const views = {
       today: userToday, team: userTeam, leave: userLeave, history: userHistory, account: accountView,
-      dashboard: adminDashboard, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
+      dashboard: adminDashboard, owner: ownerView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
     };
     await views[S.tab](v);
   } catch (e) { v.innerHTML = `<div class="card notice bad">${esc(e.message)}</div>`; }
@@ -756,6 +761,8 @@ function bindPasswordCard(v) {
 /* ---------------- Salary privacy ---------------- */
 const HIDDEN = '<span class="hidden-money" title="Hidden">Rs ••••••</span>';
 function moneyBar(visible) {
+  if (isOwner()) return '';
+  if (!visible && !can('salaries')) return '<div class="money-bar small">🔒 Salaries are managed by the owner</div>';
   return visible
     ? `<div class="money-bar row between"><span class="small">🔓 Salaries are visible (hide automatically after 10 min)</span><button class="secondary sm" data-lock>Hide</button></div>`
     : `<div class="money-bar row between"><span class="small">🔒 Salary amounts are hidden</span><button class="sm" data-unlock>Show salaries</button></div>`;
@@ -1574,6 +1581,61 @@ function resetDay(u, date) {
   });
 }
 
+/* =================================================================== */
+/* OWNER (Sidd)                                                         */
+/* =================================================================== */
+const EXP_CATS = ['Rent', 'Electricity', 'Internet', 'Software', 'Equipment', 'Office supplies', 'Food & tea', 'Transport', 'Maintenance', 'Other'];
+async function ownerView(v) {
+  const [pm, c] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month)]);
+  const adm = pm.admins[0];
+  v.innerHTML = `
+    <div class="card">
+      <div class="row between"><h2 style="margin:0">💰 Office costs</h2>${monthPicker('o')}</div>
+      <div class="hero-row" style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:.7rem">
+        <div><div style="font-size:2rem;font-weight:800">${money(c.total)}</div><div class="small muted">total cost this month</div></div>
+      </div>
+      <div class="grid stats" style="margin-top:.6rem">
+        <div class="stat"><div class="v money">${money(c.payroll)}</div><div class="l">Salaries (net, after cuts)</div></div>
+        <div class="stat"><div class="v money">${money(c.expenseTotal)}</div><div class="l">Office expenses</div></div>
+      </div>
+      <h3 style="margin-top:1rem">Salaries</h3>
+      <table class="calc"><tbody>${c.staff.map((x) => `<tr><td>${esc(x.name)}</td><td class="small muted">${money(x.salary)}${x.deduction ? ` − ${money(x.deduction)}` : ''}</td><td class="money"><b>${money(x.net)}</b></td></tr>`).join('')}</tbody></table>
+      ${Object.keys(c.byCategory).length ? `<h3 style="margin-top:1rem">Expenses by type</h3><table class="calc"><tbody>${Object.entries(c.byCategory).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<tr><td>${esc(k)}</td><td class="money"><b>${money(a)}</b></td></tr>`).join('')}</tbody></table>` : ''}
+    </div>
+    <div class="card"><h2>➕ Add office expense</h2>
+      <form id="expForm"><div class="fields">
+        <div><label>Date</label><input type="date" name="date" value="${esc(S.month === S.today.slice(0, 7) ? S.today : S.month + '-01')}" required></div>
+        <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" inputmode="numeric" required></div>
+        <div class="full"><label>Type</label><input name="category" list="expCats" placeholder="e.g. Rent" required><datalist id="expCats">${EXP_CATS.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
+        <div class="full"><label>Note</label><input name="note" maxlength="200" placeholder="Optional"></div>
+      </div><div class="error" id="expErr"></div><button class="block" style="margin-top:.6rem">Add expense</button></form>
+      ${c.expenses.length ? `<ul class="list" style="margin-top:.6rem">${c.expenses.map((e) => `<li class="row between"><span><b>${money(e.amount)}</b> · ${esc(e.category)}<div class="small muted">${esc(fmtDate(e.date))}${e.note ? ' · ' + esc(e.note) : ''}</div></span><button class="ghost sm" style="color:var(--bad)" data-delexp="${e.id}">Delete</button></li>`).join('')}</ul>` : '<p class="small muted">No expenses recorded this month.</p>'}
+    </div>
+    <div class="card"><h2>🛡 What the admin can do</h2>
+      <p class="small muted" style="margin-top:0">Untick anything the admin should not be able to do. Changes apply straight away. You can always do everything.</p>
+      <div class="perm-list">${Object.entries(pm.labels).map(([k, label]) => `<label class="perm"><input type="checkbox" data-perm="${k}" ${pm.perms[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
+    </div>
+    ${adm ? `<div class="card"><h2>👤 Admin account</h2>
+      <div class="row between"><span>@${esc(adm.username)} · ${adm.active ? '<span class="pill present">active</span>' : '<span class="pill absent">blocked</span>'}</span>
+        <button class="secondary sm" id="admToggle">${adm.active ? 'Block login' : 'Allow login'}</button></div>
+      <form id="admPw" style="margin-top:.6rem"><label>Set a new admin password</label><input name="password" minlength="6" autocomplete="new-password" required>
+        <button class="block" style="margin-top:.5rem">Change admin password</button></form></div>` : ''}`;
+  bindMonthPicker(v, renderView);
+  const ef = v.querySelector('#expForm');
+  ef.onsubmit = (e) => { e.preventDefault(); withBtn(ef.querySelector('button'), async () => {
+    try { await api('/api/owner/expenses', { method: 'POST', body: formData(ef) }); toast('Expense added'); renderView(); }
+    catch (err) { v.querySelector('#expErr').textContent = err.message; }
+  }); };
+  v.querySelectorAll('[data-delexp]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/owner/expenses/' + b.dataset.delexp, { method: 'DELETE' }); toast('Deleted'); renderView(); }));
+  v.querySelectorAll('[data-perm]').forEach((c2) => c2.onchange = async () => {
+    try { await api('/api/owner/perms', { method: 'PUT', body: { [c2.dataset.perm]: c2.checked } }); toast(c2.checked ? 'Admin allowed' : 'Admin not allowed'); }
+    catch (e) { toast(e.message, true); c2.checked = !c2.checked; }
+  });
+  v.querySelector('#admToggle')?.addEventListener('click', (e) => withBtn(e.target, async () => { await api('/api/owner/admin', { method: 'PUT', body: { username: adm.username, active: !adm.active } }); toast(adm.active ? 'Admin login blocked' : 'Admin login allowed'); renderView(); }));
+  const ap = v.querySelector('#admPw');
+  if (ap) ap.onsubmit = (e) => { e.preventDefault(); withBtn(ap.querySelector('button'), async () => { await api('/api/owner/admin', { method: 'PUT', body: { username: adm.username, password: formData(ap).password } }); ap.reset(); toast('Admin password changed — admin must log in again'); }); };
+}
+
 async function adminSettings(v) {
   const [s, pi, mine] = await Promise.all([api('/api/admin/settings'), api('/api/admin/push/info', { method: 'POST' }), notifCard()]);
   const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
@@ -1581,7 +1643,7 @@ async function adminSettings(v) {
     ${mine}
     <div class="card"><h2>📲 Phone notifications – setup</h2>
       <p class="small" style="margin-top:0">Everyone is asked to allow notifications when they open the portal. Devices turned on:</p>
-      <ul class="list">${pi.people.map((p) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(p.name)}</b>${p.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</span>
+      <ul class="list">${pi.people.map((p) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(p.name)}</b>${p.role !== 'user' ? ` <span class="pill off">${esc(p.role)}</span>` : ''}</span>
         <span class="row" style="gap:.4rem">${p.devices ? `<span class="pill present">${p.devices} device${p.devices > 1 ? 's' : ''}</span><button class="ghost sm" data-test="${esc(p.username)}">Test</button>` : '<span class="pill absent">not on</span>'}</span></li>`).join('')}</ul>
       <h3 style="margin-top:1rem">Timer (needed for shift reminders)</h3>
       <div class="notice ${ranAgo !== null && ranAgo < 15 ? 'ok' : 'warn'}">${ranAgo === null ? 'The timer has <b>never run</b> yet — set it up below.' : ranAgo < 15 ? `✅ Timer last ran ${ranAgo} min ago.` : `⚠ Timer last ran ${ranAgo} min ago — check it is still on.`}</div>

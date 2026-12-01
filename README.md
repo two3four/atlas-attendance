@@ -46,7 +46,14 @@ Render's free plan sleeps after 15 minutes without visitors, so the first open a
 | Staff | Hamza    | hamza@0092    |
 | Staff | Siddtest | siddtest@0092 |
 
+| **Owner** | **Sidd** | **00920092** |
+
 Usernames are not case-sensitive.
+
+## Owner (Sidd)
+* Can do everything the admin can, sees all salaries without re-entering a password, adds projects/staff.
+* **👑 Owner** tab: office costs per month (net salaries + office expenses, add/delete expenses by type), **what the admin can do** (salaries, staff, projects, leave, daily work, attendance edits, settings, CSV – each can be switched off; enforced on the server), and the admin account (change password, block login).
+* The admin cannot see the owner account or the owner tab. The owner gets no day-to-day reminders or notifications.
 
 ## Rules
 

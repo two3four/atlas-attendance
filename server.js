@@ -94,6 +94,19 @@ const db = new Proxy({}, {
   get: (_, k) => cur()[k],
   set: (_, k, v) => { cur()[k] = v; return true; },
 });
+const ADMIN_PERMS = {
+  salaries: 'See and change salaries',
+  staff: 'Add, edit and delete staff',
+  projects: 'Add and edit projects & targets',
+  leaves: 'Approve / reject leave',
+  work: 'Enter daily work & verify reports',
+  attendance: 'Edit / reset attendance days',
+  settings: 'Change settings',
+  export: 'Download CSV report',
+};
+const ADMIN_PERM_DEFAULTS = Object.fromEntries(Object.keys(ADMIN_PERMS).map((k) => [k, true]));
+const isManager = (u) => u && (u.role === 'admin' || u.role === 'owner');
+
 /** Upgrades older saved data to the current shape (safe to run on every load). */
 function migrate(state) {
   if (!Array.isArray(state.projects)) state.projects = [];
@@ -110,6 +123,14 @@ function migrate(state) {
   if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {};
   if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
   if (!Array.isArray(state.reports)) state.reports = [];            // work reported by staff, waiting for admin
+  if (!Array.isArray(state.expenses)) state.expenses = [];          // office expenses (owner only)
+  // what the owner allows the admin to do
+  state.settings.adminPerms = { ...ADMIN_PERM_DEFAULTS, ...(state.settings.adminPerms || {}) };
+  // Owner account (created once; the owner can change the password later)
+  if (!state.ownerCreated) {
+    if (!state.users.some((u) => u.username === 'sidd')) state.users.push({ username: 'sidd', name: 'Sidd', role: 'owner', ...hashPassword('00920092'), salary: 0, active: true });
+    state.ownerCreated = true;
+  }
   if (!state.pushLog || typeof state.pushLog !== 'object') state.pushLog = {}; // sent notifications (no repeats) // "projectId|date" -> last save time
   if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
   if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
@@ -1042,6 +1063,7 @@ async function api(req, res, url, body) {
   if (p === '/api/me' && m === 'GET') {
     return send(res, 200, {
       user: publicUser(me), today: todayStr(now), serverTime: now,
+      perms: me.role === 'owner' ? ADMIN_PERM_DEFAULTS : me.role === 'admin' ? db.settings.adminPerms : undefined,
       settings: { companyName: db.settings.companyName, timezone: db.settings.timezone, startDate: db.settings.startDate, paidLeavesPerMonth: db.settings.paidLeavesPerMonth, lateLimit: db.settings.lateLimit, graceMinutes: db.settings.graceMinutes, hourlyReminder: db.settings.hourlyReminder, alertAfterMinutes: db.settings.alertAfterMinutes },
     });
   }
@@ -1055,7 +1077,7 @@ async function api(req, res, url, body) {
 
   /* ---------------- project chart (admin: any project; staff: only their own projects) ---------------- */
   if (p === '/api/chart' && m === 'GET') {
-    const mine = me.role === 'admin' ? db.projects : db.projects.filter((x) => (me.projects || []).some((a) => a.projectId === x.id));
+    const mine = isManager(me) ? db.projects : db.projects.filter((x) => (me.projects || []).some((a) => a.projectId === x.id));
     const pr = mine.find((x) => x.id === url.searchParams.get('projectId')) || mine.find((x) => x.active) || mine[0];
     const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
     if (!isMonth(month)) bad('Bad month');
@@ -1165,15 +1187,82 @@ async function api(req, res, url, body) {
     throw new HttpError(404, 'Not found');
   }
 
+  /* ---------------- owner routes (Sidd) ---------------- */
+  if (p.startsWith('/api/owner/')) {
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    if (!isMonth(month)) bad('Bad month');
+    if (p === '/api/owner/perms' && m === 'GET') return send(res, 200, { perms: db.settings.adminPerms, labels: ADMIN_PERMS, admins: db.users.filter((u) => u.role === 'admin').map(publicUser) });
+    if (p === '/api/owner/perms' && m === 'PUT') {
+      for (const k of Object.keys(ADMIN_PERMS)) if (body[k] !== undefined) db.settings.adminPerms[k] = !!body[k];
+      await saveDb();
+      return send(res, 200, { perms: db.settings.adminPerms });
+    }
+    if (p === '/api/owner/admin' && m === 'PUT') {
+      const a = db.users.find((u) => u.role === 'admin' && u.username === String(body.username || 'admin'));
+      if (!a) bad('Admin account not found');
+      if (body.password) {
+        if (String(body.password).length < 6) bad('Password must be at least 6 characters');
+        Object.assign(a, hashPassword(body.password));
+        for (const [k, s2] of Object.entries(db.sessions)) if (s2.username === a.username) delete db.sessions[k];
+      }
+      if (body.active !== undefined) a.active = !!body.active;
+      await saveDb();
+      return send(res, 200, publicUser(a));
+    }
+    if (p === '/api/owner/costs' && m === 'GET') {
+      const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { name: u.name, salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
+      const expenses = db.expenses.filter((e) => e.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date) || b.at - a.at);
+      const payroll = Math.round(staff.reduce((x, s2) => x + s2.net, 0) * 100) / 100;
+      const exp = Math.round(expenses.reduce((x, e) => x + e.amount, 0) * 100) / 100;
+      const byCat = {};
+      for (const e of expenses) byCat[e.category] = Math.round(((byCat[e.category] || 0) + e.amount) * 100) / 100;
+      return send(res, 200, { month, staff, payroll, expenses, expenseTotal: exp, byCategory: byCat, total: Math.round((payroll + exp) * 100) / 100 });
+    }
+    if (p === '/api/owner/expenses' && m === 'POST') {
+      if (!isDate(body.date)) bad('Pick a date');
+      const amount = Number(body.amount);
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount');
+      const e = { id: crypto.randomBytes(6).toString('hex'), date: body.date, category: String(body.category || 'Other').trim().slice(0, 40) || 'Other', amount: Math.round(amount * 100) / 100, note: String(body.note || '').trim().slice(0, 200), at: now };
+      db.expenses.push(e);
+      await saveDb();
+      return send(res, 200, e);
+    }
+    const oe = p.match(/^\/api\/owner\/expenses\/([a-f0-9]+)$/);
+    if (oe && m === 'DELETE') {
+      db.expenses = db.expenses.filter((e) => e.id !== oe[1]);
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
   /* ---------------- admin routes ---------------- */
   if (p.startsWith('/api/admin/')) {
-    if (me.role !== 'admin') throw new HttpError(403, 'Admin only');
+    if (!isManager(me)) throw new HttpError(403, 'Admin only');
     const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
     if (!isMonth(month)) bad('Bad month');
 
-    /* ----- salary privacy: money is only sent after the admin re-enters their password ----- */
+    // The owner decides what the admin may do.
+    if (me.role === 'admin') {
+      const perm = (() => {
+        if (p === '/api/admin/salary-unlock') return 'salaries';
+        if (p.startsWith('/api/admin/users') && m !== 'GET') return 'staff';
+        if (p.startsWith('/api/admin/projects') && m !== 'GET') return 'projects';
+        if (p.startsWith('/api/admin/leaves/') && m === 'POST') return 'leaves';
+        if ((p === '/api/admin/production' && m === 'PUT') || (p.startsWith('/api/admin/reports/') && m === 'POST')) return 'work';
+        if (p === '/api/admin/attendance') return 'attendance';
+        if (p === '/api/admin/alerts' && m === 'POST' && body.action === 'leave') return 'leaves';
+        if (p === '/api/admin/settings' && m === 'PUT') return 'settings';
+        if (p === '/api/admin/export') return 'export';
+        return null;
+      })();
+      if (perm && !db.settings.adminPerms[perm]) throw new HttpError(403, `The owner has not allowed the admin to: ${ADMIN_PERMS[perm].toLowerCase()}`);
+    }
+
+    /* ----- salary privacy: money is only sent after the admin re-enters their password (owner always sees it) ----- */
     const sess = db.sessions[parseCookies(req).sid];
-    const moneyVisible = !!(sess && sess.salaryUntil > now);
+    const moneyVisible = me.role === 'owner' || !!(sess && sess.salaryUntil > now);
     if (p === '/api/admin/salary-unlock' && m === 'POST') {
       if (!checkPassword(body.password || '', me)) { await new Promise((r) => setTimeout(r, 600)); bad('Wrong password'); }
       sess.salaryUntil = now + SALARY_UNLOCK_MIN * 60000;
@@ -1534,7 +1623,7 @@ async function api(req, res, url, body) {
       for (const x of db.pushSubs) devices[x.username] = (devices[x.username] || 0) + 1;
       return send(res, 200, {
         cronUrl: `${proto}://${host}/api/cron?key=${db.cronKey}`, lastCronRun: db.lastCronRun || null,
-        people: db.users.map((u) => ({ username: u.username, name: u.name, role: u.role, devices: devices[u.username] || 0 })),
+        people: db.users.filter((u) => me.role === 'owner' || u.role !== 'owner').map((u) => ({ username: u.username, name: u.name, role: u.role, devices: devices[u.username] || 0 })),
       });
     }
     if (p === '/api/admin/push/test' && m === 'POST') {

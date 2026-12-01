@@ -254,3 +254,7 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .tt-row { display: grid; grid-template-columns: 10px 1fr auto; gap: .4rem; align-items: center; margin-top: .15rem; }
 .tt-row i { width: 10px; height: 10px; border-radius: 3px; }
 .tt-total { grid-template-columns: 1fr auto; border-top: 1px solid var(--line); padding-top: .2rem; margin-top: .3rem; }
+.perm-list { display: grid; gap: .3rem; }
+.perm { display: flex; align-items: center; gap: .6rem; font-weight: 500; margin: 0; padding: .55rem .2rem; border-bottom: 1px solid var(--line); }
+.perm input { width: 1.2rem; height: 1.2rem; }
+@media (max-width: 420px) { .tabs button .ico { font-size: 1.1rem; } }
