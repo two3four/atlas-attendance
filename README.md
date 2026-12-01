@@ -82,6 +82,8 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 ## Reminders
 * **Admin:** while the portal is open, a pop-up lists staff who have not punched in **30 min** (Settings) after their shift start
   (not off, not on leave). Per person: **✓ I reminded them**, **🌴 On leave** (adds an approved leave for that day) or **⏰ 5 min** (asks again in 5 minutes).
+* **Forgot to punch out:** when the shift end passes, staff get *“Your shift has ended – Punch out now / Still working (remind in 15 min)”*, repeated every 15 min.
+  If still punched in 60 min after shift end, the admin pop-up lists them with **Punch out at shift end**, **✓ I reminded them** or **⏰ 5 min**.
 * **Staff:** every hour of their shift (while punched in) a pop-up shows each project's work done so far and what is left for the day. Can be turned off in Settings.
 * Pop-ups appear while the portal is open; allowing browser notifications also shows them when the tab is in the background.
 

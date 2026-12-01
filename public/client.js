@@ -231,10 +231,11 @@ async function checkLateAlerts() {
   if (modalOpen() && S.modalKind !== 'late') return; // don't interrupt something the admin is doing
   let r;
   try { r = await api('/api/admin/alerts'); } catch { return; }
-  if (!r.alerts.length) { if (S.modalKind === 'late') closeModal(); return; }
+  const outs = r.outAlerts || [];
+  if (!r.alerts.length && !outs.length) { if (S.modalKind === 'late') closeModal(); return; }
   const wasOpen = S.modalKind === 'late';
   openModal(`
-    <h2>⏰ Not punched in yet</h2>
+    ${r.alerts.length ? `<h2>⏰ Not punched in yet</h2>
     <p class="small muted" style="margin-top:0">These staff are ${esc(String(S.settings.alertAfterMinutes ?? 30))}+ minutes past their shift start without punching in.</p>
     <ul class="list">${r.alerts.map((a) => `
       <li data-alert="${esc(a.username)}" data-date="${esc(a.date)}">
@@ -245,7 +246,19 @@ async function checkLateAlerts() {
           <button class="secondary sm" data-act="leave">🌴 On leave</button>
           <button class="ghost sm" data-act="snooze">⏰ 5 min</button>
         </div>
-      </li>`).join('')}</ul>
+      </li>`).join('')}</ul>` : ''}
+    ${outs.length ? `<h2 style="margin-top:${r.alerts.length ? '1rem' : '0'}">🔔 Still punched in after shift end</h2>
+    <p class="small muted" style="margin-top:0">They probably forgot to punch out.</p>
+    <ul class="list">${outs.map((a) => `
+      <li data-alert="${esc(a.username)}" data-date="${esc(a.date)}">
+        <div class="row between"><b>${esc(a.name)}</b><span class="pill in">${Math.floor(a.minutesOver / 60)}h ${a.minutesOver % 60}m over</span></div>
+        <div class="small muted">${esc(fmtDate(a.date))} · in at ${fmtTime(a.in)} · shift ended ${t12(a.shiftEnd)}</div>
+        <div class="alert-actions">
+          <button class="ok sm" data-act="out-set">Punch out at ${t12(a.shiftEnd)}</button>
+          <button class="secondary sm" data-act="out-reminded">✓ I reminded them</button>
+          <button class="ghost sm" data-act="out-snooze">⏰ 5 min</button>
+        </div>
+      </li>`).join('')}</ul>` : ''}
     ${notifyButton()}
     <button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>`, (m) => {
     bindNotifyButton(m);
@@ -253,25 +266,58 @@ async function checkLateAlerts() {
       li.querySelectorAll('button').forEach((b) => (b.disabled = true));
       try {
         await api('/api/admin/alerts', { method: 'POST', body: { username: li.dataset.alert, date: li.dataset.date, action } });
-        toast(action === 'leave' ? 'Leave added for that day' : action === 'snooze' ? 'Will remind you in 5 minutes' : 'Marked as reminded');
+        toast(action === 'leave' ? 'Leave added for that day' : action === 'out-set' ? 'Punch-out set to shift end' : action.endsWith('snooze') ? 'Will remind you in 5 minutes' : 'Marked as reminded');
         li.remove();
         if (!m.querySelector('[data-alert]')) { closeModal(); if (S.tab === 'dashboard' || S.tab === 'leaves') renderView(); }
       } catch (e) { toast(e.message, true); li.querySelectorAll('button').forEach((b) => (b.disabled = false)); }
     };
     m.querySelectorAll('[data-alert]').forEach((li) => li.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(li, b.dataset.act)));
-    m.querySelector('#lateAllSnooze').onclick = async () => { for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, 'snooze'); };
+    m.querySelector('#lateAllSnooze').onclick = async () => { for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : 'snooze'); };
   }, 'late');
-  if (!wasOpen) systemNotify('Staff not punched in', r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`).join(', '));
+  if (!wasOpen) systemNotify(r.alerts.length ? 'Staff not punched in' : 'Staff forgot to punch out', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
+}
+
+/** Staff: shift is over but still punched in -> ask to punch out (again every 15 min). */
+const snoozeMem = {};
+function punchOutReminder(d) {
+  const key = `pout:${S.me.username}:${d.open.date}`;
+  let next = snoozeMem[key] || 0;
+  try { next = Math.max(next, Number(localStorage.getItem(key) || 0)); } catch {}
+  const n = Date.now() + S.clockOffset;
+  if (n < next) return;
+  const snooze = () => { const t = n + 15 * 60000; snoozeMem[key] = t; try { localStorage.setItem(key, String(t)); } catch {} };
+  snooze(); // don't show again for 15 min even if the pop-up is just closed
+  openModal(`
+    <h2>🔔 Your shift has ended</h2>
+    <p>Your shift ended at <b>${t12(d.open.shiftEnd)}</b> but you are still punched in (since ${fmtTime(d.open.in)}).</p>
+    <p class="small muted">Please punch out to end your shift, or tell us you are still working.</p>
+    <div class="grid">
+      <button class="danger" id="poNow">Punch out now</button>
+      <button class="secondary" id="poLater">Still working — remind me in 15 min</button>
+    </div>`, (m) => {
+    m.querySelector('#poLater').onclick = () => { closeModal(); toast("OK, we'll remind you in 15 minutes"); };
+    m.querySelector('#poNow').onclick = (e) => withBtn(e.target, async () => {
+      await api('/api/user/punch-out', { method: 'POST' }); closeModal(); toast('Punched out. Good work!');
+      if (S.tab === 'today') renderView();
+    });
+  }, 'pout');
+  systemNotify('Your shift has ended', `Shift ended at ${t12(d.open.shiftEnd)} — please punch out.`);
 }
 
 const shownHours = new Set();
 function hourShown(key) { try { return localStorage.getItem(key) === '1' || shownHours.has(key); } catch { return shownHours.has(key); } }
 function markHour(key) { shownHours.add(key); try { localStorage.setItem(key, '1'); } catch {} }
 async function checkHourly() {
-  if (!S.me || S.me.role !== 'user' || S.settings.hourlyReminder === false) return;
+  if (!S.me || S.me.role !== 'user') return;
   if (modalOpen()) return;
+  if (S.settings.hourlyReminder === false) {
+    // hourly pop-ups are off, but still remind about a forgotten punch-out
+    try { const d = await api('/api/user/today'); if (d.open && Date.now() + S.clockOffset > d.open.shiftEndTs) punchOutReminder(d); } catch {}
+    return;
+  }
   let d;
   try { d = await api('/api/user/today'); } catch { return; }
+  if (d.open && Date.now() + S.clockOffset > d.open.shiftEndTs) return punchOutReminder(d);
   if (!d.canPunchOut || !d.work || !d.work.some((w) => w.target)) return; // only while punched in with targets
   const n = Date.now() + S.clockOffset;
   const hour = Math.floor((n - d.shiftStartTs) / 3600000);

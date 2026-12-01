@@ -482,6 +482,25 @@ function lateAlerts(now = Date.now()) {
   return out;
 }
 
+/** Staff still punched in OUT_ALERT_MIN after their shift ended (forgot to punch out). */
+const OUT_ALERT_MIN = 60;
+function punchOutAlerts(now = Date.now()) {
+  const out = [];
+  for (const u of db.users) {
+    if (u.role !== 'user' || !u.active) continue;
+    for (const [k, r] of Object.entries(db.attendance)) {
+      const [name, date] = k.split('|');
+      if (name !== u.username || !r.in || r.out) continue;
+      const { end } = shiftBounds(u, date);
+      if (now < end + OUT_ALERT_MIN * 60000 || now - r.in > 36 * 3600000) continue;
+      const st = db.alerts[k + '|out'];
+      if (st?.done || (st?.snoozeUntil && st.snoozeUntil > now)) continue;
+      out.push({ username: u.username, name: u.name, date, in: r.in, shiftEnd: daySched(u, date).end, shiftEndTs: end, minutesOver: Math.floor((now - end) / 60000) });
+    }
+  }
+  return out;
+}
+
 /** Compute every day of a month for a user + totals. */
 function computeMonth(u, month, now = Date.now()) {
   const s = db.settings;
@@ -720,7 +739,7 @@ async function api(req, res, url, body) {
       const leave = db.leaves.find((l) => l.username === me.username && l.date === sd && l.status !== 'rejected') || null;
       return send(res, 200, {
         serverTime: now, shiftDate: sd, shiftStart: daySched(me, sd).start, shiftEnd: daySched(me, sd).end,
-        record: rec, open: open ? { date: open.date, in: open.rec.in } : null,
+        record: rec, open: open ? { date: open.date, in: open.rec.in, shiftEndTs: shiftBounds(me, open.date).end, shiftEnd: daySched(me, open.date).end } : null,
         isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd),
         canPunchIn: !rec?.in && !open, canPunchOut: !!open,
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
@@ -1017,13 +1036,23 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true });
     }
     /* ----- late punch-in alerts ----- */
-    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), serverTime: now });
+    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), serverTime: now });
     if (p === '/api/admin/alerts' && m === 'POST') {
       const u = findUser(body.username);
       if (!u || u.role !== 'user') bad('Unknown user');
       if (!isDate(body.date)) bad('Bad date');
       const k = recKey(u.username, body.date);
-      if (body.action === 'snooze') db.alerts[k] = { snoozeUntil: now + 5 * 60000 };
+      if (body.action === 'out-snooze') db.alerts[k + '|out'] = { snoozeUntil: now + 5 * 60000 };
+      else if (body.action === 'out-reminded') db.alerts[k + '|out'] = { done: 'reminded', at: now };
+      else if (body.action === 'out-set') {
+        // close the forgotten shift at its scheduled end time
+        const rec = db.attendance[k];
+        if (!rec?.in || rec.out) bad('This shift is not open');
+        rec.out = Math.max(rec.in + 60000, shiftBounds(u, body.date).end);
+        rec.note = rec.note || 'Punch-out set to shift end by admin (forgot to punch out)';
+        db.alerts[k + '|out'] = { done: 'set', at: now };
+      }
+      else if (body.action === 'snooze') db.alerts[k] = { snoozeUntil: now + 5 * 60000 };
       else if (body.action === 'reminded') db.alerts[k] = { done: 'reminded', at: now };
       else if (body.action === 'leave') {
         db.alerts[k] = { done: 'leave', at: now };
@@ -1034,7 +1063,7 @@ async function api(req, res, url, body) {
       // keep the alert list small: forget entries older than 3 days
       for (const key of Object.keys(db.alerts)) if (key.split('|')[1] < addDays(todayStr(now), -3)) delete db.alerts[key];
       await saveDb();
-      return send(res, 200, { ok: true, alerts: lateAlerts(now) });
+      return send(res, 200, { ok: true, alerts: lateAlerts(now), outAlerts: punchOutAlerts(now) });
     }
     if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, db.settings);
     if (p === '/api/admin/settings' && m === 'PUT') {
@@ -1108,7 +1137,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts });
+Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

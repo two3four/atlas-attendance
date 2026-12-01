@@ -230,6 +230,16 @@ const app = require('../server.js');
     assert.ok(!names(T('10:00')).includes('gull'), 'punched in');
     delete db.attendance['gull|' + d];
   }
+  // Forgot to punch out: alert 60 min after shift end, admin sets punch-out to shift end
+  {
+    const tz2 = db.settings.timezone; const d = '2026-12-16'; const T = (t) => app.zonedToUtc(d, t, tz2);
+    db.attendance['gull|' + d] = { in: T('09:02'), out: null };
+    assert.ok(!app.punchOutAlerts(T('18:30')).some((x) => x.username === 'gull'), 'not yet 60 min after end');
+    assert.ok(app.punchOutAlerts(T('19:05')).some((x) => x.username === 'gull'), 'alert 60+ min after shift end');
+    assert.equal((await call('admin', 'POST', '/api/admin/alerts', { username: 'gull', date: d, action: 'out-set' })).status, 200);
+    assert.equal(db.attendance['gull|' + d].out, T('18:00'));
+    delete db.attendance['gull|' + d];
+  }
   // "On leave" action from the alert creates an approved leave for today
   const al = await call('admin', 'POST', '/api/admin/alerts', { username: 'siddtest', date: today, action: 'leave' });
   assert.equal(al.status, 200);
