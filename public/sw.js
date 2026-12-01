@@ -4,8 +4,8 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener('push', (e) => {
   let d = {};
-  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Atlas Geo Attendance', body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Atlas Geo Attendance', {
+  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Atlas Geo Mapping', body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Atlas Geo Mapping', {
     body: d.body || '',
     icon: '/icon.svg',
     badge: '/icon.svg',

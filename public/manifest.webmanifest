@@ -1,6 +1,6 @@
 {
-  "name": "Atlas Geo Attendance",
-  "short_name": "Attendance",
+  "name": "Atlas Geo Mapping",
+  "short_name": "Atlas Geo",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f4f6f5",
@@ -28,5 +28,6 @@
       "type": "image/svg+xml"
     }
   ],
-  "id": "/"
+  "id": "/",
+  "description": "Projects, daily work and attendance for Atlas Geo Mapping"
 }

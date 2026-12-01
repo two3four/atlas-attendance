@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Atlas Geo Mapping - Attendance Portal
+ * Atlas Geo Mapping – company portal (projects, daily work, attendance, costs)
  * Zero-dependency Node.js server (Node 18+). Data is stored in data/db.json.
  */
 const http = require('http');
@@ -2096,7 +2096,7 @@ Object.assign(handle, { salaryPayments, allExpenses, startingSoon, nextShift, ru
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
-  const listen = () => createServer().listen(PORT, () => console.log(`Attendance portal running on port ${PORT} (storage: ${SERVERLESS ? 'Postgres per request' : DATABASE_URL ? 'Postgres' : DB_FILE})`));
+  const listen = () => createServer().listen(PORT, () => console.log(`Atlas Geo Mapping portal running on port ${PORT} (storage: ${SERVERLESS ? 'Postgres per request' : DATABASE_URL ? 'Postgres' : DB_FILE})`));
   if (SERVERLESS) listen(); // data is loaded from Postgres on every request
   else loadDb().then(listen).catch((e) => { console.error('Failed to load database:', e.message); process.exit(1); });
 }

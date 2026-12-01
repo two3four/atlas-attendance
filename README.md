@@ -1,6 +1,8 @@
-# Atlas Geo Mapping – Attendance Portal
+# Atlas Geo Mapping – company portal
 
-A mobile-friendly web portal for daily **punch in / punch out**, **leave requests**, **late tracking** and **salary deductions**.
+Projects, daily work, attendance, costs and profit for Atlas Geo Mapping.
+
+A mobile-friendly web portal (installable as an app) for daily **punch in / punch out**, **leave requests**, **late tracking** and **salary deductions**.
 No external dependencies – just Node.js 18+.
 
 ## Run

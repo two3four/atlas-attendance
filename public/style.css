@@ -298,3 +298,48 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .calc-row input { text-align: center; padding: .45rem .25rem; }
 .calc-row [data-amt] { text-align: right; align-self: center; font-size: .9rem; }
 .legend i.dotkey { border-radius: 50%; }
+
+/* ---------- Splash screen & loading animation ---------- */
+.splash {
+  position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .35rem;
+  background: radial-gradient(120% 90% at 50% 30%, #148a72 0%, #0b5246 55%, #072f29 100%); color: #fff;
+  transition: opacity .25s ease, transform .25s ease;
+}
+.splash.out { opacity: 0; transform: scale(1.02); }
+.splash-logo { width: 132px; height: 132px; overflow: visible; margin-bottom: .6rem; }
+.splash-name { font-size: 1.55rem; font-weight: 800; letter-spacing: .01em; animation: fadeUp .6s .35s both; }
+.splash-sub { font-size: .92rem; opacity: .8; animation: fadeUp .6s .5s both; }
+.splash-bar { width: 140px; height: 4px; border-radius: 99px; background: rgba(255,255,255,.18); overflow: hidden; margin-top: 1.1rem; }
+.splash-bar span { display: block; height: 100%; width: 40%; border-radius: 99px; background: #8fe0cb; animation: barSlide 1.1s ease-in-out infinite; }
+
+.contour { fill: none; stroke: #8fe0cb; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 64; stroke-dashoffset: 64; animation: draw 1.1s ease forwards; }
+.contour.c1 { stroke-opacity: .6; }
+.contour.c2 { stroke-opacity: .4; animation-delay: .12s; }
+.contour.c3 { stroke-opacity: .25; animation-delay: .24s; }
+.pin { animation: pinDrop .7s cubic-bezier(.3,1.4,.5,1) .15s both; transform-origin: 32px 49.5px; }
+.pin-shadow { fill: #04241f; opacity: .35; animation: shadowIn .7s .15s both; transform-origin: 32px 50.2px; }
+.ripple { fill: none; stroke: #8fe0cb; stroke-width: 1.2; opacity: 0; transform-origin: 32px 50.2px; animation: ripple 1.6s .75s ease-out infinite; }
+.globe-lines { animation: spin 3s linear 1s infinite; transform-origin: 32px 23.6px; transform-box: view-box; }
+
+/* small in-page loader */
+.loader { display: flex; flex-direction: column; align-items: center; gap: .4rem; padding: 3rem 1rem; color: var(--muted); font-size: .9rem; }
+.loader svg { width: 56px; height: 56px; overflow: visible; }
+.loader .contour { stroke: var(--brand); }
+.loader .pin path { fill: var(--brand); }
+.loader .pin { animation: pinBounce 1s ease-in-out infinite; }
+.loader .ripple { stroke: var(--brand); animation-delay: .2s; animation-duration: 1s; }
+
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes pinDrop { 0% { transform: translateY(-34px) scale(.9); opacity: 0; } 60% { opacity: 1; } 100% { transform: none; opacity: 1; } }
+@keyframes pinBounce { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-9px); } }
+@keyframes shadowIn { from { transform: scale(.3); opacity: 0; } to { transform: none; opacity: .35; } }
+@keyframes ripple { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(4.2); opacity: 0; } }
+@keyframes spin { 0% { transform: scaleX(1); } 50% { transform: scaleX(.35); } 100% { transform: scaleX(1); } }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes barSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .splash *, .loader *, .splash-name, .splash-sub { animation: none !important; }
+  .contour { stroke-dashoffset: 0; }
+  .ripple { display: none; }
+}

@@ -4,17 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f6b5c">
-  <title>Atlas Geo Attendance</title>
+  <title>Atlas Geo Mapping</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Attendance">
+  <meta name="apple-mobile-web-app-title" content="Atlas Geo">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div id="app"><div class="center muted">Loading…</div></div>
+  <div id="app"><div class="splash" role="status" aria-label="Loading Atlas Geo Mapping">
+    <svg class="splash-logo" viewBox="0 0 64 64" aria-hidden="true">
+      <path class="contour c1" d="M4 43c9-5.5 17-6 25-2.2s17 4.3 31-2.6"/>
+      <path class="contour c2" d="M4 51.5c9-4.6 17-5 25-1.6s17 3.6 31-2.2"/>
+      <path class="contour c3" d="M4 59c9-3.6 17-4 25-1.2s17 2.8 31-1.8"/>
+      <ellipse class="ripple" cx="32" cy="50.2" rx="6.5" ry="1.9"/>
+      <ellipse class="pin-shadow" cx="32" cy="50.2" rx="6.5" ry="1.9"/>
+      <g class="pin">
+        <path d="M32 8.5c-8.6 0-15.5 6.7-15.5 15.1C16.5 34.5 32 49.5 32 49.5S47.5 34.5 47.5 23.6C47.5 15.2 40.6 8.5 32 8.5z" fill="#fff"/>
+        <circle cx="32" cy="23.6" r="7.4" fill="#0f6b5c"/>
+        <g class="globe-lines" fill="none" stroke="#bff0e3" stroke-width="1.35" stroke-linecap="round"><path d="M24.8 23.6h14.4M26 19.6h12M26 27.6h12M32 16.3c-3 2.4-3 12.2 0 14.6M32 16.3c3 2.4 3 12.2 0 14.6"/></g>
+      </g>
+    </svg>
+    <div class="splash-name">Atlas Geo Mapping</div>
+    <div class="splash-sub">Projects · Work · Attendance</div>
+    <div class="splash-bar"><span></span></div>
+  </div></div>
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
   <div id="toast" class="toast hidden" role="status"></div>
   <script src="/client.js"></script>
