@@ -224,3 +224,9 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .rq-row { display: grid; grid-template-columns: 1fr 4.5rem auto auto; gap: .4rem; align-items: center; padding: .45rem 0; border-bottom: 1px solid #f1dfb8; }
 .rq-row:last-of-type { border-bottom: 0; }
 .rq-row input { padding: .4rem; text-align: center; font-weight: 700; }
+.countdown { margin-top: .6rem; min-height: 1.6rem; }
+.cd { display: inline-block; padding: .35rem .8rem; border-radius: 999px; font-size: .92rem; font-variant-numeric: tabular-nums; }
+.cd-soon { background: var(--info-soft); color: #1d3f75; }
+.cd-on { background: var(--ok-soft); color: #145c32; }
+.cd-late { background: var(--warn-soft); color: #6d4300; }
+.cd-next { background: var(--bg); color: var(--text); }

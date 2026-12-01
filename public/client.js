@@ -512,6 +512,30 @@ function statsBlock(t) {
   </div>`;
 }
 
+/** "2h 05m", "1d 4h", or with seconds when under an hour. */
+function span(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const dd = Math.floor(t / 86400), h = Math.floor((t % 86400) / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+  if (dd) return `${dd}d ${h}h ${m}m`;
+  if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${m}m ${String(sec).padStart(2, '0')}s`;
+}
+const nextText = (nx) => nx ? `${new Intl.DateTimeFormat('en-GB', { timeZone: tz(), weekday: 'short' }).format(nx.start)} ${fmtTime(nx.start)}` : '';
+/** Countdown line for the staff Today screen. */
+function shiftCountdown(d, n) {
+  const rec = d.record || {};
+  const next = d.next && d.next.start > n ? d.next : null;
+  const nextLine = next ? `<span class="cd cd-next">📅 Next shift <b>${nextText(next)}</b> · starts in <b>${span(next.start - n)}</b></span>` : '<span class="cd cd-next">No shift scheduled in the next 2 weeks</span>';
+  if (d.open) {
+    const end = d.open.shiftEndTs;
+    return n < end ? `<span class="cd cd-on">🟢 Shift ends in <b>${span(end - n)}</b></span>`
+      : `<span class="cd cd-late">🔔 Shift ended ${span(n - end)} ago — please punch out</span>`;
+  }
+  if (d.isOffDay || (d.leave && d.leave.status === 'approved') || (rec.in && rec.out) || n > d.shiftEndTs) return nextLine;
+  if (n < d.shiftStartTs) return `<span class="cd cd-soon">⏳ Shift starts in <b>${span(d.shiftStartTs - n)}</b></span>`;
+  return `<span class="cd cd-late">⚠ Shift started ${span(n - d.shiftStartTs)} ago — punch in now</span>`;
+}
+
 async function userToday(v) {
   const [d, mon, rep] = await Promise.all([api('/api/user/today'), api('/api/user/month?month=' + curMonth()), api('/api/user/reports')]);
   const myProjects = (d.work || []);
@@ -542,6 +566,7 @@ async function userToday(v) {
       <div class="time" id="clock">--:--</div>
       <div class="date" id="clockDate"></div>
       <div class="small muted" style="margin-top:.35rem">${d.isOffDay && !d.holiday ? 'Off day in your schedule' : `Shift: <b>${shiftText({ start: d.shiftStart, end: d.shiftEnd })}</b>`}</div>
+      <div class="countdown" id="countdown"></div>
       ${warn ? `<div style="margin-top:.8rem;text-align:left">${warn}</div>` : ''}
       ${button}
       <div class="timeline">
@@ -582,6 +607,7 @@ async function userToday(v) {
     const n = now();
     document.getElementById('clock').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: tz(), hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }).format(n).toUpperCase();
     document.getElementById('clockDate').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: tz(), weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(n);
+    document.getElementById('countdown').innerHTML = shiftCountdown(d, n);
     const openIn = d.open?.in;
     if (openIn) document.getElementById('worked').textContent = dur(Math.round((n - openIn) / 60000));
   };
@@ -743,6 +769,20 @@ function unlockSalaries() {
 /* =================================================================== */
 /* ADMIN VIEWS                                                          */
 /* =================================================================== */
+/** Admin dashboard: today's shift with "starts in" / "started" / next shift. */
+function staffShiftLine(s) {
+  const t = s.today; const n = now();
+  const nx = t.next ? ` · next ${nextText(t.next)} (in ${span(t.next.start - n)})` : '';
+  if (t.onLeave) return `On leave today${nx}`;
+  if (t.offDay) return `Off today${nx}`;
+  const base = 'Today: ' + shiftText(t.shift);
+  if (t.in && !t.out) return n < t.endTs ? `${base} · ends in ${span(t.endTs - n)}` : `${base} · ended ${span(n - t.endTs)} ago`;
+  if (t.in && t.out) return `${base} · done${nx}`;
+  if (n < t.startTs) return `${base} · starts in ${span(t.startTs - n)}`;
+  if (n <= t.endTs) return `${base} · started ${span(n - t.startTs)} ago`;
+  return `${base}${nx}`;
+}
+
 async function adminDashboard(v) {
   const r = await api('/api/admin/overview?month=' + S.month);
   S.clockOffset = r.serverTime - Date.now();
@@ -773,7 +813,7 @@ async function adminDashboard(v) {
       if (s.today.in && s.today.out) today = pill('present', 'Done ' + fmtTime(s.today.in) + '–' + fmtTime(s.today.out));
       return `<div class="card staff-card">
         <div class="head"><div class="avatar">${esc(initials(s.user.name))}</div>
-          <div style="flex:1;min-width:0"><b>${esc(s.user.name)}</b>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}<div class="small muted">${isCur ? (s.today.offDay ? 'Off today' : 'Today: ' + shiftText(s.today.shift)) : esc(scheduleSummary(s.user.schedule))}</div></div>
+          <div style="flex:1;min-width:0"><b>${esc(s.user.name)}</b>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}<div class="small muted">${isCur ? staffShiftLine(s) : esc(scheduleSummary(s.user.schedule))}</div></div>
           <button class="secondary sm" data-open="${esc(s.user.username)}">Open</button></div>
         ${isCur ? `<div style="margin-top:.6rem">${today}</div>` : ''}
         <div class="kv">

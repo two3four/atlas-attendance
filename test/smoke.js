@@ -296,6 +296,19 @@ const app = require('../server.js');
   assert.equal(al.status, 200);
   assert.ok(db.leaves.some((l) => l.username === 'siddtest' && l.date === today && l.status === 'approved'));
 
+  // Next shift: Mon-Fri 22:00-02:00, Friday night after shift -> next is Monday 22:00
+  {
+    const tz2 = db.settings.timezone; const T = (d, t) => app.zonedToUtc(d, t, tz2);
+    const h2 = db.users.find((x) => x.username === 'hamza');
+    const keep = h2.schedule;
+    h2.schedule = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1 && d <= 5, start: '22:00', end: '02:00' }));
+    assert.equal(app.nextShift(h2, T('2026-12-07', '18:00')).date, '2026-12-07', 'Mon evening -> tonight');
+    assert.equal(app.nextShift(h2, T('2026-12-12', '03:00')).date, '2026-12-14', 'Sat early morning (after Fri night) -> Monday');
+    assert.equal(app.nextShift(h2, T('2026-12-22', '01:00')).date, '2026-12-22', 'during Mon night shift -> Tue night');
+    assert.equal(app.nextShift(h2, T('2026-12-08', '01:00')).date, '2026-12-11', 'approved leave 8-10 Dec is skipped');
+    h2.schedule = keep;
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

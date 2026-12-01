@@ -777,6 +777,17 @@ async function pushOnce(key, usernames, payload, now) {
   db.pushLog[key] = now;
   return pushTo(usernames, payload);
 }
+/** Next shift that hasn't started yet (skips off days, holidays and approved leave). */
+function nextShift(u, now = Date.now()) {
+  const from = shiftDateFor(u, now);
+  for (let i = 0; i <= 14; i++) {
+    const date = addDays(from, i);
+    if (date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date)) continue;
+    const { start, end } = shiftBounds(u, date);
+    if (start > now) return { date, start, end };
+  }
+  return null;
+}
 /** Staff member is not to be disturbed that day: off day, holiday, approved leave, not started yet. */
 const quietDay = (u, date) => date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
 
@@ -998,7 +1009,7 @@ async function api(req, res, url, body) {
         isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd, true),
         canPunchIn: !rec?.in && !open, canPunchOut: !!open,
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
-        shiftStartTs: shiftBounds(me, sd).start, shiftEndTs: shiftBounds(me, sd).end,
+        shiftStartTs: shiftBounds(me, sd).start, shiftEndTs: shiftBounds(me, sd).end, next: nextShift(me, now),
       });
     }
     if (p === '/api/user/punch-in' && m === 'POST') {
@@ -1121,7 +1132,7 @@ async function api(req, res, url, body) {
         const sd = shiftDateFor(u, now);
         const rec = db.attendance[recKey(u.username, sd)] || null;
         hideMonth(r);
-        return { user: r.user, totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd) } };
+        return { user: r.user, totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd), startTs: shiftBounds(u, sd).start, endTs: shiftBounds(u, sd).end, onLeave: onApprovedLeave(u, sd), next: nextShift(u, now) } };
       });
       return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, moneyVisible, salaryUntil: moneyVisible ? sess.salaryUntil : null, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
     }
@@ -1533,7 +1544,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
