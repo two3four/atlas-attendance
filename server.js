@@ -111,20 +111,41 @@ function seed() {
     sessions: {},
   };
 }
-function loadDb() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(DB_FILE)) {
-    db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+/*
+ * Storage: if DATABASE_URL is set (e.g. a free Neon Postgres), the whole
+ * database is kept as one JSON document in Postgres. Otherwise data/db.json.
+ */
+const DATABASE_URL = process.env.DATABASE_URL;
+let pgPool = null;
+let saveChain = Promise.resolve();
+
+async function loadDb() {
+  if (DATABASE_URL) {
+    const { Pool } = require('pg');
+    const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
+    pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 3 });
+    await pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+    const r = await pgPool.query('SELECT data FROM app_state WHERE id = 1');
+    if (r.rows.length) { db = r.rows[0].data; return; }
   } else {
-    db = seed();
-    saveDb();
-    console.log('Created new database with default accounts.');
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(DB_FILE)) { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); return; }
   }
+  db = seed();
+  await saveDb();
+  console.log('Created new database with default accounts.');
 }
 function saveDb() {
+  if (pgPool) {
+    const json = JSON.stringify(db);
+    saveChain = saveChain.catch(() => {}).then(() => pgPool.query(
+      'INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()', [json]));
+    return saveChain;
+  }
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, DB_FILE);
+  return Promise.resolve();
 }
 const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
 const publicUser = (u) => ({
@@ -356,7 +377,7 @@ async function api(req, res, url) {
     cleanSessions();
     const token = crypto.randomBytes(32).toString('hex');
     db.sessions[token] = { username: u.username, expires: now + SESSION_DAYS * 864e5 };
-    saveDb();
+    await saveDb();
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
     return send(res, 200, { user: publicUser(u) }, {
       'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`,
@@ -364,7 +385,7 @@ async function api(req, res, url) {
   }
   if (p === '/api/logout' && m === 'POST') {
     const token = parseCookies(req).sid;
-    if (token && db.sessions[token]) { delete db.sessions[token]; saveDb(); }
+    if (token && db.sessions[token]) { delete db.sessions[token]; await saveDb(); }
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
   }
 
@@ -381,7 +402,7 @@ async function api(req, res, url) {
     if (!checkPassword(body.current || '', me)) bad('Current password is wrong');
     if (!body.next || String(body.next).length < 6) bad('New password must be at least 6 characters');
     Object.assign(me, hashPassword(body.next));
-    saveDb();
+    await saveDb();
     return send(res, 200, { ok: true });
   }
 
@@ -408,14 +429,14 @@ async function api(req, res, url) {
       const k = recKey(me.username, sd);
       if (db.attendance[k]?.in) bad('You already punched in for this shift.');
       db.attendance[k] = { ...(db.attendance[k] || {}), in: now, out: null };
-      saveDb();
+      await saveDb();
       return send(res, 200, { ok: true, date: sd, in: now });
     }
     if (p === '/api/user/punch-out' && m === 'POST') {
       const open = openRecord(me, now);
       if (!open) bad('You are not punched in.');
       open.rec.out = now;
-      saveDb();
+      await saveDb();
       return send(res, 200, { ok: true, date: open.date, out: now });
     }
     if (p === '/api/user/month' && m === 'GET') {
@@ -442,7 +463,7 @@ async function api(req, res, url) {
       if (db.leaves.some((l) => l.username === me.username && l.date === date && l.status !== 'rejected')) bad('You already have a leave request for that date');
       const leave = { id: crypto.randomBytes(8).toString('hex'), username: me.username, name: me.name, date, reason, status: 'pending', createdAt: now, decidedAt: null, adminNote: '' };
       db.leaves.push(leave);
-      saveDb();
+      await saveDb();
       const usedOrPending = db.leaves.filter((l) => l.username === me.username && l.date.startsWith(date.slice(0, 7)) && l.status !== 'rejected').length;
       return send(res, 200, { leave, overQuota: usedOrPending > db.settings.paidLeavesPerMonth });
     }
@@ -452,7 +473,7 @@ async function api(req, res, url) {
       if (i < 0) throw new HttpError(404, 'Not found');
       if (db.leaves[i].status !== 'pending') bad('Only pending requests can be cancelled');
       db.leaves.splice(i, 1);
-      saveDb();
+      await saveDb();
       return send(res, 200, { ok: true });
     }
     throw new HttpError(404, 'Not found');
@@ -489,7 +510,7 @@ async function api(req, res, url) {
           Object.assign(u, hashPassword(body.password));
           for (const [k, s] of Object.entries(db.sessions)) if (s.username === u.username) delete db.sessions[k];
         }
-        saveDb();
+        await saveDb();
         return send(res, 200, publicUser(u));
       }
     }
@@ -504,7 +525,7 @@ async function api(req, res, url) {
         salary: Number(body.salary) >= 0 ? Number(body.salary) : 0, active: true,
       };
       db.users.push(u);
-      saveDb();
+      await saveDb();
       return send(res, 200, publicUser(u));
     }
     if (p === '/api/admin/leaves' && m === 'GET') {
@@ -522,7 +543,7 @@ async function api(req, res, url) {
       l.status = body.status;
       l.adminNote = String(body.note || '').slice(0, 300);
       l.decidedAt = now;
-      saveDb();
+      await saveDb();
       return send(res, 200, l);
     }
     if (p === '/api/admin/attendance' && m === 'PUT') {
@@ -555,7 +576,7 @@ async function api(req, res, url) {
       }
       if (body.note !== undefined) rec.note = String(body.note).slice(0, 300);
       if (!rec.in && !rec.override && !rec.note) delete db.attendance[k]; else db.attendance[k] = rec;
-      saveDb();
+      await saveDb();
       return send(res, 200, { ok: true });
     }
     if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, db.settings);
@@ -578,7 +599,7 @@ async function api(req, res, url) {
         if (!Array.isArray(body.holidays) || body.holidays.some((h) => !isDate(h.date))) bad('Bad holidays');
         s.holidays = body.holidays.map((h) => ({ date: h.date, name: String(h.name || 'Holiday').slice(0, 60) })).sort((a, b) => a.date.localeCompare(b.date));
       }
-      saveDb();
+      await saveDb();
       return send(res, 200, s);
     }
     if (p === '/api/admin/export' && m === 'GET') {
@@ -615,8 +636,8 @@ function createServer() {
 }
 
 if (require.main === module) {
-  loadDb();
-  createServer().listen(PORT, () => console.log(`Attendance portal running on http://localhost:${PORT}  (time zone: ${db.settings.timezone})`));
+  loadDb().then(() => createServer().listen(PORT, () => console.log(`Attendance portal running on http://localhost:${PORT}  (time zone: ${db.settings.timezone}, storage: ${DATABASE_URL ? 'Postgres' : DB_FILE})`)))
+    .catch((e) => { console.error('Failed to load database:', e.message); process.exit(1); });
 } else {
   module.exports = { loadDb, createServer, computeMonth, zonedToUtc, localParts, get db() { return db; } };
 }

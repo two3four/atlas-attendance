@@ -8,7 +8,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'att-'));
 const app = require('../server.js');
 
 (async () => {
-  app.loadDb();
+  await app.loadDb();
   const server = app.createServer().listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   const jar = {};

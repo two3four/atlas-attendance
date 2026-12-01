@@ -10,8 +10,20 @@ npm start            # http://localhost:3000   (PORT=8080 npm start to change po
 npm test             # runs the rule/smoke tests
 ```
 
-Data is saved in `data/db.json` (created on first start). Back this file up. Set `DATA_DIR` to store it elsewhere.
-Use a host with a persistent disk (VPS, Railway volume, etc.) and put it behind HTTPS.
+Storage:
+* If the `DATABASE_URL` environment variable is set (Postgres), all data is stored there – use this on free hosts.
+* Otherwise data is saved in `data/db.json` (set `DATA_DIR` to change the folder). Back this file up.
+
+## Free hosting: Render + Neon
+
+1. **Neon** (free Postgres): sign up at neon.tech, create a project, copy the connection string
+   (`postgresql://...neon.tech/neondb?sslmode=require`).
+2. **Render** (free web hosting): sign up at render.com with GitHub → **New → Web Service** → pick this repo.
+   Build command `npm install`, start command `npm start`, instance type **Free**.
+   Under **Environment** add `DATABASE_URL` = the Neon connection string. Deploy.
+3. Share the `https://<name>.onrender.com` link with admin and staff.
+
+Render's free plan sleeps after 15 minutes without visitors, so the first open after a quiet period takes ~1 minute.
 
 ## Default accounts (change passwords after first login)
 
