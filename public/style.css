@@ -16,9 +16,10 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+html { font-size: calc(16px * var(--fs, 1)); }
 body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.45;
+  background: var(--bg); color: var(--text); font-size: calc(15px * var(--fs, 1)); line-height: 1.45;
   -webkit-text-size-adjust: 100%;
 }
 h1, h2, h3 { margin: 0 0 .5rem; line-height: 1.25; }
@@ -110,7 +111,7 @@ button.sm { padding: .4rem .7rem; font-size: .85rem; }
 
 /* Punch */
 .clock { text-align: center; padding: 1.2rem 1rem; }
-.clock .time { font-size: 2.6rem; font-weight: 800; letter-spacing: .5px; font-variant-numeric: tabular-nums; }
+.clock .time { font-size: min(2.6rem, 11vw); white-space: nowrap; font-weight: 800; letter-spacing: .5px; font-variant-numeric: tabular-nums; }
 .clock .date { color: var(--muted); }
 .punch-btn { width: 100%; font-size: 1.15rem; padding: 1.1rem; border-radius: 14px; margin-top: .5rem; }
 .punch-btn.in { background: var(--ok); }
@@ -425,3 +426,7 @@ body.in-chat main { padding-bottom: 7rem; }
 .top-pop button { color: #fff; }
 @media (prefers-reduced-motion: reduce) { .top-pop { transition: none; } }
 .msg .tick.fail { color: var(--bad); letter-spacing: 0; font-weight: 600; }
+
+.fs-row { gap: .6rem; margin-bottom: .5rem; }
+.fs-btn { min-width: 3.4rem; font-weight: 700; }
+.fs-mid { text-align: center; flex: 1; }

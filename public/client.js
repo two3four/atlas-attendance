@@ -327,6 +327,29 @@ async function askForNotifications(force = false) {
     }));
   }, 'notif');
 }
+/* ---------- text size (saved on this phone) ---------- */
+const FONT_STEPS = [0.85, 0.92, 1, 1.1, 1.2, 1.32, 1.45, 1.6];
+function getFontScale() { try { const v = Number(localStorage.getItem('fontScale')); return FONT_STEPS.includes(v) ? v : 1; } catch { return 1; } }
+function applyFontScale(v) { document.documentElement.style.setProperty('--fs', v); }
+applyFontScale(getFontScale());
+function textSizeCard() {
+  const v = getFontScale(), i = FONT_STEPS.indexOf(v);
+  return `<div class="card"><h2>🔠 Text size</h2>
+    <div class="row between fs-row">
+      <button class="secondary fs-btn" data-fs="-1" ${i === 0 ? 'disabled' : ''} aria-label="Smaller text"><span style="font-size:.85rem">A</span>−</button>
+      <div class="fs-mid"><b data-fs-val>${Math.round(v * 100)}%</b><div class="small muted">This is how text looks</div></div>
+      <button class="secondary fs-btn" data-fs="1" ${i === FONT_STEPS.length - 1 ? 'disabled' : ''} aria-label="Larger text"><span style="font-size:1.2rem">A</span>+</button>
+    </div>
+    <button class="ghost sm" data-fs="0" ${v === 1 ? 'disabled' : ''}>Reset to normal</button></div>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-fs]'); if (!b) return;
+  const d = Number(b.dataset.fs), i = FONT_STEPS.indexOf(getFontScale());
+  const v = d === 0 ? 1 : FONT_STEPS[Math.max(0, Math.min(FONT_STEPS.length - 1, i + d))];
+  try { localStorage.setItem('fontScale', String(v)); } catch {}
+  applyFontScale(v);
+  const card = b.closest('.card'); if (card) card.outerHTML = textSizeCard();
+});
 async function notifCard() {
   const st = await pushStatus();
   const label = { on: '✅ On for this phone', ask: 'Off', denied: '⛔ Blocked in browser settings', 'ios-home': 'iPhone: add to Home Screen first', unsupported: 'Not supported in this browser' }[st];
@@ -788,6 +811,7 @@ async function accountView(v) {
       ${S.me.role === 'user' && S.me.schedule ? `<h3 style="margin-top:.8rem">My weekly schedule</h3><ul class="list">${ORDER.map((i) => `<li class="row between" style="padding:.4rem 0"><b>${WD[i]}</b><span class="${S.me.schedule[i].on ? '' : 'muted'}">${S.me.schedule[i].on ? `${shiftText(S.me.schedule[i])} · ${shiftHours(S.me.schedule[i])}` : 'Off'}</span></li>`).join('')}</ul>` : ''}
     </div>
     ${await notifCard()}
+    ${textSizeCard()}
     ${passwordCard()}
     <button class="secondary block" id="lo">Log out</button>`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
@@ -2519,6 +2543,7 @@ async function adminSettings(v) {
   const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
   v.innerHTML = `
     ${isOwner() ? '' : mine}
+    ${textSizeCard()}
     <details class="card fold" ${ranAgo === null || ranAgo >= 15 ? '' : ''}><summary><h2 style="display:inline">📲 Phone notifications – setup</h2> <span class="small muted">${ranAgo !== null && ranAgo < 15 ? '✅ timer running' : '⚠ timer not set up'}</span></summary>
       <p class="small" style="margin-top:0">Everyone is asked to allow notifications when they open the portal. Devices turned on:</p>
       <ul class="list">${pi.people.map((p) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(p.name)}</b>${p.role !== 'user' ? ` <span class="pill off">${esc(p.role)}</span>` : ''}</span>
