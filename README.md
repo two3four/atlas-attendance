@@ -63,8 +63,14 @@ Usernames are not case-sensitive.
 
 All the numbers above (leaves per month, late limit, grace minutes, weekly off days, holidays, time zone) can be changed by the admin in **Settings**.
 
+## Projects & markups
+* Admin → **Markups** tab: projects (default **Markups**, team target **350/day**), who is on each, and the daily entry screen where the admin types how many markups each person completed.
+* Each person's daily target = (team target − custom targets) ÷ people on auto. Off days, holidays and approved leave have target 0.
+  Monthly target = sum of daily targets for the month. Admin can override daily and/or monthly target per person (Staff → Manage).
+* Staff see today's target, what's been recorded, and month progress on their Today screen.
+
 ## Admin features
 * Dashboard: who is in right now, per-person present / late / half-day / leave / absent counts, deductions and net salary; CSV export per month.
 * Leaves: approve / reject with an optional note (warns when the person is over their monthly limit).
-* Staff: set shift times, salary, reset passwords, disable accounts, add new staff, and see/edit each person's daily log
+* Staff: set working days/hours, salary, projects & targets, reset passwords, disable or delete profiles, add new staff, and see/edit each person's daily log
   (fix forgotten punch-outs, excuse a late, mark half day / absent / paid leave / off).

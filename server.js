@@ -93,6 +93,18 @@ const db = new Proxy({}, {
   get: (_, k) => cur()[k],
   set: (_, k, v) => { cur()[k] = v; return true; },
 });
+/** Upgrades older saved data to the current shape (safe to run on every load). */
+function migrate(state) {
+  if (!Array.isArray(state.projects)) state.projects = [];
+  if (!state.work || typeof state.work !== 'object') state.work = {};
+  if (!state.projects.length && !state.projectsInit) {
+    state.projects.push({ id: 'markups', name: 'Markups', unit: 'markups', teamDailyTarget: 350, active: true });
+    for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [{ projectId: 'markups', dailyTarget: null, monthlyTarget: null }];
+  }
+  state.projectsInit = true;
+  for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [];
+  return state;
+}
 function seed() {
   const tz = 'Asia/Karachi';
   const mk = (username, name, role, password) => ({
@@ -120,6 +132,8 @@ function seed() {
     attendance: {}, // key "username|YYYY-MM-DD" -> { in, out, override, note }
     leaves: [],
     sessions: {},
+    projects: [], // filled by migrate()
+    work: {},     // "username|projectId|YYYY-MM-DD" -> markups done
   };
 }
 /*
@@ -154,10 +168,10 @@ async function withDb(write, fn) {
     if (write) { await client.query('BEGIN'); store.inTx = true; }
     let r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
     if (!r.rows.length) {
-      await client.query('INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO NOTHING', [JSON.stringify(seed())]);
+      await client.query('INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO NOTHING', [JSON.stringify(migrate(seed()))]);
       r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
     }
-    store.state = r.rows[0].data;
+    store.state = migrate(r.rows[0].data);
     await als.run(store, fn);
     if (store.inTx) await client.query('COMMIT');
   } catch (e) {
@@ -170,12 +184,12 @@ async function loadDb() {
   if (DATABASE_URL) {
     getPool(); await tableReady;
     const r = await pgPool.query('SELECT data FROM app_state WHERE id = 1');
-    if (r.rows.length) { setState(r.rows[0].data); return; }
+    if (r.rows.length) { setState(migrate(r.rows[0].data)); return; }
   } else {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(DB_FILE)) { setState(JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); return; }
+    if (fs.existsSync(DB_FILE)) { setState(migrate(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')))); return; }
   }
-  setState(seed());
+  setState(migrate(seed()));
   await saveDb();
   console.log('Created new database with default accounts.');
 }
@@ -200,6 +214,7 @@ const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLo
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
+  projects: u.role === 'user' ? (u.projects || []) : undefined,
 });
 
 /* ------------------------------------------------------------------ */
@@ -222,6 +237,25 @@ function validSchedule(sch) {
     if (d.on && d.start === d.end) bad(`Start and end are the same on ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][i]}`);
     return { on: !!d.on, start: d.start, end: d.end };
   });
+}
+function validAssignments(list) {
+  if (!Array.isArray(list)) bad('Bad projects');
+  const seen = new Set();
+  return list.filter((a) => projectById(a.projectId) && !seen.has(a.projectId) && seen.add(a.projectId)).map((a) => {
+    const num = (v, label) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e6) bad(`Bad ${label}`); return n;
+    };
+    return { projectId: a.projectId, dailyTarget: num(a.dailyTarget, 'daily target'), monthlyTarget: num(a.monthlyTarget, 'monthly target') };
+  });
+}
+function validProject(b) {
+  const name = String(b.name || '').trim();
+  if (!name || name.length > 60) bad('Project name is required (max 60 characters)');
+  const unit = String(b.unit || 'markups').trim().slice(0, 30) || 'markups';
+  const t = Number(b.teamDailyTarget);
+  if (!Number.isFinite(t) || t < 0 || t > 1e6) bad('Bad team daily target');
+  return { name, unit, teamDailyTarget: t };
 }
 const daySched = (u, date) => scheduleOf(u)[weekday(date)];
 const overnight = (d) => toMin(d.end) <= toMin(d.start); // e.g. 22:00 -> 02:00
@@ -280,6 +314,56 @@ const STATUS_LABEL = {
   absent: 'Absent', leave_paid: 'Leave (paid)', leave_unpaid: 'Leave (counted absent)',
   off: 'Off day', worked_off: 'Worked on off day', pending: 'Not punched yet', upcoming: 'Upcoming',
 };
+
+/* ------------------------------------------------------------------ */
+/* Projects & markups targets                                           */
+/* ------------------------------------------------------------------ */
+const projectById = (id) => db.projects.find((p) => p.id === id);
+const workKey = (username, pid, date) => `${username}|${pid}|${date}`;
+const round1 = (n) => Math.round(n * 10) / 10;
+/** Active staff assigned to a project. */
+const projectMembers = (pid) => db.users.filter((u) => u.role === 'user' && u.active && (u.projects || []).some((a) => a.projectId === pid));
+/** Share of the team target for people without a custom target:
+ *  (team target - custom targets) / number of people on auto. */
+function autoDailyTarget(pid) {
+  const p = projectById(pid);
+  if (!p) return 0;
+  let custom = 0, auto = 0;
+  for (const u of projectMembers(pid)) {
+    const a = u.projects.find((x) => x.projectId === pid);
+    if (a.dailyTarget != null) custom += a.dailyTarget; else auto++;
+  }
+  return auto ? round1(Math.max(0, p.teamDailyTarget - custom) / auto) : 0;
+}
+const onApprovedLeave = (u, date) => db.leaves.some((l) => l.username === u.username && l.date === date && l.status === 'approved');
+/** Target for one day: 0 on off days, holidays and approved leave. */
+function dailyTargetFor(u, a, date) {
+  if (isOffDay(u, date) || onApprovedLeave(u, date)) return 0;
+  return a.dailyTarget != null ? a.dailyTarget : autoDailyTarget(a.projectId);
+}
+function monthlyTargetFor(u, a, month) {
+  if (a.monthlyTarget != null) return a.monthlyTarget;
+  let sum = 0;
+  for (let i = 1; i <= daysInMonth(month); i++) sum += dailyTargetFor(u, a, `${month}-${pad(i)}`);
+  return round1(sum);
+}
+const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
+function workForDay(u, date) {
+  return userAssignments(u).map((a) => {
+    const p = projectById(a.projectId);
+    const done = db.work[workKey(u.username, a.projectId, date)];
+    return { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null };
+  });
+}
+function workForMonth(u, month) {
+  return userAssignments(u).map((a) => {
+    const p = projectById(a.projectId);
+    let done = 0;
+    for (let i = 1; i <= daysInMonth(month); i++) done += db.work[workKey(u.username, a.projectId, `${month}-${pad(i)}`)] || 0;
+    const target = monthlyTargetFor(u, a, month);
+    return { projectId: p.id, name: p.name, unit: p.unit, done, target, percent: target ? Math.round((done / target) * 100) : null };
+  });
+}
 
 /** Compute every day of a month for a user + totals. */
 function computeMonth(u, month, now = Date.now()) {
@@ -371,7 +455,8 @@ function computeMonth(u, month, now = Date.now()) {
       deductionDays: t.absents + t.halfDays * 0.5,
       salary, deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)),
     },
-    days: days.map((d) => ({ ...d, deduction: round2(d.deduction), statusLabel: STATUS_LABEL[d.status] || d.status })),
+    work: workForMonth(u, month),
+    days: days.map((d) => ({ ...d, work: d.status === 'upcoming' ? [] : workForDay(u, d.date), deduction: round2(d.deduction), statusLabel: STATUS_LABEL[d.status] || d.status })),
   };
 }
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -519,7 +604,7 @@ async function api(req, res, url, body) {
       return send(res, 200, {
         serverTime: now, shiftDate: sd, shiftStart: daySched(me, sd).start, shiftEnd: daySched(me, sd).end,
         record: rec, open: open ? { date: open.date, in: open.rec.in } : null,
-        isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave,
+        isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd),
         canPunchIn: !rec?.in && !open, canPunchOut: !!open,
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
       });
@@ -591,7 +676,7 @@ async function api(req, res, url, body) {
         const r = computeMonth(u, month, now);
         const sd = shiftDateFor(u, now);
         const rec = db.attendance[recKey(u.username, sd)] || null;
-        return { user: publicUser(u), totals: r.totals, perDay: r.perDay, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd) } };
+        return { user: publicUser(u), totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd) } };
       });
       return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
     }
@@ -605,6 +690,7 @@ async function api(req, res, url, body) {
         if (body.schedule !== undefined) u.schedule = validSchedule(body.schedule);
         if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); u.salary = v; }
         if (body.active !== undefined) u.active = !!body.active;
+        if (body.projects !== undefined) u.projects = validAssignments(body.projects);
         if (body.password) {
           if (String(body.password).length < 6) bad('Password must be at least 6 characters');
           Object.assign(u, hashPassword(body.password));
@@ -612,6 +698,16 @@ async function api(req, res, url, body) {
         }
         await saveDb();
         return send(res, 200, publicUser(u));
+      }
+      if (!um[2] && m === 'DELETE') {
+        // Permanently remove the profile and everything recorded for it.
+        db.users.splice(db.users.indexOf(u), 1);
+        for (const k of Object.keys(db.attendance)) if (k.startsWith(u.username + '|')) delete db.attendance[k];
+        for (const k of Object.keys(db.work)) if (k.startsWith(u.username + '|')) delete db.work[k];
+        for (const [k, sess] of Object.entries(db.sessions)) if (sess.username === u.username) delete db.sessions[k];
+        db.leaves = db.leaves.filter((l) => l.username !== u.username);
+        await saveDb();
+        return send(res, 200, { ok: true });
       }
     }
     if (p === '/api/admin/users' && m === 'POST') {
@@ -623,6 +719,7 @@ async function api(req, res, url, body) {
         username, name: String(body.name || username).trim(), role: 'user', ...hashPassword(body.password),
         schedule: body.schedule ? validSchedule(body.schedule) : defaultSchedule(isTime(body.shiftStart) ? body.shiftStart : '09:00', isTime(body.shiftEnd) ? body.shiftEnd : '18:00'),
         salary: Number(body.salary) >= 0 ? Number(body.salary) : 0, active: true,
+        projects: body.projects ? validAssignments(body.projects) : db.projects.filter((p) => p.active).map((p) => ({ projectId: p.id, dailyTarget: null, monthlyTarget: null })),
       };
       db.users.push(u);
       await saveDb();
@@ -645,6 +742,79 @@ async function api(req, res, url, body) {
       l.decidedAt = now;
       await saveDb();
       return send(res, 200, l);
+    }
+    /* ----- projects ----- */
+    if (p === '/api/admin/projects' && m === 'GET') {
+      return send(res, 200, db.projects.map((pr) => ({ ...pr, autoDailyTarget: autoDailyTarget(pr.id), members: projectMembers(pr.id).map((u) => ({ username: u.username, name: u.name })) })));
+    }
+    if (p === '/api/admin/projects' && m === 'POST') {
+      const pr = { id: crypto.randomBytes(5).toString('hex'), ...validProject(body), active: true };
+      if (db.projects.some((x) => x.name.toLowerCase() === pr.name.toLowerCase())) bad('A project with this name already exists');
+      db.projects.push(pr);
+      for (const un of Array.isArray(body.members) ? body.members : []) {
+        const u = findUser(un);
+        if (u && u.role === 'user' && !(u.projects ||= []).some((a) => a.projectId === pr.id)) u.projects.push({ projectId: pr.id, dailyTarget: null, monthlyTarget: null });
+      }
+      await saveDb();
+      return send(res, 200, pr);
+    }
+    const pm = p.match(/^\/api\/admin\/projects\/([a-z0-9-]+)$/);
+    if (pm) {
+      const pr = projectById(pm[1]);
+      if (!pr) throw new HttpError(404, 'Project not found');
+      if (m === 'PUT') {
+        Object.assign(pr, validProject({ ...pr, ...body }));
+        if (body.active !== undefined) pr.active = !!body.active;
+        await saveDb();
+        return send(res, 200, pr);
+      }
+      if (m === 'DELETE') {
+        db.projects.splice(db.projects.indexOf(pr), 1);
+        for (const u of db.users) if (u.projects) u.projects = u.projects.filter((a) => a.projectId !== pr.id);
+        for (const k of Object.keys(db.work)) if (k.split('|')[1] === pr.id) delete db.work[k];
+        await saveDb();
+        return send(res, 200, { ok: true });
+      }
+    }
+    /* ----- daily markups entry ----- */
+    if (p === '/api/admin/production' && m === 'GET') {
+      const date = url.searchParams.get('date') || todayStr(now);
+      if (!isDate(date)) bad('Bad date');
+      const mo = date.slice(0, 7);
+      const projects = db.projects.filter((pr) => pr.active).map((pr) => {
+        const members = projectMembers(pr.id).map((u) => {
+          const a = u.projects.find((x) => x.projectId === pr.id);
+          const mw = workForMonth(u, mo).find((w) => w.projectId === pr.id);
+          return {
+            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), custom: a.dailyTarget != null,
+            done: db.work[workKey(u.username, pr.id, date)] ?? null, offDay: isOffDay(u, date), onLeave: onApprovedLeave(u, date),
+            monthDone: mw.done, monthTarget: mw.target,
+          };
+        });
+        return {
+          id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members,
+          teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
+          teamDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
+          teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0),
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
+        };
+      });
+      return send(res, 200, { date, today: todayStr(now), projects });
+    }
+    if (p === '/api/admin/production' && m === 'PUT') {
+      if (!isDate(body.date)) bad('Bad date');
+      if (!Array.isArray(body.entries)) bad('No entries');
+      for (const e of body.entries) {
+        const u = findUser(e.username);
+        if (!u || u.role !== 'user' || !projectById(e.projectId)) bad('Unknown user or project');
+        const k = workKey(u.username, e.projectId, body.date);
+        if (e.done === null || e.done === '' || e.done === undefined) { delete db.work[k]; continue; }
+        const v = Number(e.done);
+        if (!Number.isFinite(v) || v < 0 || v > 100000) bad(`Bad number for ${u.name}`);
+        db.work[k] = Math.round(v * 10) / 10;
+      }
+      await saveDb();
+      return send(res, 200, { ok: true });
     }
     if (p === '/api/admin/attendance' && m === 'DELETE') {
       // Reset a day: removes punch in/out, override and note so the staff member can punch again.
@@ -713,10 +883,12 @@ async function api(req, res, url, body) {
       return send(res, 200, s);
     }
     if (p === '/api/admin/export' && m === 'GET') {
-      const rows = [['Name', 'Username', 'Month', 'Salary', 'Per day (salary/30)', 'Present', 'Lates', 'Late half days', 'Half days total', 'Paid leaves', 'Unpaid leaves', 'Absents (incl. unpaid leave)', 'Deduction days', 'Deduction', 'Net salary']];
+      const prj = db.projects;
+      const rows = [['Name', 'Username', 'Month', 'Salary', 'Per day (salary/30)', 'Present', 'Lates', 'Late half days', 'Half days total', 'Paid leaves', 'Unpaid leaves', 'Absents (incl. unpaid leave)', 'Deduction days', 'Deduction', 'Net salary', ...prj.flatMap((x) => [`${x.name} done`, `${x.name} target`])]];
       for (const u of db.users.filter((x) => x.role === 'user')) {
         const r = computeMonth(u, month, now); const t = r.totals;
-        rows.push([u.name, u.username, month, t.salary, r.perDay, t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, t.deduction, t.netSalary]);
+        rows.push([u.name, u.username, month, t.salary, r.perDay, t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, t.deduction, t.netSalary,
+          ...prj.flatMap((x) => { const w = r.work.find((y) => y.projectId === x.id); return w ? [w.done, w.target] : ['', '']; })]);
       }
       const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
       return send(res, 200, csv, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${month}.csv"` });

@@ -99,6 +99,44 @@ const app = require('../server.js');
   const e = db.attendance['hamza|2026-12-08'];
   assert.equal(e.out - e.in, (2 * 60 + 50) * 60000);
 
+  // ----- Projects & markups -----
+  let pr = await call('admin', 'GET', '/api/admin/projects');
+  assert.equal(pr.d[0].name, 'Markups'); assert.equal(pr.d[0].teamDailyTarget, 350);
+  assert.equal(pr.d[0].members.length, 4); assert.equal(pr.d[0].autoDailyTarget, 87.5, '350 / 4 users');
+  // usman works every day so the checks below don't depend on today's weekday
+  await call('admin', 'PUT', '/api/admin/users/usman', { schedule: [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '18:00' })) });
+  let prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
+  const mk = prod.d.projects[0];
+  assert.equal(mk.members.find((x) => x.username === 'usman').target, 87.5);
+  assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] })).status, 200);
+  prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
+  assert.equal(prod.d.projects[0].teamDone, 170);
+  // custom daily target for gull -> others unchanged (still team/4)
+  assert.equal((await call('admin', 'PUT', '/api/admin/users/gull', { projects: [{ projectId: 'markups', dailyTarget: 100, monthlyTarget: 2000 }] })).status, 200);
+  pr = await call('admin', 'GET', '/api/admin/projects');
+  assert.equal(pr.d[0].autoDailyTarget, 83.3, '(350 - 100 custom) / 3 others');
+  const gm = await call('admin', 'GET', '/api/admin/users/gull/month?month=2026-12');
+  assert.equal(gm.d.work[0].target, 2000); assert.equal(gm.d.work[0].done, 80);
+  // user sees their own markups
+  const um = await call('usman', 'GET', '/api/user/month?month=2026-12');
+  assert.equal(um.d.work[0].done, 90);
+  assert.equal(um.d.days.find((d) => d.date === today).work[0].done, 90);
+  // usman monthly auto target = 83.3 x 31 working days in December
+  assert.equal(um.d.work[0].target, Math.round(83.3 * 31 * 10) / 10);
+  // second project with two members
+  const np = await call('admin', 'POST', '/api/admin/projects', { name: 'Digitizing', unit: 'maps', teamDailyTarget: 50, members: ['usman', 'hamza'] });
+  assert.equal(np.status, 200);
+  pr = await call('admin', 'GET', '/api/admin/projects');
+  assert.equal(pr.d.find((x) => x.name === 'Digitizing').autoDailyTarget, 25);
+  assert.equal((await call('admin', 'DELETE', '/api/admin/projects/' + np.d.id)).status, 200);
+  // add + delete a profile
+  assert.equal((await call('admin', 'POST', '/api/admin/users', { username: 'temp', name: 'Temp', password: 'temp@0092' })).status, 200);
+  pr = await call('admin', 'GET', '/api/admin/projects');
+  assert.equal(pr.d[0].members.length, 5, 'new user joins Markups');
+  assert.equal((await call('admin', 'DELETE', '/api/admin/users/temp')).status, 200);
+  assert.equal((await call('x', 'POST', '/api/login', { username: 'temp', password: 'temp@0092' })).status, 401);
+  assert.equal((await call('admin', 'DELETE', '/api/admin/users/admin')).status, 404, 'admin cannot be deleted');
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

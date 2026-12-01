@@ -178,3 +178,13 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
   .sched-row.off input[type=time] { display: block; visibility: hidden; }
   .sched-h { order: 4; }
 }
+
+/* Progress bars + markups */
+.bar { height: 7px; background: var(--bg); border-radius: 99px; overflow: hidden; margin-top: .3rem; }
+.bar span { display: block; height: 100%; background: var(--brand); border-radius: 99px; }
+.bar.ok span { background: var(--ok); } .bar.warn span { background: #d99a1e; } .bar.bad span { background: var(--bad); }
+.prod-row { display: grid; grid-template-columns: 1fr 6.5rem; gap: .75rem; align-items: center; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+.prod-row input { text-align: center; font-size: 1.1rem; font-weight: 700; }
+.proj-row { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem .5rem; align-items: center; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.proj-row.off { background: var(--bg); }
+.proj-row.off > div { display: none; }
