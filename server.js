@@ -127,7 +127,8 @@ function seed() {
  * database is kept as one JSON document in Postgres. Otherwise data/db.json.
  */
 const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL;
-const SERVERLESS = !!process.env.VERCEL;
+// With a database, always load/save it per request: correct on hosts that run several copies (Vercel, autoscaling).
+const SERVERLESS = !!DATABASE_URL;
 let pgPool = null;
 let tableReady = null;
 let saveChain = Promise.resolve();
