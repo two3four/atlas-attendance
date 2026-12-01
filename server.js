@@ -97,7 +97,7 @@ function seed() {
   const tz = 'Asia/Karachi';
   const mk = (username, name, role, password) => ({
     username, name, role, ...hashPassword(password),
-    shiftStart: '09:00', shiftEnd: '18:00', salary: 0, active: true,
+    schedule: role === 'user' ? defaultSchedule('09:00', '18:00', [0, 6]) : undefined, salary: 0, active: true,
   });
   return {
     settings: {
@@ -198,35 +198,66 @@ async function saveDb() {
 }
 const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
 const publicUser = (u) => ({
-  username: u.username, name: u.name, role: u.role, shiftStart: u.shiftStart,
-  shiftEnd: u.shiftEnd, salary: u.salary, active: u.active,
+  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active,
+  schedule: u.role === 'user' ? scheduleOf(u) : undefined,
 });
+
+/* ------------------------------------------------------------------ */
+/* Weekly schedule: per user, per weekday (0 = Sunday ... 6 = Saturday)  */
+/* ------------------------------------------------------------------ */
+function defaultSchedule(start = '09:00', end = '18:00', off = cur()?.settings?.weeklyOff || [0, 6]) {
+  return [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: !off.includes(d), start, end }));
+}
+/** Returns the user's 7-day schedule, creating it from older single-shift data if needed. */
+function scheduleOf(u) {
+  if (!Array.isArray(u.schedule) || u.schedule.length !== 7) {
+    u.schedule = defaultSchedule(u.shiftStart || '09:00', u.shiftEnd || '18:00');
+  }
+  return u.schedule;
+}
+function validSchedule(sch) {
+  if (!Array.isArray(sch) || sch.length !== 7) bad('Schedule must have 7 days');
+  return sch.map((d, i) => {
+    if (!isTime(d.start) || !isTime(d.end)) bad(`Bad time on ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][i]}`);
+    if (d.on && d.start === d.end) bad(`Start and end are the same on ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][i]}`);
+    return { on: !!d.on, start: d.start, end: d.end };
+  });
+}
+const daySched = (u, date) => scheduleOf(u)[weekday(date)];
+const overnight = (d) => toMin(d.end) <= toMin(d.start); // e.g. 22:00 -> 02:00
+const shiftMinutes = (d) => (toMin(d.end) - toMin(d.start) + 1440) % 1440 || 1440;
 
 /* ------------------------------------------------------------------ */
 /* Attendance rules                                                     */
 /* ------------------------------------------------------------------ */
-const isOvernight = (u) => toMin(u.shiftEnd) <= toMin(u.shiftStart);
 function todayStr(now = Date.now()) { return localParts(now, db.settings.timezone).date; }
 
-/** Which shift date a punch-in at `now` belongs to (handles night shifts). */
+/** Which shift date a punch at `now` belongs to. Early-morning punches count for the
+ *  previous day when yesterday's shift runs past midnight (e.g. 22:00 -> 02:00). */
 function shiftDateFor(u, now = Date.now()) {
   const lp = localParts(now, db.settings.timezone);
-  if (isOvernight(u)) {
-    const offMid = (toMin(u.shiftEnd) + toMin(u.shiftStart)) / 2;
-    if (lp.minutes < offMid) return addDays(lp.date, -1);
+  const yDate = addDays(lp.date, -1);
+  const y = daySched(u, yDate);
+  if (y.on && overnight(y)) {
+    const t = daySched(u, lp.date);
+    const yEnd = toMin(y.end);
+    // cut-off: halfway between yesterday's shift end and today's shift start (max noon)
+    let cutoff = Math.min(yEnd + 360, 720);
+    if (t.on && toMin(t.start) > yEnd) cutoff = Math.min(cutoff, (yEnd + toMin(t.start)) / 2);
+    if (lp.minutes < cutoff) return yDate;
   }
   return lp.date;
 }
 function shiftBounds(u, date) {
   const tz = db.settings.timezone;
-  const start = zonedToUtc(date, u.shiftStart, tz);
-  const end = zonedToUtc(isOvernight(u) ? addDays(date, 1) : date, u.shiftEnd, tz);
+  const d = daySched(u, date);
+  const start = zonedToUtc(date, d.start, tz);
+  const end = zonedToUtc(overnight(d) ? addDays(date, 1) : date, d.end, tz);
   return { start, end };
 }
 const recKey = (username, date) => `${username}|${date}`;
-function isOffDay(date) {
-  return db.settings.weeklyOff.includes(weekday(date)) ||
-    db.settings.holidays.some((h) => h.date === date);
+function isOffDay(u, date) {
+  return !daySched(u, date).on || db.settings.holidays.some((h) => h.date === date);
 }
 function holidayName(date) {
   const h = db.settings.holidays.find((x) => x.date === date);
@@ -271,7 +302,7 @@ function computeMonth(u, month, now = Date.now()) {
       date, weekday: weekday(date), in: rec?.in || null, out: rec?.out || null,
       note: rec?.note || '', override: rec?.override || null,
       leave: leave ? { id: leave.id, status: leave.status, reason: leave.reason } : null,
-      holiday: holidayName(date), lateMinutes: 0, workedMinutes: 0, deduction: 0,
+      holiday: holidayName(date), shift: { ...daySched(u, date) }, lateMinutes: 0, workedMinutes: 0, deduction: 0,
     };
     if (date < s.startDate || date > today) {
       day.status = date > today ? 'upcoming' : null;
@@ -285,7 +316,7 @@ function computeMonth(u, month, now = Date.now()) {
       const diff = Math.floor((rec.in - start) / 60000);
       if (diff > s.graceMinutes) day.lateMinutes = diff;
     }
-    const off = isOffDay(date);
+    const off = isOffDay(u, date);
     const approved = leave && leave.status === 'approved';
     let status;
     switch (rec?.override) {
@@ -486,9 +517,9 @@ async function api(req, res, url, body) {
       const rec = db.attendance[recKey(me.username, sd)] || null;
       const leave = db.leaves.find((l) => l.username === me.username && l.date === sd && l.status !== 'rejected') || null;
       return send(res, 200, {
-        serverTime: now, shiftDate: sd, shiftStart: me.shiftStart, shiftEnd: me.shiftEnd,
+        serverTime: now, shiftDate: sd, shiftStart: daySched(me, sd).start, shiftEnd: daySched(me, sd).end,
         record: rec, open: open ? { date: open.date, in: open.rec.in } : null,
-        isOffDay: isOffDay(sd), holiday: holidayName(sd), leave,
+        isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave,
         canPunchIn: !rec?.in && !open, canPunchOut: !!open,
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
       });
@@ -560,7 +591,7 @@ async function api(req, res, url, body) {
         const r = computeMonth(u, month, now);
         const sd = shiftDateFor(u, now);
         const rec = db.attendance[recKey(u.username, sd)] || null;
-        return { user: publicUser(u), totals: r.totals, perDay: r.perDay, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(sd) } };
+        return { user: publicUser(u), totals: r.totals, perDay: r.perDay, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd) } };
       });
       return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
     }
@@ -571,8 +602,7 @@ async function api(req, res, url, body) {
       if (um[2] && m === 'GET') return send(res, 200, computeMonth(u, month, now));
       if (!um[2] && m === 'PUT') {
         if (body.name !== undefined) { const n = String(body.name).trim(); if (!n) bad('Name required'); u.name = n; }
-        if (body.shiftStart !== undefined) { if (!isTime(body.shiftStart)) bad('Bad shift start'); u.shiftStart = body.shiftStart; }
-        if (body.shiftEnd !== undefined) { if (!isTime(body.shiftEnd)) bad('Bad shift end'); u.shiftEnd = body.shiftEnd; }
+        if (body.schedule !== undefined) u.schedule = validSchedule(body.schedule);
         if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); u.salary = v; }
         if (body.active !== undefined) u.active = !!body.active;
         if (body.password) {
@@ -591,7 +621,7 @@ async function api(req, res, url, body) {
       if (!body.password || String(body.password).length < 6) bad('Password must be at least 6 characters');
       const u = {
         username, name: String(body.name || username).trim(), role: 'user', ...hashPassword(body.password),
-        shiftStart: isTime(body.shiftStart) ? body.shiftStart : '09:00', shiftEnd: isTime(body.shiftEnd) ? body.shiftEnd : '18:00',
+        schedule: body.schedule ? validSchedule(body.schedule) : defaultSchedule(isTime(body.shiftStart) ? body.shiftStart : '09:00', isTime(body.shiftEnd) ? body.shiftEnd : '18:00'),
         salary: Number(body.salary) >= 0 ? Number(body.salary) : 0, active: true,
       };
       db.users.push(u);
@@ -616,6 +646,15 @@ async function api(req, res, url, body) {
       await saveDb();
       return send(res, 200, l);
     }
+    if (p === '/api/admin/attendance' && m === 'DELETE') {
+      // Reset a day: removes punch in/out, override and note so the staff member can punch again.
+      const u = findUser(body.username);
+      if (!u || u.role !== 'user') bad('Unknown user');
+      if (!isDate(body.date)) bad('Bad date');
+      delete db.attendance[recKey(u.username, body.date)];
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/admin/attendance' && m === 'PUT') {
       const u = findUser(body.username);
       if (!u || u.role !== 'user') bad('Unknown user');
@@ -627,7 +666,8 @@ async function api(req, res, url, body) {
         if (body.in === '' || body.in === null) { rec.in = null; rec.out = null; } else {
           if (!isTime(body.in)) bad('Bad punch-in time');
           // For night shifts, early-morning times belong to the next calendar day.
-          const nextDay = isOvernight(u) && toMin(body.in) < (toMin(u.shiftEnd) + toMin(u.shiftStart)) / 2;
+          const ds = daySched(u, body.date);
+          const nextDay = ds.on && overnight(ds) && toMin(body.in) <= toMin(ds.end) + 360 && toMin(body.in) < toMin(ds.start) - 120;
           rec.in = zonedToUtc(nextDay ? addDays(body.date, 1) : body.date, body.in, tz);
         }
       }
@@ -716,7 +756,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts });
+Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

@@ -27,13 +27,20 @@ const app = require('../server.js');
   assert.equal((await call('usman', 'GET', '/api/admin/overview')).status, 403, 'staff blocked from admin');
 
   // Admin sets shift + salary
-  assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { shiftStart: '09:00', shiftEnd: '18:00', salary: 60000 })).status, 200);
+  const sched = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1 && d <= 5, start: '09:00', end: '18:00' }));
+  assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { schedule: sched, salary: 60000 })).status, 200);
+  assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { schedule: sched.slice(0, 3) })).status, 400, 'schedule needs 7 days');
 
   // Punch in / out
   assert.equal((await call('usman', 'POST', '/api/user/punch-in')).status, 200);
   assert.equal((await call('usman', 'POST', '/api/user/punch-in')).status, 400, 'no double punch in');
   assert.equal((await call('usman', 'POST', '/api/user/punch-out')).status, 200);
   assert.equal((await call('usman', 'POST', '/api/user/punch-out')).status, 400);
+  // Admin resets the day -> user can punch in again
+  const todayKey = Object.keys(app.db.attendance).find((k) => k.startsWith('usman|'));
+  assert.equal((await call('admin', 'DELETE', '/api/admin/attendance', { username: 'usman', date: todayKey.split('|')[1] })).status, 200);
+  assert.ok(!app.db.attendance[todayKey] || true);
+  assert.equal((await call('usman', 'POST', '/api/user/punch-in')).status, 200, 'punch in again after reset');
 
   // Leave flow
   const db = app.db;
@@ -46,7 +53,8 @@ const app = require('../server.js');
 
   // Rule engine with synthetic December data for hamza (Mon-Fri, 09:00-18:00, Rs 30,000 => Rs 1000/day)
   const h = db.users.find((u) => u.username === 'hamza');
-  h.salary = 30000; db.settings.startDate = '2026-12-01'; db.settings.weeklyOff = [0, 6];
+  h.salary = 30000; db.settings.startDate = '2026-12-01';
+  h.schedule = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1 && d <= 5, start: '09:00', end: '18:00' }));
   for (const k of Object.keys(db.attendance)) if (k.startsWith('hamza|')) delete db.attendance[k];
   db.leaves = db.leaves.filter((l) => l.username !== 'hamza');
   const tz = db.settings.timezone;
@@ -72,11 +80,24 @@ const app = require('../server.js');
   assert.equal(t.deduction, 2500);
   assert.equal(t.netSalary, 27500);
 
-  // Night shift: 21:00-06:00, punch in at 00:30 belongs to previous date and is late
-  h.shiftStart = '21:00'; h.shiftEnd = '06:00';
-  db.attendance['hamza|2026-12-01'] = { in: app.zonedToUtc('2026-12-02', '00:30', tz), out: app.zonedToUtc('2026-12-02', '06:00', tz) };
+  // Night shift 22:00 -> 02:00 every day
+  h.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '22:00', end: '02:00' }));
+  db.attendance['hamza|2026-12-01'] = { in: app.zonedToUtc('2026-12-01', '22:00', tz), out: app.zonedToUtc('2026-12-02', '02:00', tz) };
+  db.attendance['hamza|2026-12-02'] = { in: app.zonedToUtc('2026-12-03', '00:30', tz), out: app.zonedToUtc('2026-12-03', '02:05', tz) };
   const r2 = app.computeMonth(h, '2026-12', nowTs);
-  assert.equal(r2.days[0].lateMinutes, 210);
+  assert.equal(r2.days[0].status, 'present');
+  assert.equal(r2.days[0].workedMinutes, 240);
+  assert.equal(r2.days[1].lateMinutes, 150, '00:30 next morning = 2.5h late for 22:00 shift');
+  assert.equal(r2.days[5].status, 'absent', 'Saturday is a working day in this schedule');
+  // Punch at 01:00 belongs to the previous day's night shift; 15:00 belongs to today
+  const sd = (date, t) => app.shiftDateFor(h, app.zonedToUtc(date, t, tz));
+  assert.equal(sd('2026-12-05', '01:00'), '2026-12-04');
+  assert.equal(sd('2026-12-05', '15:00'), '2026-12-05');
+  assert.equal(sd('2026-12-05', '22:05'), '2026-12-05');
+  // Admin edit of a night-shift day: 01:30 in -> next calendar day
+  assert.equal((await call('admin', 'PUT', '/api/admin/attendance', { username: 'hamza', date: '2026-12-08', in: '23:10', out: '02:00' })).status, 200);
+  const e = db.attendance['hamza|2026-12-08'];
+  assert.equal(e.out - e.in, (2 * 60 + 50) * 60000);
 
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');

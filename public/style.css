@@ -163,3 +163,18 @@ tr.weekend td { background: #fafbfa; color: var(--muted); }
 .notice.bad { background: var(--bad-soft); color: #7a1f15; }
 .notice.ok { background: var(--ok-soft); color: #145c32; }
 table.calc td { white-space: normal; } table.calc td:last-child { white-space: nowrap; text-align: right; }
+/* Weekly schedule editor */
+.sched { display: grid; gap: .5rem; margin-top: .2rem; }
+.sched-row { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem .5rem; align-items: center; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.sched-row input[type=time] { padding: .5rem .5rem; min-width: 0; }
+.sched-row.off { background: var(--bg); }
+.sched-row.off input[type=time] { display: none; }
+.sched-day { display: flex; align-items: center; gap: .4rem; margin: 0; font-weight: 600; }
+.sched-day input { width: auto; }
+.sched-h { text-align: right; }
+.sched [data-copy] { justify-self: start; }
+@media (min-width: 640px) {
+  .sched-row { grid-template-columns: 5.5rem 1fr 1fr 5rem; }
+  .sched-row.off input[type=time] { display: block; visibility: hidden; }
+  .sched-h { order: 4; }
+}

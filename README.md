@@ -51,11 +51,12 @@ Usernames are not case-sensitive.
 ## Rules
 
 * **Time** comes from the server (company time zone, default `Asia/Karachi`) – staff cannot change it.
-* **Shift start / end and monthly salary** are set by the admin for each staff member (Staff → Manage). Night shifts (e.g. 21:00–06:00) work.
+* **Working days, hours and monthly salary** are set by the admin for each staff member (Staff → Manage): tick the working days Monday–Sunday and set start/end for each. Night shifts work (e.g. 10:00 PM – 2:00 AM: a punch at 1 AM counts for the previous day's shift).
+* **Reset a day**: Staff → Manage → Daily log → Reset deletes that day's punch in/out so the person can punch again.
 * **Late** = punch in after shift start (+ optional grace minutes). The first **3** lates in a month are only counted; **every late after the 3rd is a half day**.
 * **Leave**: staff pick a date and enter a reason; the request goes to the admin, who approves or rejects it.
   **2** approved leave days per month are paid. Any further approved leave in that month counts as **absent**.
-* **Absent** = a working day (not weekend/holiday) with no punch in and no approved leave.
+* **Absent** = a scheduled working day (not an off day/holiday) with no punch in and no approved leave.
 * **Salary**: per-day rate = monthly salary ÷ 30.
   Absent = 1 day cut, half day = ½ day cut. Net = salary − deductions.
 * Counting starts on the "counting starts from" date (defaults to the day the portal is first started, e.g. 1 Dec).

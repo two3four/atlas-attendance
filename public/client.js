@@ -50,6 +50,50 @@ const pill = (status, label) => `<span class="pill ${esc(status)}">${esc(label)}
 function curMonth() { return S.today ? S.today.slice(0, 7) : new Date().toISOString().slice(0, 7); }
 function shiftMonth(m, n) { const [y, mm] = m.split('-').map(Number); const d = new Date(Date.UTC(y, mm - 1 + n, 1)); return d.toISOString().slice(0, 7); }
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ORDER = [1, 2, 3, 4, 5, 6, 0]; // show Monday first
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const shiftHours = (d) => { const m = ((toMin(d.end) - toMin(d.start) + 1440) % 1440) || 1440; return `${Math.floor(m / 60)}h${m % 60 ? ' ' + (m % 60) + 'm' : ''}`; };
+const shiftText = (d) => `${t12(d.start)} – ${t12(d.end)}${toMin(d.end) <= toMin(d.start) ? ' (next day)' : ''}`;
+/** Short summary like "Mon–Fri · 9:00 AM – 6:00 PM" or "Custom: Mon, Tue, Sat". */
+function scheduleSummary(sch) {
+  if (!sch) return '';
+  const on = ORDER.filter((i) => sch[i].on);
+  if (!on.length) return 'No working days set';
+  const same = on.every((i) => sch[i].start === sch[on[0]].start && sch[i].end === sch[on[0]].end);
+  const idx = on.map((i) => ORDER.indexOf(i));
+  const contiguous = idx.every((v, k) => k === 0 || v === idx[k - 1] + 1);
+  const days = contiguous && on.length > 2 ? `${WD[on[0]]}–${WD[on[on.length - 1]]}` : on.map((i) => WD[i]).join(', ');
+  return same ? `${days} · ${shiftText(sch[on[0]])}` : `${days} · custom hours`;
+}
+function scheduleEditor(sch) {
+  return `<div class="sched">${ORDER.map((i) => `
+    <div class="sched-row ${sch[i].on ? '' : 'off'}" data-day="${i}">
+      <label class="sched-day"><input type="checkbox" data-k="on" ${sch[i].on ? 'checked' : ''}> ${WD[i]}</label>
+      <span class="sched-h small muted">${sch[i].on ? shiftHours(sch[i]) : 'Off'}</span>
+      <input type="time" data-k="start" value="${esc(sch[i].start)}" aria-label="${WD[i]} start">
+      <input type="time" data-k="end" value="${esc(sch[i].end)}" aria-label="${WD[i]} end">
+    </div>`).join('')}
+    <button type="button" class="ghost sm" data-copy>Copy Monday's hours to all working days</button>
+  </div>`;
+}
+function bindScheduleEditor(root) {
+  const rows = () => [...root.querySelectorAll('.sched-row')];
+  const refresh = (row) => {
+    const on = row.querySelector('[data-k=on]').checked;
+    row.classList.toggle('off', !on);
+    row.querySelector('.sched-h').textContent = on ? shiftHours({ start: row.querySelector('[data-k=start]').value || '00:00', end: row.querySelector('[data-k=end]').value || '00:00' }) : 'Off';
+  };
+  rows().forEach((r) => r.querySelectorAll('input').forEach((x) => x.addEventListener('input', () => refresh(r))));
+  root.querySelector('[data-copy]').onclick = () => {
+    const mon = rows().find((r) => r.dataset.day === '1');
+    rows().forEach((r) => { if (r.querySelector('[data-k=on]').checked) { r.querySelector('[data-k=start]').value = mon.querySelector('[data-k=start]').value; r.querySelector('[data-k=end]').value = mon.querySelector('[data-k=end]').value; refresh(r); } });
+  };
+}
+function readSchedule(root) {
+  const sch = [];
+  root.querySelectorAll('.sched-row').forEach((r) => { sch[Number(r.dataset.day)] = { on: r.querySelector('[data-k=on]').checked, start: r.querySelector('[data-k=start]').value, end: r.querySelector('[data-k=end]').value }; });
+  return sch;
+}
 
 function openModal(html, onMount) {
   $modal.innerHTML = `<div class="sheet">${html}</div>`;
@@ -201,7 +245,7 @@ async function userToday(v) {
     <div class="card clock">
       <div class="time" id="clock">--:--</div>
       <div class="date" id="clockDate"></div>
-      <div class="small muted" style="margin-top:.35rem">Your shift: <b>${t12(d.shiftStart)} – ${t12(d.shiftEnd)}</b></div>
+      <div class="small muted" style="margin-top:.35rem">${d.isOffDay && !d.holiday ? 'Off day in your schedule' : `Shift: <b>${shiftText({ start: d.shiftStart, end: d.shiftEnd })}</b>`}</div>
       ${warn ? `<div style="margin-top:.8rem;text-align:left">${warn}</div>` : ''}
       ${button}
       <div class="timeline">
@@ -291,7 +335,7 @@ function dayRows(days, { admin = false } = {}) {
       <div style="text-align:right">
         ${pill(d.status, d.statusLabel + (d.status === 'late' ? ` #${d.lateNumber}` : ''))}
         ${admin && d.deduction ? `<div class="small money" style="color:var(--bad)">−${money(d.deduction)}</div>` : ''}
-        ${admin ? `<div><button class="ghost sm" data-edit="${d.date}">Edit</button></div>` : ''}
+        ${admin ? `<div><button class="ghost sm" data-edit="${d.date}">Edit</button>${d.in || d.override || d.note && d.note !== 'Leave request pending' ? `<button class="ghost sm" style="color:var(--bad)" data-reset="${d.date}">Reset</button>` : ''}</div>` : ''}
       </div>
     </div>`).join('')}</div>`;
 }
@@ -312,7 +356,7 @@ async function accountView(v) {
     <div class="card">
       <h2>${esc(S.me.name)}</h2>
       <div class="muted">Username: <b>${esc(S.me.username)}</b></div>
-      ${S.me.role === 'user' ? `<div class="muted">Shift: <b>${t12(S.me.shiftStart)} – ${t12(S.me.shiftEnd)}</b></div>` : ''}
+      ${S.me.role === 'user' && S.me.schedule ? `<h3 style="margin-top:.8rem">My weekly schedule</h3><ul class="list">${ORDER.map((i) => `<li class="row between" style="padding:.4rem 0"><b>${WD[i]}</b><span class="${S.me.schedule[i].on ? '' : 'muted'}">${S.me.schedule[i].on ? `${shiftText(S.me.schedule[i])} · ${shiftHours(S.me.schedule[i])}` : 'Off'}</span></li>`).join('')}</ul>` : ''}
     </div>
     ${passwordCard()}
     <button class="secondary block" id="lo">Log out</button>`;
@@ -370,7 +414,7 @@ async function adminDashboard(v) {
       if (s.today.in && s.today.out) today = pill('present', 'Done ' + fmtTime(s.today.in) + '–' + fmtTime(s.today.out));
       return `<div class="card staff-card">
         <div class="head"><div class="avatar">${esc(initials(s.user.name))}</div>
-          <div style="flex:1;min-width:0"><b>${esc(s.user.name)}</b>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}<div class="small muted">${t12(s.user.shiftStart)} – ${t12(s.user.shiftEnd)}</div></div>
+          <div style="flex:1;min-width:0"><b>${esc(s.user.name)}</b>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}<div class="small muted">${isCur ? (s.today.offDay ? 'Off today' : 'Today: ' + shiftText(s.today.shift)) : esc(scheduleSummary(s.user.schedule))}</div></div>
           <button class="secondary sm" data-open="${esc(s.user.username)}">Open</button></div>
         ${isCur ? `<div style="margin-top:.6rem">${today}</div>` : ''}
         <div class="kv">
@@ -433,7 +477,7 @@ async function adminStaff(v) {
         <li class="row between">
           <div class="row" style="gap:.6rem"><div class="avatar">${esc(initials(s.user.name))}</div>
             <div><b>${esc(s.user.name)}</b> <span class="small muted">@${esc(s.user.username)}</span>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}
-            <div class="small muted">${t12(s.user.shiftStart)} – ${t12(s.user.shiftEnd)} · ${s.user.salary ? money(s.user.salary) : '<span style="color:var(--warn)">salary not set</span>'}</div></div></div>
+            <div class="small muted">${esc(scheduleSummary(s.user.schedule))} · ${s.user.salary ? money(s.user.salary) : '<span style="color:var(--warn)">salary not set</span>'}</div></div></div>
           <button class="secondary sm" data-open="${esc(s.user.username)}">Manage</button>
         </li>`).join('')}</ul></div>`;
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.staffUser = b.dataset.open; renderView(); });
@@ -445,6 +489,7 @@ async function adminStaff(v) {
       <div><label>Password</label><input name="password" minlength="6" required></div>
       <div><label>Shift start</label><input type="time" name="shiftStart" value="09:00" required></div>
       <div><label>Shift end</label><input type="time" name="shiftEnd" value="18:00" required></div>
+      <div class="full small muted" style="margin-top:.3rem">Working days and per-day hours can be changed after adding (Staff → Manage).</div>
       <div class="full"><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" value="0" inputmode="numeric"></div>
     </div><div class="error" id="addErr"></div>
     <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Add</button></div></form>`, (m) => {
@@ -467,13 +512,13 @@ async function adminStaffDetail(v) {
       <div class="row" style="gap:.7rem"><div class="avatar">${esc(initials(u.name))}</div><div><h2 style="margin:0">${esc(u.name)}</h2><div class="small muted">@${esc(u.username)}</div></div></div>
       <form id="profForm"><div class="fields">
         <div class="full"><label>Full name</label><input name="name" value="${esc(u.name)}" required></div>
-        <div><label>Shift start time</label><input type="time" name="shiftStart" value="${esc(u.shiftStart)}" required></div>
-        <div><label>Shift end time</label><input type="time" name="shiftEnd" value="${esc(u.shiftEnd)}" required></div>
+        <div class="full"><label>Working days &amp; hours</label>${scheduleEditor(u.schedule)}
+          <div class="small muted">Untick a day to make it an off day. If the end time is earlier than the start (e.g. 10:00 PM – 2:00 AM), the shift ends the next day.</div></div>
         <div><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}"></div>
         <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
         <div class="full"><label>Reset password (leave empty to keep)</label><input name="password" minlength="6" autocomplete="new-password" placeholder="New password"></div>
       </div>
-      <div class="small muted" style="margin-top:.4rem">Per-day rate = salary ÷ 30 = <b>${money(r.perDay)}</b>. Night shifts (end before start) are supported.</div>
+      <div class="small muted" style="margin-top:.4rem">Per-day rate = salary ÷ 30 = <b>${money(r.perDay)}</b>.</div>
       <button class="block" style="margin-top:.7rem">Save</button></form>
     </div>
     <div class="card">
@@ -492,21 +537,23 @@ async function adminStaffDetail(v) {
   bindMonthPicker(v, renderView);
   v.querySelector('#back').onclick = () => { S.staffUser = null; renderView(); };
   const f = v.querySelector('#profForm');
+  bindScheduleEditor(f);
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
     const d = formData(f);
-    const body = { name: d.name, shiftStart: d.shiftStart, shiftEnd: d.shiftEnd, salary: Number(d.salary || 0), active: d.active === '1' };
+    const body = { name: d.name, schedule: readSchedule(f), salary: Number(d.salary || 0), active: d.active === '1' };
     if (d.password) body.password = d.password;
     await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });
     toast('Saved'); renderView();
   }); };
   v.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editDay(u, r.days.find((d) => d.date === b.dataset.edit)));
+  v.querySelectorAll('[data-reset]').forEach((b) => b.onclick = () => resetDay(u, b.dataset.reset));
 }
 
 function editDay(u, d) {
   const ov = d.override || '';
   openModal(`
     <h2>${esc(u.name)} · ${esc(fmtDate(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>
-    <p class="small muted">Current: ${pill(d.status, d.statusLabel)} · Shift ${t12(u.shiftStart)}–${t12(u.shiftEnd)}</p>
+    <p class="small muted">Current: ${pill(d.status, d.statusLabel)} · ${d.shift?.on ? 'Shift ' + shiftText(d.shift) : 'Off day in schedule'}</p>
     <form id="dayForm"><div class="fields">
       <div><label>Punch in</label><input type="time" name="in" value="${esc(hhmm(d.in))}"></div>
       <div><label>Punch out</label><input type="time" name="out" value="${esc(hhmm(d.out))}"></div>
@@ -520,15 +567,29 @@ function editDay(u, d) {
       </select></div>
       <div class="full"><label>Note</label><input name="note" value="${esc(d.note === 'Leave request pending' ? '' : d.note)}" maxlength="300" placeholder="e.g. forgot to punch out"></div>
     </div>
-    <p class="small muted">Clear the punch-in time to remove the punches for this day.</p>
-    <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save</button></div></form>`, (m) => {
+    <p class="small muted">For a night shift, a punch-out time earlier than the punch-in is saved on the next day.</p>
+    <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save</button></div>
+    <button type="button" class="danger block" id="rs" style="margin-top:.6rem">Reset this day (delete punch in/out)</button></form>`, (m) => {
     m.querySelector('#cx').onclick = closeModal;
+    m.querySelector('#rs').onclick = () => resetDay(u, d.date);
     const f = m.querySelector('#dayForm');
     f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:last-child'), async () => {
       const x = formData(f);
       await api('/api/admin/attendance', { method: 'PUT', body: { username: u.username, date: d.date, in: x.in || null, out: x.in ? (x.out || null) : null, override: x.override || null, note: x.note } });
       closeModal(); toast('Day updated'); renderView();
     }); };
+  });
+}
+
+function resetDay(u, date) {
+  openModal(`<h2>Reset ${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' }))}?</h2>
+    <p>This deletes <b>${esc(u.name)}</b>'s punch in, punch out, mark and note for this day. If it is today, they can punch in again.</p>
+    <div class="row"><button class="secondary" id="no" style="flex:1">Cancel</button><button class="danger" id="yes" style="flex:1">Reset day</button></div>`, (m) => {
+    m.querySelector('#no').onclick = closeModal;
+    m.querySelector('#yes').onclick = (e) => withBtn(e.target, async () => {
+      await api('/api/admin/attendance', { method: 'DELETE', body: { username: u.username, date } });
+      closeModal(); toast('Day reset'); renderView();
+    });
   });
 }
 
@@ -543,7 +604,7 @@ async function adminSettings(v) {
         <div><label>Paid leaves / month</label><input type="number" min="0" name="paidLeavesPerMonth" value="${s.paidLeavesPerMonth}" inputmode="numeric"></div>
         <div><label>Lates allowed before half day</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
-        <div class="full"><label>Weekly off days</label><div class="checks">${WD.map((w, i) => `<label><input type="checkbox" name="wo" value="${i}" ${s.weeklyOff.includes(i) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
+        <div class="full"><label>Off days for newly added staff</label><div class="checks">${WD.map((w, i) => `<label><input type="checkbox" name="wo" value="${i}" ${s.weeklyOff.includes(i) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
       </div>
       <button class="block" style="margin-top:.8rem">Save rules</button></form>
     </div>
