@@ -284,3 +284,6 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .mf-row label { margin: 0; font-weight: 500; }
 .mf-row span { display: block; font-size: .68rem; color: var(--muted); text-transform: uppercase; text-align: center; }
 .mf-row input { text-align: center; padding: .45rem .3rem; }
+.cost-filter .cf { display: grid; grid-template-columns: auto 1fr auto; gap: .5rem; align-items: center; margin: 0; font-weight: 500; font-size: .88rem; padding: .2rem 0; }
+.cost-filter .cf input { width: 1.1rem; height: 1.1rem; }
+.cost-filter .cf b { font-variant-numeric: tabular-nums; }

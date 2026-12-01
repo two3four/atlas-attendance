@@ -927,15 +927,14 @@ function projectRevenue(pr, month) {
   const variable = pr.billing === 'hour' ? hours * (pr.incomePerHour || 0) : units * (pr.incomePerUnit || 0);
   return { units: r2(units), hours: r2(hours), revenue: r2(variable + (pr.monthlyIncome || 0)) };
 }
-/** Which dates may this person still change? Admin: this month. Owner: this month and last month. */
+/** Which dates may this person still change? Admin: this month. Owner: any past date. */
 function editableFrom(me, now = Date.now()) {
-  const cur = todayStr(now).slice(0, 7);
-  if (me.role === 'owner') { const [y, m] = cur.split('-').map(Number); return m === 1 ? `${y - 1}-12-01` : `${y}-${pad(m - 1)}-01`; }
-  return `${cur}-01`;
+  if (me.role === 'owner') return '2000-01-01';
+  return `${todayStr(now).slice(0, 7)}-01`;
 }
 function assertEditable(me, date, now = Date.now()) {
   const from = editableFrom(me, now);
-  if (date < from) bad(me.role === 'owner' ? 'Only this month and last month can be changed.' : 'Only this month can be changed. Ask the owner to change an earlier month.');
+  if (date < from) bad('Only this month can be changed. Ask the owner to change an earlier month.');
   if (date > todayStr(now)) bad('That date is in the future.');
 }
 
@@ -1454,7 +1453,13 @@ async function api(req, res, url, body) {
       const es = expenseSummary(month, now);
       const extraExp = Number(mfig.expenses) || 0;
       const extraIncome = Number(mfig.extraIncome) || 0;
-      return send(res, 200, { month, staff, payroll, payrollCalc, figures: mfig, ...es, monthTotal: r2(es.monthTotal + extraExp), extraExpenses: extraExp, extraIncome, salaryPaid: r2(sp2.reduce((a, x) => a + x.paid, 0)), salaryDue: r2(sp2.reduce((a, x) => a + x.due, 0)), byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0) + extraIncome) });
+      const salaryPaid = r2(sp2.reduce((a, x) => a + x.paid, 0));
+      return send(res, 200, {
+        month, staff, payroll, payrollCalc, figures: mfig, ...es, extraExpenses: extraExp, extraIncome,
+        monthTotal: r2(es.monthTotal + extraExp),
+        expPaid: r2(es.monthPaid + extraExp), expDue: es.monthUnpaid, // extra whole-month expenses count as paid
+        salaryPaid, salaryDue: r2(Math.max(0, payroll - salaryPaid)),
+        byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0) + extraIncome) });
     }
     if (p === '/api/owner/salary-pays' && m === 'GET') {
       const list = salaryPayments(month, now);

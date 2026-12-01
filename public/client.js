@@ -1066,7 +1066,7 @@ async function adminMarkups(v) {
         </div></div>
       ${r.projects.length > 1 ? `<label style="margin-top:.6rem">Project</label>
       <div class="chips proj-pick">${r.projects.map((p) => `<button type="button" class="chip-btn ${p.id === sel.id ? 'on' : ''}" data-pickproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
-      ${S.markDate < r.editableFrom ? `<div class="notice bad small" style="margin-top:.5rem">🔒 This day is locked. ${isOwner() ? 'You can change this month and last month.' : 'The admin can change this month only — ask the owner.'}</div>` : ''}
+      ${S.markDate < r.editableFrom ? `<div class="notice bad small" style="margin-top:.5rem">🔒 This day is locked. The admin can change this month only — ask the owner.</div>` : ''}
       <div class="small muted" style="margin-top:.5rem">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
@@ -1689,16 +1689,19 @@ async function expensesView(v) {
 /* =================================================================== */
 async function ownerView(v) {
   const [pm, c, people, sp] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people'), api('/api/owner/salary-pays?month=' + S.month)]);
-  let f0 = { sal: true, exp: true, dues: false };
-  try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter') || '{}') }; } catch {}
+  let f0 = { salPaid: true, salDue: true, expPaid: true, expDue: true, dues: false };
+  try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter2') || '{}') }; } catch {}
   const admins = people.filter((p) => p.role === 'admin');
   v.innerHTML = `
     <div class="card">
       <div class="row between"><h2 style="margin:0">💰 Costs &amp; profit</h2>${monthPicker('o')}</div>
       <div class="cost-filter">
-        <label class="inline-check"><input type="checkbox" data-f="sal" ${f0.sal ? 'checked' : ''}> Salaries <b>${money(c.payroll)}</b></label>
-        <label class="inline-check"><input type="checkbox" data-f="exp" ${f0.exp ? 'checked' : ''}> Office expenses this month <b>${money(c.monthTotal)}</b> <span class="muted">(${money(c.monthPaid)} paid)</span></label>
-        <label class="inline-check"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}> Remaining dues from earlier months <b>${money(c.olderDuesTotal)}</b></label>
+        <div class="small muted">Count in the total:</div>
+        <label class="cf"><input type="checkbox" data-f="salPaid" ${f0.salPaid ? 'checked' : ''}><span>Salaries paid</span><b>${money(c.salaryPaid)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="salDue" ${f0.salDue ? 'checked' : ''}><span>Salaries still due</span><b>${money(c.salaryDue)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="expPaid" ${f0.expPaid ? 'checked' : ''}><span>Office expenses paid</span><b>${money(c.expPaid)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="expDue" ${f0.expDue ? 'checked' : ''}><span>Office expenses due (this month)</span><b>${money(c.expDue)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}><span>Dues from earlier months</span><b>${money(c.olderDuesTotal)}</b></label>
       </div>
       <div class="grid stats" style="margin-top:.7rem">
         <div class="stat"><div class="v money" id="costTotal"></div><div class="l">Total cost (ticked)</div></div>
@@ -1742,7 +1745,7 @@ async function ownerView(v) {
       </div>`).join('') || '<p class="muted">No salaries set for this month.</p>'}
     </div>
     <div class="card"><h2>📁 Project income (only you see this)</h2>
-      <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct this month's and last month's daily work.</p>
+      <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct the daily work of any past month (Daily work tab).</p>
       ${c.projects.map((p) => `<form class="proj-inc" data-pid="${esc(p.id)}">
         <div class="row between"><b>${esc(p.name)}</b><span class="small">${num(p.units)} ${esc(p.unit)} · ${num(p.hours)} h → <b>${money(p.revenue)}</b></span></div>
         <div class="fields">
@@ -1771,8 +1774,8 @@ async function ownerView(v) {
   bindMonthPicker(v, renderView);
   const recalc = () => {
     const f = {}; v.querySelectorAll('[data-f]').forEach((x) => { f[x.dataset.f] = x.checked; });
-    try { localStorage.setItem('ownerCostFilter', JSON.stringify(f)); } catch {}
-    const total = (f.sal ? c.payroll : 0) + (f.exp ? c.monthTotal : 0) + (f.dues ? c.olderDuesTotal : 0);
+    try { localStorage.setItem('ownerCostFilter2', JSON.stringify(f)); } catch {}
+    const total = (f.salPaid ? c.salaryPaid : 0) + (f.salDue ? c.salaryDue : 0) + (f.expPaid ? c.expPaid : 0) + (f.expDue ? c.expDue : 0) + (f.dues ? c.olderDuesTotal : 0);
     const profit = c.revenue - total;
     v.querySelector('#costTotal').textContent = money(total);
     v.querySelector('#profit').textContent = (profit < 0 ? '−' : '') + money(Math.abs(profit));

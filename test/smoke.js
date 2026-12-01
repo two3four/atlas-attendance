@@ -421,7 +421,8 @@ const app = require('../server.js');
     const put = (who, date) => call(who, 'PUT', '/api/admin/production', { date, entries: [{ username: 'usman', projectId: 'markups', done: 5, hours: 2 }] });
     assert.equal((await put('admin', prevM + '-15')).status, 400, 'admin cannot change last month');
     assert.equal((await put('sidd', prevM + '-15')).status, 200, 'owner can change last month');
-    assert.equal((await put('sidd', prev2 + '-15')).status, 400, 'owner cannot change 2 months ago');
+    assert.equal((await put('sidd', prev2 + '-15')).status, 200, 'owner can change any old month');
+    assert.equal((await put('admin', prev2 + '-15')).status, 400);
     // hours are saved and shown
     await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90, hours: 7.5 }] });
     const ph = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].members.find((x) => x.username === 'usman');
@@ -483,6 +484,7 @@ const app = require('../server.js');
     assert.equal(c9.projects.find((x) => x.id === 'rosor').revenue, 150000);
     assert.equal(c9.projects.find((x) => x.id === 'samih').revenue, 10000);
     assert.equal(c9.payroll, 150000); assert.equal(c9.monthTotal, 20000);
+    assert.equal(c9.salaryDue, 150000 - c9.salaryPaid); assert.equal(c9.expPaid, 20000);
     assert.equal(c9.revenue, 150000 + 10000 + 5000 + (c9.projects.reduce((a, x) => a + (['rosor', 'samih'].includes(x.id) ? 0 : x.revenue), 0)));
     assert.equal((await call('admin', 'PUT', '/api/owner/month-figures', { month: '2026-09', salaries: 1 })).status, 403);
     await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-09' });
