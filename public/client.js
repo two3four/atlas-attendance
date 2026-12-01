@@ -848,7 +848,7 @@ async function adminMarkups(v) {
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       ${p.members.length >= 2 ? `<div class="shared-box">
         <div class="row between"><b>🤝 Shared work</b><button type="button" class="secondary sm" data-addsh>+ Add shared</button></div>
-        <div class="small muted">Markups done together by 2 or more people. They are already in the counts typed above — this records who shared them and splits them, e.g. Gull 5 = 4 own + 1 shared.</div>
+        <div class="small muted">Markups done together by 2 or more people. Type them in <b>each</b> person's count above; the partner's part is then taken off so they count once — e.g. Gull typed 5, shared 3 with Usman → Gull 5 − 1.5 = <b>3.5</b>.</div>
         <div class="sh-list">${p.shared.map((e) => sharedEntryHtml(p, e)).join('')}</div>
       </div>` : ''}
       <div class="prod-row admin-row">
@@ -989,7 +989,7 @@ function readShared(f) {
   }
   return out;
 }
-/** Each person's share of the shared entries currently in the form. */
+/** Per person from the shared entries in the form: full shared count, own share, partners' part. */
 function formShares(f) {
   const per = {};
   for (const el of f.querySelectorAll('.sh-entry')) {
@@ -997,29 +997,35 @@ function formShares(f) {
     const who = [...el.querySelectorAll('[data-shp]:checked')].map((c) => c.dataset.shp);
     if (!count || who.length < 2) continue;
     const custom = el.querySelector('[data-shsplit]').value === 'custom';
-    for (const u of who) per[u] = (per[u] || 0) + (custom ? Number(el.querySelector(`[data-shs="${u}"]`).value || 0) : count / who.length);
+    for (const u of who) {
+      const share = custom ? Number(el.querySelector(`[data-shs="${u}"]`).value || 0) : count / who.length;
+      const x = (per[u] ||= { full: 0, share: 0, partners: 0 });
+      x.full += count; x.share += share; x.partners += count - share;
+    }
   }
   return per;
 }
 function updateDayTotal(f, p) {
   const typed = [...f.querySelectorAll('[data-user]:not([data-user=admin])')];
-  const people = typed.reduce((x, i) => x + Number(i.value || 0), 0);
-  const shared = [...f.querySelectorAll('.sh-entry [data-shc]')].reduce((x, i) => x + Number(i.value || 0), 0);
+  const typedSum = typed.reduce((x, i) => x + Number(i.value || 0), 0);
   const adm = Number(f.querySelector('[data-user=admin]')?.value || 0);
   const inclAdm = f.querySelector('[data-incl]')?.checked;
-  const total = people + (inclAdm ? adm : 0);
   const per = formShares(f);
-  let problem = false;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  let problem = false, credited = 0, removed = 0;
   for (const i of typed) {
-    const u = i.dataset.user; const t = Number(i.value || 0); const sh = Math.round((per[u] || 0) * 100) / 100;
+    const u = i.dataset.user; const t = Number(i.value || 0); const x = per[u];
     const box = f.querySelector(`[data-detail="${u}"]`);
+    const c = r2(t - (x ? x.partners : 0));
+    credited += c; removed += x ? x.partners : 0;
     if (!box) continue;
-    if (!sh) { box.innerHTML = ''; continue; }
-    if (sh > t + 0.001) { problem = true; box.innerHTML = `<span style="color:var(--bad)">Shared part ${num(sh)} is more than the ${num(t)} typed — type the full count incl. shared</span>`; }
-    else box.innerHTML = `<b>${num(t)}</b> = ${num(Math.round((t - sh) * 100) / 100)} own + ${num(sh)} shared`;
+    if (!x) { box.innerHTML = ''; continue; }
+    if (x.full > t + 0.001) { problem = true; box.innerHTML = `<span style="color:var(--bad)">Worked on ${num(r2(x.full))} shared but only ${num(t)} typed — type the full count incl. shared</span>`; }
+    else box.innerHTML = `Typed ${num(t)} − ${num(r2(x.partners))} partner's part = <b>${num(c)} credited</b> <span class="muted">(${num(r2(t - x.full))} solo + ${num(r2(x.share))} shared)</span>`;
   }
+  const total = r2(credited + (inclAdm ? adm : 0));
   f.querySelector('[data-daytotal]').innerHTML = `<div class="row between"><span>Team total</span><b>${num(total)} / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(total, p.teamTarget)}</b></div>
-    <div class="small muted">Staff ${num(people)}${shared ? ` (of which ${num(shared)} shared)` : ''}${adm ? ` · admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>
+    <div class="small muted">Typed ${num(typedSum)}${removed ? ` − ${num(r2(removed))} counted twice (shared)` : ''} = staff ${num(r2(credited))}${adm ? ` · admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>
     ${problem ? '<div class="small" style="color:var(--bad)">Fix the red line above before saving.</div>' : ''}`;
   f.querySelector('.saveprod').disabled = problem;
 }

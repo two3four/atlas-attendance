@@ -460,9 +460,10 @@ function monthlyTargetFor(u, a, month) {
   return ceilUp(monthWorkDays(u, month, a).workWeight);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
-/* Shared work: markups done together by several people. The admin types each person's FULL
- * count (shares already included); a shared entry records which of those were joint and how they
- * split, so each person's detail reads e.g. "5 = 4 own + 1 shared". It never adds to totals. */
+/* Shared work: markups done together by several people. The admin types each person's FULL count
+ * (every markup they worked on, shared ones included). For each shared entry the partners' part is
+ * taken off, so a shared markup is only counted once: Gull typed 5, shared 3 with Usman (1.5 each)
+ * -> Gull is credited 5 - 1.5 = 3.5. */
 const sharedKey = (pid, date) => `${pid}|${date}`;
 const sharedFor = (pid, date) => db.shared[sharedKey(pid, date)] || [];
 function sharedShare(username, pid, date) {
@@ -470,10 +471,20 @@ function sharedShare(username, pid, date) {
   for (const e of sharedFor(pid, date)) for (const p of e.people) if (p.username === username) sum += p.share;
   return sum;
 }
-/** Person's total for a day = the number the admin typed (shared shares are part of it). */
+/** Shared markups the person worked on, and the part of them credited to their partners. */
+function sharedFull(username, pid, date) {
+  let full = 0, partners = 0;
+  for (const e of sharedFor(pid, date)) {
+    const me = e.people.find((p) => p.username === username);
+    if (me) { full += e.count; partners += e.count - me.share; }
+  }
+  return { full, partners };
+}
+/** Person's credited total for a day = typed count - partners' part of shared work. */
 function doneFor(username, pid, date) {
   const v = db.work[workKey(username, pid, date)];
-  return v == null ? null : v;
+  if (v == null) return null;
+  return Math.round((v - sharedFull(username, pid, date).partners) * 100) / 100;
 }
 /** Validate shared entries; empty shares are split equally (2 decimals). */
 function validShared(list, pid) {
@@ -1041,7 +1052,7 @@ async function api(req, res, url, body) {
           return {
             username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), custom: a.dailyTarget != null,
             leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
-            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, sharedPart: sharedShare(u.username, pr.id, date), offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
+            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,
           };
         });
@@ -1076,14 +1087,14 @@ async function api(req, res, url, body) {
         if (!projectById(pid)) bad('Unknown project');
         sharedOut[pid] = validShared(list, pid);
       }
-      // check first (nothing is changed if this fails): a person's shared part can't exceed their typed total
+      // check first (nothing is changed if this fails): the typed count must include all shared markups the person worked on
       for (const [pid, list] of Object.entries(sharedOut)) {
         const per = {};
-        for (const e of list) for (const x of e.people) per[x.username] = (per[x.username] || 0) + x.share;
-        for (const [un, sh] of Object.entries(per)) {
+        for (const e of list) for (const x of e.people) per[x.username] = (per[x.username] || 0) + e.count;
+        for (const [un, full] of Object.entries(per)) {
           const inBody = body.entries.find((e) => e.username === un && e.projectId === pid);
           const typed = inBody ? Number(inBody.done) || 0 : db.work[workKey(un, pid, body.date)] || 0;
-          if (sh > typed + 0.001) bad(`${findUser(un)?.name || un}'s shared part (${Math.round(sh * 100) / 100}) is more than their total (${typed}). Type their full count including shared work.`);
+          if (full > typed + 0.001) bad(`${findUser(un)?.name || un} worked on ${Math.round(full * 100) / 100} shared markups but only ${typed} are typed. Type their full count including shared work.`);
         }
       }
       for (const e of body.entries) {
