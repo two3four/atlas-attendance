@@ -2204,10 +2204,10 @@ async function chatRoom(v) {
   const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
   const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}">
       ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
-      ${x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
+      ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
-      <div class="t">${chatTime(x.at)}${x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
+      <div class="t">${chatTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
     box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
@@ -2216,7 +2216,8 @@ async function chatRoom(v) {
     box.querySelectorAll('[data-aud]').forEach(loadChatAudio);
     box.querySelectorAll('.msg.me').forEach((el) => el.addEventListener('click', (ev) => {
       if (ev.target.closest('audio, img')) return;
-      const m0 = msgs.find((x) => x.id === el.dataset.id); if (!m0) return;
+      const m0 = msgs.find((x) => x.id === el.dataset.id); if (!m0 || m0.pending) return;
+      if (m0.failed) return sendNow(m0);
       const t = tickFor(m0, reads);
       const row = (r) => `<li class="row between"><span>${esc(r.name)}</span><span class="small muted">${r.at >= m0.at ? 'seen ' + chatTime(r.at) : 'not seen yet'}</span></li>`;
       openModal(`<h2>Message info</h2>
@@ -2230,14 +2231,17 @@ async function chatRoom(v) {
   paint();
   const fetchNew = async (full = false) => {
     try {
-      const after = full || !msgs.length ? 0 : msgs[msgs.length - 1].at;
+      const confirmed = msgs.filter((x) => !x.pending && !x.failed);
+      const after = full || !confirmed.length ? 0 : confirmed[confirmed.length - 1].at;
       const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
       reads = res.reads || reads; updateTicks();
       const fresh = res.messages.filter((x) => !seen.has(x.id));
       if (full && res.messages.length) { const ids = new Set(res.messages.map((x) => x.id)); msgs = msgs.filter((x) => !ids.has(x.id)); }
       if (fresh.length || full) {
         (full ? res.messages : fresh).forEach((x) => seen.add(x.id));
-        msgs = full ? [...msgs, ...res.messages].sort((a, b) => a.at - b.at) : [...msgs, ...fresh];
+        const local = msgs.filter((x) => x.pending || x.failed); // keep messages still being sent at the bottom
+        const base = msgs.filter((x) => !x.pending && !x.failed);
+        msgs = [...(full ? [...base, ...res.messages].sort((a, b) => a.at - b.at) : [...base, ...fresh]), ...local];
         chatDB.putMsgs(full ? res.messages : fresh);
         paint();
         api(`/api/chat/groups/${gid}/read`, { method: 'POST', body: {} }).catch(() => {});
@@ -2336,18 +2340,27 @@ async function chatRoom(v) {
   v.querySelector('#recSend').onclick = () => { sendAfterStop = true; if (rec && rec.state !== 'inactive') rec.stop(); };
   v.querySelector('#recCancel').onclick = () => { sendAfterStop = false; if (rec && rec.state !== 'inactive') rec.stop(); else { stopTracks(); endRec(); } };
   txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(min-width: 760px)').matches) { e.preventDefault(); v.querySelector('#comp').requestSubmit(); } });
+  // Send: show the message straight away (🕓), then swap in the server's copy (✓) – feels instant even on a slow line
+  const sendNow = async (tmp) => {
+    tmp.failed = false; tmp.pending = true; box.dataset.painted = ''; paint();
+    try {
+      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text: tmp.text, image: tmp.localSrc || null, mentions: tmp.mentions } });
+      if (tmp.localSrc) { const bl = await (await fetch(tmp.localSrc)).blob(); chatDB.putImg(m2.id, bl); }
+      const i = msgs.indexOf(tmp);
+      if (seen.has(m2.id)) msgs.splice(i, 1); else { seen.add(m2.id); msgs[i] = m2; chatDB.putMsgs([m2]); }
+    } catch (err) { tmp.pending = false; tmp.failed = true; toast(err.message, true); }
+    paint();
+  };
   v.querySelector('#comp').onsubmit = (e) => {
     e.preventDefault();
     const text = txt.value.trim();
     if (!text && !pending) return;
-    emoPanel.classList.add('hidden');
-    withBtn(v.querySelector('#sendBtn'), async () => {
-      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text, image: pending, mentions: mentionsIn(text) } });
-      picked.clear(); menPop.classList.add('hidden');
-      if (pending) { const bl = await (await fetch(pending)).blob(); chatDB.putImg(m2.id, bl); }
-      txt.value = ''; txt.style.height = 'auto'; pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = '';
-      if (!seen.has(m2.id)) { seen.add(m2.id); msgs.push(m2); chatDB.putMsgs([m2]); box.dataset.painted = ''; paint(); }
-    });
+    emoPanel.classList.add('hidden'); menPop.classList.add('hidden');
+    const tmp = { id: 'tmp-' + Math.random().toString(36).slice(2), mine: true, pending: true, text, localSrc: pending, hasImage: !!pending, mentions: mentionsIn(text), at: Date.now() + S.clockOffset, authorName: S.me.name };
+    picked.clear();
+    txt.value = ''; txt.style.height = 'auto'; pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = '';
+    msgs.push(tmp); txt.focus();
+    sendNow(tmp);
   };
 }
 

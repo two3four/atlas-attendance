@@ -424,3 +424,4 @@ body.in-chat main { padding-bottom: 7rem; }
 .top-pop.mention { background: #8a5a00; }
 .top-pop button { color: #fff; }
 @media (prefers-reduced-motion: reduce) { .top-pop { transition: none; } }
+.msg .tick.fail { color: var(--bad); letter-spacing: 0; font-weight: 600; }

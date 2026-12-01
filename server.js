@@ -307,9 +307,9 @@ async function withDb(write, fn) {
   const store = { state: null, client, inTx: false };
   try {
     if (write) {
-      await client.query('BEGIN'); store.inTx = true;
-      // the database itself ends a stuck write so a frozen request can never lock everyone out
-      await client.query("SET LOCAL lock_timeout = '10s'; SET LOCAL statement_timeout = '20s'; SET LOCAL idle_in_transaction_session_timeout = '15s'");
+      // one round trip: start the write and set safety limits (the database ends a stuck write by itself)
+      await client.query("BEGIN; SET LOCAL lock_timeout = '10s'; SET LOCAL statement_timeout = '20s'; SET LOCAL idle_in_transaction_session_timeout = '15s'");
+      store.inTx = true;
     }
     let r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
     if (!r.rows.length) {
@@ -885,6 +885,12 @@ async function pushTo(usernames, payload) {
   if (dead.size) db.pushSubs = db.pushSubs.filter((x) => !dead.has(x.endpoint));
   return sent;
 }
+/** Send notifications without making the person wait: after the reply on Vercel (waitUntil), in the background elsewhere. */
+function pushLater(usernames, payload) {
+  const job = pushTo(usernames, payload).catch((e) => console.error('push failed:', e.message));
+  try { const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.(); if (ctx?.waitUntil) ctx.waitUntil(job); } catch {}
+  return job;
+}
 const adminNames = () => db.users.filter((u) => u.role === 'admin').map((u) => u.username);
 /** Send once per key (the key encodes person/day/hour so the timer can run as often as it likes). */
 async function pushOnce(key, usernames, payload, now) {
@@ -1250,7 +1256,10 @@ async function api(req, res, url, body) {
   const now = Date.now();
 
   if (p === '/api/health' && m === 'GET') {
-    return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file', users: db.users.length, time: new Date(now).toISOString(), version: 'fix-pooler' });
+    let dbMs = null;
+    if (DATABASE_URL) { const t = []; for (let i = 0; i < 3; i++) { const t0 = Date.now(); await chatQuery('SELECT 1'); t.push(Date.now() - t0); } dbMs = Math.round(t.reduce((a, x) => a + x, 0) / t.length); }
+    return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file', users: db.users.length, time: new Date(now).toISOString(), version: 'fast-chat',
+      serverRegion: process.env.VERCEL_REGION || null, dbHost: DATABASE_URL ? (DATABASE_URL.match(/@([^/:]+)/) || [])[1]?.replace(/^[^.]+\./, '') : null, dbRoundTripMs: dbMs });
   }
   if (p === '/api/login' && m === 'POST') {
     const ip = req.socket.remoteAddress;
@@ -1409,8 +1418,8 @@ async function api(req, res, url, body) {
       const mediaLabel = imageType && imageType.startsWith('audio/') ? '🎤 Voice note' : '📷 Photo';
       g.lastAt = now; g.lastText = text || mediaLabel; g.lastAuthor = me.username;
       db.chatRead[`${me.username}|${g.id}`] = now;
-      if (mentions.length) await pushTo(mentions, { title: `📣 ${me.name} mentioned you in ${g.name}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
-      await pushTo(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
+      if (mentions.length) pushLater(mentions, { title: `📣 ${me.name} mentioned you in ${g.name}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
+      pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
       if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
       await saveDb();
       return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(',') }), authorName: displayName(me.username), mine: true });
@@ -1496,7 +1505,7 @@ async function api(req, res, url, body) {
       const r = { id: crypto.randomBytes(6).toString('hex'), username: me.username, projectId: pr.id, date, count: Math.round(count * 10) / 10, hours: hrs, note: String(body.note || '').trim().slice(0, 200), at: now, status: 'pending' };
       db.reports.push(r);
       for (const x of db.reports.slice()) if (x.date < addDays(todayStr(now), -60)) db.reports.splice(db.reports.indexOf(x), 1);
-      await pushTo(adminNames(), { title: `${me.name} reported ${r.count} ${pr.unit}`, body: `${pr.name}${r.note ? ' – ' + r.note : ''}. Open Daily work to verify.`, tag: `report-${r.id}`, url: '/' });
+      pushLater(adminNames(), { title: `${me.name} reported ${r.count} ${pr.unit}`, body: `${pr.name}${r.note ? ' – ' + r.note : ''}. Open Daily work to verify.`, tag: `report-${r.id}`, url: '/' });
       await saveDb();
       return send(res, 200, reportOut(r));
     }
@@ -1523,7 +1532,7 @@ async function api(req, res, url, body) {
       if (db.leaves.some((l) => l.username === me.username && l.date === date && l.status !== 'rejected')) bad('You already have a leave request for that date');
       const leave = { id: crypto.randomBytes(8).toString('hex'), username: me.username, name: me.name, date, reason, status: 'pending', createdAt: now, decidedAt: null, adminNote: '' };
       db.leaves.push(leave);
-      await pushTo(adminNames(), { title: `Leave request: ${me.name}`, body: `${date} – ${reason}`, tag: `leave-${leave.id}`, url: '/' });
+      pushLater(adminNames(), { title: `Leave request: ${me.name}`, body: `${date} – ${reason}`, tag: `leave-${leave.id}`, url: '/' });
       await saveDb();
       const usedOrPending = db.leaves.filter((l) => l.username === me.username && l.date.startsWith(date.slice(0, 7)) && l.status !== 'rejected').length;
       return send(res, 200, { leave, overQuota: usedOrPending > db.settings.paidLeavesPerMonth });
@@ -1948,7 +1957,7 @@ async function api(req, res, url, body) {
       l.status = body.status;
       l.adminNote = String(body.note || '').slice(0, 300);
       l.decidedAt = now;
-      await pushTo([l.username], { title: `Leave ${l.status}`, body: `Your leave for ${l.date} was ${l.status}.${l.adminNote ? ' Note: ' + l.adminNote : ''}`, tag: `leave-${l.id}`, url: '/' });
+      pushLater([l.username], { title: `Leave ${l.status}`, body: `Your leave for ${l.date} was ${l.status}.${l.adminNote ? ' Note: ' + l.adminNote : ''}`, tag: `leave-${l.id}`, url: '/' });
       await saveDb();
       return send(res, 200, l);
     }
@@ -2091,7 +2100,7 @@ async function api(req, res, url, body) {
         if (after === before[k] || after === null || quietDay(u, body.date)) continue;
         const w = workForDay(u, body.date, true).find((x) => x.projectId === pid);
         const shared = w.sharedWith.length ? ` (${w.typed} typed, shared with ${w.sharedWith.flatMap((x) => x.with).join(', ')})` : '';
-        await pushTo([un], { title: `${w.name} count updated`, body: `${after} / ${w.target} ${w.unit}${shared}. Team today ${w.teamDone} / ${w.teamTarget}.`, tag: `count-${pid}`, url: '/' });
+        pushLater([un], { title: `${w.name} count updated`, body: `${after} / ${w.target} ${w.unit}${shared}. Team today ${w.teamDone} / ${w.teamTarget}.`, tag: `count-${pid}`, url: '/' });
       }
       await saveDb();
       return send(res, 200, { ok: true });
@@ -2168,7 +2177,7 @@ async function api(req, res, url, body) {
       } else if (body.action === 'reject') r.status = 'rejected';
       else bad('Unknown action');
       r.decidedAt = now; r.adminNote = String(body.note || '').slice(0, 200);
-      if (u && pr) await pushTo([u.username], r.status === 'accepted'
+      if (u && pr) pushLater([u.username], r.status === 'accepted'
         ? { title: `${pr.name}: ${r.added} verified ✓`, body: `Admin added ${r.added} ${pr.unit} to your count. Today: ${doneFor(u.username, pr.id, r.date)} credited.`, tag: `report-${r.id}`, url: '/' }
         : { title: `${pr.name}: report not accepted`, body: `Your report of ${r.count} ${pr.unit} was not accepted.${r.adminNote ? ' ' + r.adminNote : ''}`, tag: `report-${r.id}`, url: '/' });
       await saveDb();
@@ -2291,7 +2300,7 @@ async function handle(req, res) {
     if (!(e instanceof HttpError)) console.error(e);
     if (!res.headersSent) {
       // /api/health shows the real database problem so it can be fixed; other pages show a short message
-      if (url.pathname === '/api/health') return send(res, 500, { ok: false, version: 'fix-pooler', problem: String(e.message || e).slice(0, 300), code: e.code || null });
+      if (url.pathname === '/api/health') return send(res, 500, { ok: false, version: 'fast-chat', problem: String(e.message || e).slice(0, 300), code: e.code || null });
       send(res, e.status || 500, { error: e.status ? e.message : (e.message?.includes('DATABASE_URL') ? e.message : 'Server error – please try again in a minute') });
     }
   }
