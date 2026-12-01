@@ -297,3 +297,4 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .calc-row span { display: block; font-size: .66rem; color: var(--muted); text-transform: uppercase; text-align: center; }
 .calc-row input { text-align: center; padding: .45rem .25rem; }
 .calc-row [data-amt] { text-align: right; align-self: center; font-size: .9rem; }
+.legend i.dotkey { border-radius: 50%; }

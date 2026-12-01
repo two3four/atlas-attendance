@@ -1507,6 +1507,32 @@ async function api(req, res, url, body) {
       }
       if (m === 'DELETE') { list.splice(list.indexOf(part), 1); await saveDb(); return send(res, 200, { ok: true }); }
     }
+    if (p === '/api/owner/profit-history' && m === 'GET') {
+      // income, costs and profit per month for a range (owner reports)
+      const from = url.searchParams.get('from'), to = url.searchParams.get('to') || todayStr(now).slice(0, 7);
+      if (!isMonth(from) || !isMonth(to) || from > to) bad('Bad range');
+      const months = monthsBetween(from, to);
+      if (months.length > 36) bad('Pick up to 36 months');
+      const all = allExpenses(now);
+      const rows = months.map((mo) => {
+        const f = db.monthFigures[mo] || {};
+        const income = r2(db.projects.reduce((a, pr) => a + projectRevenue(pr, mo).revenue, 0) + (Number(f.extraIncome) || 0));
+        const parts = (Object.entries(db.salaryPays).filter(([k]) => k.endsWith('|' + mo)).flatMap(([, l]) => l)).reduce((a, x) => a + x.amount, 0);
+        const salaries = r2((Number(f.salaries) || 0) + parts);
+        const expenses = r2(all.filter((e) => e.date.startsWith(mo)).reduce((a, e) => a + e.amount, 0) + (Number(f.expenses) || 0));
+        const costs = r2(salaries + expenses);
+        const typed = f.profit != null;
+        return { month: mo, income, salaries, expenses, costs, profit: typed ? f.profit : r2(income - costs), profitTyped: typed };
+      });
+      return send(res, 200, { from, to, months: rows });
+    }
+    if (p === '/api/owner/reserve' && m === 'GET') {
+      // what it costs to keep the office running with no project income
+      const people = db.users.filter((u) => u.role === 'user' || u.role === 'admin').filter((u) => u.active !== false).map((u) => ({ username: u.username, name: u.name, role: u.role === 'admin' ? 'admin' : 'staff', salary: Number(u.salary) || 0 }));
+      const cur = todayStr(now).slice(0, 7);
+      const recurring = db.recurring.filter((t) => !t.endMonth || t.endMonth >= cur).map((t) => ({ id: t.id, name: t.name, category: t.category, amount: t.amount }));
+      return send(res, 200, { people, recurring });
+    }
     if (p === '/api/owner/move-work' && m === 'POST') {
       // move a day's work (counts, hours, shared work, admin count) to another date, e.g. typed in December but belongs to November
       if (!isDate(body.from) || !isDate(body.to) || body.from === body.to) bad('Pick two different dates');

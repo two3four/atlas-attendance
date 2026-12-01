@@ -523,6 +523,20 @@ const app = require('../server.js');
     assert.equal(app.db.work['hamza|markups|' + today], undefined);
   }
 
+  // Owner reports: profit history + reserve
+  {
+    await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-09', salaries: 100000, expenses: 10000, extraIncome: 150000 });
+    await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-10', profit: 42000 });
+    const h = (await call('sidd', 'GET', '/api/owner/profit-history?from=2026-09&to=2026-11')).d.months;
+    assert.equal(h.length, 3);
+    const sep = h[0]; assert.equal(sep.salaries, 100000); assert.equal(sep.expenses, 10000); assert.ok(sep.income >= 150000);
+    assert.equal(h[1].profit, 42000); assert.equal(h[1].profitTyped, true);
+    assert.equal((await call('admin', 'GET', '/api/owner/profit-history?from=2026-09&to=2026-11')).status, 403);
+    const rs = (await call('sidd', 'GET', '/api/owner/reserve')).d;
+    assert.ok(rs.people.some((x) => x.username === 'usman')); assert.ok(Array.isArray(rs.recurring));
+    await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-09' }); await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-10' });
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

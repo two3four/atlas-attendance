@@ -193,7 +193,7 @@ async function logout() {
 
 /* ---------------- shell ---------------- */
 const USER_TABS = [['today', '⏱', 'Today'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
-const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['expenses', '💸', 'Expenses'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['reports', '📈', 'Reports'], ['expenses', '💸', 'Expenses'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
@@ -515,7 +515,7 @@ async function renderView() {
   try {
     const views = {
       today: userToday, team: userTeam, leave: userLeave, history: userHistory, account: accountView,
-      dashboard: adminDashboard, owner: ownerView, expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
+      dashboard: adminDashboard, owner: ownerView, reports: ownerReports, expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
     };
     await views[S.tab](v);
   } catch (e) { v.innerHTML = `<div class="card notice bad">${esc(e.message)}</div>`; }
@@ -1924,6 +1924,156 @@ async function ownerView(v) {
     try { await api('/api/owner/perms', { method: 'PUT', body: { [c2.dataset.perm]: c2.checked } }); toast(c2.checked ? 'Admin allowed' : 'Admin not allowed'); }
     catch (e) { toast(e.message, true); c2.checked = !c2.checked; }
   });
+}
+
+/* =================================================================== */
+/* OWNER REPORTS: profit by month + backup money                        */
+/* =================================================================== */
+const shortMonth = (m) => fmtDate(m + '-01', { month: 'short' }) + (m.endsWith('-01') ? " '" + m.slice(2, 4) : '');
+const addMonths = (m, n) => { const [y, mm] = m.split('-').map(Number); const d = new Date(Date.UTC(y, mm - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const signedMoney = (n) => (n < 0 ? '−' : '') + money(Math.abs(n));
+
+async function ownerReports(v) {
+  const cur = S.today.slice(0, 7);
+  S.rep = S.rep || { preset: 6, from: addMonths(cur, -5), to: cur };
+  const R = S.rep;
+  if (R.preset === 'year') { R.from = cur.slice(0, 4) + '-01'; R.to = cur; }
+  else if (R.preset !== 'custom') { R.from = addMonths(cur, -(R.preset - 1)); R.to = cur; }
+  const [h, rs] = await Promise.all([api(`/api/owner/profit-history?from=${R.from}&to=${R.to}`), api('/api/owner/reserve')]);
+  const rows = h.months;
+  const sum = (k) => rows.reduce((a, x) => a + x[k], 0);
+  const tot = { income: sum('income'), costs: sum('costs'), profit: sum('profit') };
+  let bk = { months: 3, cash: '', half: false, off: [], offExp: [], extra: '' };
+  try { bk = { ...bk, ...JSON.parse(localStorage.getItem('ownerBackup') || '{}') }; } catch {}
+  v.innerHTML = `
+    <div class="card chart-card">
+      <h2 style="margin:0">📈 Profit by month</h2>
+      <div class="chips proj-pick" style="margin-top:.6rem">${[[3, 'Last 3 months'], [6, 'Last 6'], [12, 'Last 12'], ['year', 'This year'], ['custom', 'Custom']].map(([k, l]) => `<button type="button" class="chip-btn ${R.preset === k ? 'on' : ''}" data-preset="${k}">${l}</button>`).join('')}</div>
+      ${R.preset === 'custom' ? `<div class="fields" style="margin-top:.5rem"><div><label>From</label><input type="month" id="rFrom" value="${R.from}" max="${cur}"></div><div><label>To</label><input type="month" id="rTo" value="${R.to}" max="${cur}"></div></div>` : ''}
+      <div class="grid stats" style="margin-top:.7rem">
+        <div class="stat info"><div class="v money">${money(tot.income)}</div><div class="l">Income (${rows.length} months)</div></div>
+        <div class="stat"><div class="v money">${money(tot.costs)}</div><div class="l">Costs</div></div>
+        <div class="stat ${tot.profit >= 0 ? 'ok' : 'bad'}"><div class="v money">${signedMoney(tot.profit)}</div><div class="l">Profit · group total</div></div>
+        <div class="stat"><div class="v money">${signedMoney(rows.length ? tot.profit / rows.length : 0)}</div><div class="l">Average profit / month</div></div>
+      </div>
+      <div class="legend" style="margin-top:.8rem"><span><i style="background:${SERIES[0]}"></i>Income</span><span><i style="background:${SERIES[1]}"></i>Costs</span><span><i class="dotkey" style="background:${SERIES[2]}"></i>Profit</span></div>
+      <div class="chart-wrap" data-ph></div>
+      <details class="small" style="margin-top:.5rem"><summary>Show as table</summary><div class="table-wrap"><table>
+        <thead><tr><th>Month</th><th>Income</th><th>Salaries</th><th>Expenses</th><th>Profit</th></tr></thead>
+        <tbody>${rows.map((x) => `<tr><td>${esc(fmtMonth(x.month))}</td><td>${money(x.income)}</td><td>${money(x.salaries)}</td><td>${money(x.expenses)}</td><td><b>${signedMoney(x.profit)}</b>${x.profitTyped ? ' <span class="muted">(typed)</span>' : ''}</td></tr>`).join('')}
+        <tr><td><b>Total</b></td><td><b>${money(tot.income)}</b></td><td><b>${money(sum('salaries'))}</b></td><td><b>${money(sum('expenses'))}</b></td><td><b>${signedMoney(tot.profit)}</b></td></tr></tbody></table></div></details>
+      <p class="small muted" style="margin-bottom:0">Costs = salaries you typed + split salaries (e.g. Raheel) + office expenses of that month. Months where you typed the profit use that profit.</p>
+    </div>
+    <div class="card chart-card" id="bkCard">
+      <h2 style="margin:0">🛟 Backup money — no project income</h2>
+      <p class="small muted">How much cash you need to keep the office running if no project brings money in.</p>
+      <div class="fields">
+        <div><label>Months to cover</label><input type="number" id="bkMonths" min="1" max="12" value="${bk.months}"></div>
+        <div><label>Cash you have now (Rs)</label><input type="number" id="bkCash" min="0" value="${bk.cash}" placeholder="0"></div>
+      </div>
+      <label class="inline-check" style="margin-top:.6rem;font-weight:600"><input type="checkbox" id="bkHalf" ${bk.half ? 'checked' : ''}> Pay staff <b>half salary</b> during this time</label>
+      <h3 style="margin:.8rem 0 .2rem">Salaries</h3>
+      <div class="pick-list">${rs.people.filter((p) => p.salary > 0).map((p) => `<label class="pick"><input type="checkbox" data-bkp="${esc(p.username)}" ${bk.off.includes(p.username) ? '' : 'checked'}><span><b>${esc(p.name)}</b>${p.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}<br><span class="small muted" data-bkpnote="${esc(p.username)}"></span></span><b class="money" data-bkpamt="${esc(p.username)}"></b><span></span></label>`).join('') || '<p class="small muted">No salaries set on profiles.</p>'}</div>
+      <h3 style="margin:.8rem 0 .2rem">Monthly office expenses</h3>
+      <div class="pick-list">${rs.recurring.map((t) => `<label class="pick"><input type="checkbox" data-bke="${esc(t.id)}" ${bk.offExp.includes(t.id) ? '' : 'checked'}><span><b>${esc(t.name)}</b><br><span class="small muted">${esc(t.category)}</span></span><b class="money">${money(t.amount)}</b><span></span></label>`).join('') || '<p class="small muted">No monthly expenses yet (Expenses → tick “Repeats every month”).</p>'}</div>
+      <div class="fields" style="margin-top:.5rem"><div class="full"><label>Other monthly costs (Rs)</label><input type="number" id="bkExtra" min="0" value="${bk.extra}" placeholder="0"></div></div>
+      <div class="grid stats" style="margin-top:.7rem">
+        <div class="stat"><div class="v money" id="bkBurn"></div><div class="l">Cost per month</div></div>
+        <div class="stat warn"><div class="v money" id="bkNeed"></div><div class="l" id="bkNeedL"></div></div>
+        <div class="stat" id="bkGapBox"><div class="v money" id="bkGap"></div><div class="l" id="bkGapL"></div></div>
+        <div class="stat info"><div class="v" id="bkCover"></div><div class="l">Months your cash covers</div></div>
+      </div>
+      <div class="legend" style="margin-top:.8rem"><span><i style="background:${SERIES[0]}"></i>Salaries</span><span><i style="background:${SERIES[1]}"></i>Office expenses</span><span><i class="tline"></i>Cash you have</span></div>
+      <div class="chart-wrap" data-bk></div>
+      <p class="small muted" style="margin-bottom:0">Each column is the total needed by the end of that month. Uses each person's normal salary from their profile.</p>
+    </div>`;
+  v.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { const k = b.dataset.preset; R.preset = k === 'year' || k === 'custom' ? k : Number(k); renderView(); });
+  const rf = v.querySelector('#rFrom'), rt = v.querySelector('#rTo');
+  if (rf) [rf, rt].forEach((i) => i.onchange = () => { if (rf.value && rt.value && rf.value <= rt.value) { R.from = rf.value; R.to = rt.value; renderView(); } });
+
+  // ---- profit chart: grouped columns (income, costs) + profit line, one Rs axis, zero baseline
+  (() => {
+    const wrap = v.querySelector('[data-ph]');
+    const W = Math.max(290, wrap.clientWidth || 320), H = 230, L = 50, Rr = 8, T = 10, B = 24;
+    const vals = rows.flatMap((x) => [x.income, x.costs, x.profit]);
+    const hi = niceMax(Math.max(1, ...vals)), lo = Math.min(0, ...vals) < 0 ? -niceMax(-Math.min(...vals)) : 0;
+    const y = (n) => T + (H - T - B) * (hi - n) / (hi - lo);
+    const band = (W - L - Rr) / Math.max(1, rows.length);
+    const bw = Math.max(3, Math.min(20, (band - 8) / 2));
+    let g = '';
+    for (let i = 0; i <= 4; i++) { const n = lo + ((hi - lo) / 4) * i; g += `<line x1="${L}" x2="${W - Rr}" y1="${y(n)}" y2="${y(n)}" class="grid"/><text x="${L - 5}" y="${y(n) + 3.5}" class="axis" text-anchor="end">${Math.abs(n) >= 1000 ? (n < 0 ? '−' : '') + num(Math.abs(n) / 1000) + 'K' : num(n)}</text>`; }
+    let bars = '', pts = [], hits = '';
+    rows.forEach((x, i) => {
+      const cx = L + band * i + band / 2;
+      const col = (val, dx, color) => { const top = y(Math.max(0, val)), h2 = Math.abs(y(val) - y(0)); return h2 > 0 ? (val >= 0 ? `<path d="${topRounded(cx + dx, top, bw, h2)}" fill="${color}"/>` : `<rect x="${cx + dx}" y="${y(0)}" width="${bw}" height="${h2}" rx="2" fill="${color}"/>`) : ''; };
+      bars += col(x.income, -bw - 1, SERIES[0]) + col(x.costs, 1, SERIES[1]);
+      pts.push([cx, y(x.profit)]);
+      g += `<text x="${cx}" y="${H - 6}" class="axis" text-anchor="middle">${esc(shortMonth(x.month))}</text>`;
+      hits += `<rect x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}" fill="transparent" data-mo="${x.month}"/>`;
+    });
+    const line = pts.length > 1 ? `<path d="M${pts.map((p2) => p2.join(',')).join('L')}" fill="none" stroke="${SERIES[2]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` : '';
+    const dots = pts.map(([px, py]) => `<circle cx="${px}" cy="${py}" r="4.5" fill="${SERIES[2]}" stroke="#fff" stroke-width="2"/>`).join('');
+    wrap.innerHTML = svgEl(W, H, `${g}<line x1="${L}" x2="${W - Rr}" y1="${y(0)}" y2="${y(0)}" class="base"/>${bars}${line}${dots}<g class="hits">${hits}</g>`, 'Income, costs and profit by month') + '<div class="tip hidden"></div>';
+    const tip = wrap.querySelector('.tip');
+    wrap.querySelectorAll('[data-mo]').forEach((r) => {
+      const show = (ev) => {
+        const x = rows.find((z) => z.month === r.dataset.mo);
+        tip.innerHTML = `<b>${esc(fmtMonth(x.month))}</b><div class="tt-row"><i style="background:${SERIES[0]}"></i><span>Income</span><b>${money(x.income)}</b></div><div class="tt-row"><i style="background:${SERIES[1]}"></i><span>Costs</span><b>${money(x.costs)}</b></div><div class="tt-row tt-total"><span>Profit${x.profitTyped ? ' (typed)' : ''}</span><b>${signedMoney(x.profit)}</b></div>`;
+        tip.classList.remove('hidden');
+        const bx = wrap.getBoundingClientRect(); const px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - bx.left;
+        tip.style.left = Math.min(Math.max(4, px - tip.offsetWidth / 2), bx.width - tip.offsetWidth - 4) + 'px';
+        wrap.querySelectorAll('.hl').forEach((z) => z.classList.remove('hl')); r.classList.add('hl');
+      };
+      r.addEventListener('pointerenter', show); r.addEventListener('pointermove', show); r.addEventListener('click', show);
+    });
+    wrap.addEventListener('pointerleave', () => { tip.classList.add('hidden'); wrap.querySelectorAll('.hl').forEach((z) => z.classList.remove('hl')); });
+  })();
+
+  // ---- backup money: cumulative stacked columns + cash line
+  const bkCalc = () => {
+    const st = { months: Math.max(1, Math.min(12, Number(v.querySelector('#bkMonths').value) || 3)), cash: v.querySelector('#bkCash').value, half: v.querySelector('#bkHalf').checked,
+      off: [...v.querySelectorAll('[data-bkp]:not(:checked)')].map((c2) => c2.dataset.bkp), offExp: [...v.querySelectorAll('[data-bke]:not(:checked)')].map((c2) => c2.dataset.bke), extra: v.querySelector('#bkExtra').value };
+    try { localStorage.setItem('ownerBackup', JSON.stringify(st)); } catch {}
+    let sal = 0;
+    for (const p of rs.people.filter((x) => x.salary > 0)) {
+      const amt = p.role === 'staff' && st.half ? Math.ceil(p.salary / 2) : p.salary;
+      v.querySelector(`[data-bkpamt="${p.username}"]`).textContent = money(amt);
+      v.querySelector(`[data-bkpnote="${p.username}"]`).textContent = p.role === 'staff' && st.half ? `half of ${money(p.salary)}` : 'full salary';
+      if (!st.off.includes(p.username)) sal += amt;
+    }
+    const exp = rs.recurring.filter((t) => !st.offExp.includes(t.id)).reduce((a, t) => a + t.amount, 0) + (Number(st.extra) || 0);
+    const burn = sal + exp, need = burn * st.months, cash = Number(st.cash) || 0;
+    v.querySelector('#bkBurn').textContent = money(burn);
+    v.querySelector('#bkNeed').textContent = money(need); v.querySelector('#bkNeedL').textContent = `Needed for ${st.months} month${st.months > 1 ? 's' : ''}`;
+    v.querySelector('#bkGap').textContent = money(Math.abs(need - cash));
+    v.querySelector('#bkGapL').textContent = need > cash ? 'Still need to save' : 'Extra beyond the backup';
+    v.querySelector('#bkGapBox').className = 'stat ' + (need > cash ? 'bad' : 'ok');
+    v.querySelector('#bkCover').textContent = burn ? (cash / burn).toFixed(1) : '—';
+    // chart
+    const wrap = v.querySelector('[data-bk]');
+    const W = Math.max(290, wrap.clientWidth || 320), H = 210, L = 50, Rr = 8, T = 10, B = 24;
+    const hi = niceMax(Math.max(1, need, cash));
+    const y = (n) => T + (H - T - B) * (1 - n / hi);
+    const band = (W - L - Rr) / st.months, bw = Math.min(40, band * 0.55);
+    let g = '';
+    for (let i = 0; i <= 4; i++) { const n = (hi / 4) * i; g += `<line x1="${L}" x2="${W - Rr}" y1="${y(n)}" y2="${y(n)}" class="grid"/><text x="${L - 5}" y="${y(n) + 3.5}" class="axis" text-anchor="end">${n >= 1000 ? num(n / 1000) + 'K' : num(n)}</text>`; }
+    let bars = '';
+    for (let i = 1; i <= st.months; i++) {
+      const cx = L + band * (i - 0.5) - bw / 2;
+      const s1 = sal * i, s2 = exp * i;
+      const ySal = y(s1), hSal = y(0) - ySal;
+      const yExp = y(s1 + s2), hExp = Math.max(0, ySal - yExp - 2);
+      if (hSal > 0) bars += s2 > 0 ? `<rect x="${cx}" y="${ySal}" width="${bw}" height="${hSal}" fill="${SERIES[0]}"/>` : `<path d="${topRounded(cx, ySal, bw, hSal)}" fill="${SERIES[0]}"/>`;
+      if (s2 > 0) bars += `<path d="${topRounded(cx, yExp, bw, hExp)}" fill="${SERIES[1]}"/>`;
+      bars += `<text x="${cx + bw / 2}" y="${yExp - 5}" class="val" text-anchor="middle">${num(Math.round((s1 + s2) / 1000))}K</text>`;
+      g += `<text x="${cx + bw / 2}" y="${H - 6}" class="axis" text-anchor="middle">Month ${i}</text>`;
+    }
+    const cashLine = cash ? `<line x1="${L}" x2="${W - Rr}" y1="${y(cash)}" y2="${y(cash)}" class="tline-svg"/><text x="${W - Rr}" y="${y(cash) - 4}" class="axis" text-anchor="end">cash ${num(Math.round(cash / 1000))}K</text>` : '';
+    wrap.innerHTML = svgEl(W, H, `${g}<line x1="${L}" x2="${W - Rr}" y1="${y(0)}" y2="${y(0)}" class="base"/>${bars}${cashLine}`, 'Backup money needed by month');
+  };
+  v.querySelectorAll('#bkMonths, #bkCash, #bkExtra').forEach((i) => i.addEventListener('input', bkCalc));
+  v.querySelectorAll('#bkHalf, [data-bkp], [data-bke]').forEach((i) => i.addEventListener('change', bkCalc));
+  bkCalc();
 }
 
 async function adminSettings(v) {
