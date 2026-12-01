@@ -106,6 +106,29 @@ function migrate(state) {
   if (state.settings.alertAfterMinutes === undefined) state.settings.alertAfterMinutes = 30;
   if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
   if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
+  // One-time shift setup requested by the admin (Dec 2026). Runs once; later edits in the portal are kept.
+  if (!state.quickShifts202612) {
+    const find = (n) => state.users.find((u) => u.username === n);
+    for (const n of ['usman', 'gull']) {
+      const u = find(n);
+      if (!u) continue;
+      const cur = Array.isArray(u.schedule) && u.schedule.length === 7 ? u.schedule : defaultSchedule('09:00', '18:00', state.settings.weeklyOff || [0, 6]);
+      u.schedule = cur.map((d) => ({ on: d.on, start: '22:00', end: '02:00' })); // keep their working days
+    }
+    const h = find('hamza');
+    if (h) {
+      h.schedule = [
+        { on: true, start: '17:00', end: '23:59' }, // Sun
+        { on: true, start: '19:00', end: '21:00' }, // Mon
+        { on: true, start: '19:00', end: '21:00' }, // Tue
+        { on: true, start: '19:00', end: '21:00' }, // Wed
+        { on: true, start: '19:00', end: '21:00' }, // Thu
+        { on: true, start: '19:00', end: '21:00' }, // Fri
+        { on: true, start: '17:00', end: '05:00' }, // Sat -> Sun 5 AM
+      ];
+    }
+    state.quickShifts202612 = true;
+  }
   for (const p of state.projects) {
     if (p.includeAdmin === undefined) p.includeAdmin = true;
     if (!p.targetMode) { p.targetMode = 'day'; p.ratePerHour = p.ratePerHour || 0; }
