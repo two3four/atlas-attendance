@@ -26,12 +26,26 @@ async function api(path, opts = {}) {
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? 'The server is not responding. Please try again.' : 'No connection to the server. Check your internet and try again.');
   } finally { clearTimeout(timer); }
+  checkAppVersion(res.headers.get('x-app-version'));
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   if (res.status === 401 && path !== '/api/login') { S.me = null; renderLogin(); throw new Error(data.error || 'Please log in'); }
   if (res.status >= 500 && !(data && data.error)) throw new Error('The server had a problem. Please try again in a moment.');
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
 }
+/** A new version was deployed: reload by itself when it is safe (not typing / recording), otherwise offer a button. */
+function checkAppVersion(v) {
+  if (!v) return;
+  if (!S.appVer) { S.appVer = v; return; }
+  if (v === S.appVer || S.updateShown) return;
+  const recording = () => { const rb = document.getElementById('recBar'); return rb && !rb.classList.contains('hidden'); };
+  const busy = () => (document.getElementById('txt')?.value || '').trim() || recording() || modalOpen();
+  if (!busy()) { S.updateShown = true; location.reload(); return; }
+  S.updateShown = true;
+  const el = document.createElement('button'); el.className = 'update-pill'; el.textContent = '✨ New version – tap to update';
+  el.onclick = () => location.reload(); document.body.appendChild(el);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me) fetch('/api/health', { cache: 'no-store' }).then((r) => checkAppVersion(r.headers.get('x-app-version'))).catch(() => {}); });
 function toast(msg, err = false) {
   $toast.textContent = msg; $toast.className = 'toast' + (err ? ' err' : '');
   clearTimeout(toast.t); toast.t = setTimeout(() => $toast.classList.add('hidden'), 3200);
@@ -2525,7 +2539,7 @@ async function chatRoom(v) {
       ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
-      <div class="t">${chatTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
+      <div class="t">${!x.pending && !x.failed ? '<button type="button" class="rbtn" data-reply aria-label="Reply">↩️</button>' : ''}${x.editedAt ? '<span class="edited">edited · </span>' : ''}${chatTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
     box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
@@ -2535,6 +2549,7 @@ async function chatRoom(v) {
     box.querySelectorAll('.msg').forEach((el) => el.addEventListener('click', (ev) => {
       if (ev.target.closest('audio, img')) return;
       if (el.dataset.swiped) { delete el.dataset.swiped; return; }
+      if (ev.target.closest('[data-reply]')) { const r0 = msgs.find((x) => x.id === el.dataset.id); if (r0) setReply(r0); return; }
       const q = ev.target.closest('[data-jump]');
       if (q) { const o = box.querySelector(`.msg[data-id="${CSS.escape(q.dataset.jump)}"]`); if (o) { o.scrollIntoView({ behavior: 'smooth', block: 'center' }); o.classList.remove('flash'); void o.offsetWidth; o.classList.add('flash'); } else toast('That message is too old to show here'); return; }
       const m0 = msgs.find((x) => x.id === el.dataset.id); if (!m0 || m0.pending) return;
@@ -2554,7 +2569,11 @@ async function chatRoom(v) {
         <div class="msg me" style="max-width:100%;margin-bottom:.6rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
         <h3>✓✓ Seen by (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map(row).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
         <h3 style="margin-top:.8rem">✓ Not seen yet (${t.unseen.length})</h3>${t.unseen.length ? `<ul class="list">${t.unseen.map(row).join('')}</ul>` : '<p class="small muted">Everyone has seen it.</p>'}
-        <div class="grid" style="margin-top:.7rem"><button id="mxReply">↩️ Reply</button><button class="secondary" id="cx">Close</button></div>`, (m) => { m.querySelector('#cx').onclick = closeModal; m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); }; });
+        <div class="grid" style="margin-top:.7rem"><button id="mxReply">↩️ Reply</button>${m0.hasAudio ? '' : '<button class="secondary" id="mxEdit">✏️ Edit</button>'}</div>
+        <button class="ghost block" id="cx" style="margin-top:.4rem">Close</button>`, (m) => {
+          m.querySelector('#cx').onclick = closeModal; m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); };
+          m.querySelector('#mxEdit')?.addEventListener('click', () => { closeModal(); setEdit(m0); });
+        });
     }));
     if (atBottom) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
   };
@@ -2569,6 +2588,15 @@ async function chatRoom(v) {
     replyPrev.innerHTML = `<div class="reply-prev"><div class="quote"><b>↩️ Replying to ${esc(who)}</b><span>${m0.text ? esc(m0.text.slice(0, 140)) : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}</span></div><button type="button" class="ghost sm" id="replyX" aria-label="Cancel reply">✕</button></div>`;
     replyPrev.querySelector('#replyX').onclick = () => setReply(null);
     v.querySelector('#txt').focus();
+  };
+  let editing = null;
+  const setEdit = (m0) => {
+    editing = m0; replyTo = null;
+    const t0 = v.querySelector('#txt');
+    if (!m0) { replyPrev.innerHTML = ''; t0.value = ''; t0.style.height = 'auto'; return; }
+    replyPrev.innerHTML = `<div class="reply-prev"><div class="quote"><b>✏️ Editing message</b><span>${esc((m0.text || '📷 Photo').slice(0, 140))}</span></div><button type="button" class="ghost sm" id="replyX" aria-label="Cancel edit">✕</button></div>`;
+    replyPrev.querySelector('#replyX').onclick = () => setEdit(null);
+    t0.value = m0.text || ''; t0.focus(); t0.style.height = 'auto'; t0.style.height = Math.min(120, t0.scrollHeight) + 'px';
   };
   let sw = null;
   box.addEventListener('touchstart', (e) => { const el = e.target.closest('.msg'); if (!el || e.touches.length > 1 || e.target.closest('audio')) return; sw = { el, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null }; }, { passive: true });
@@ -2590,10 +2618,18 @@ async function chatRoom(v) {
   const fetchNew = async (full = false) => {
     try {
       const confirmed = msgs.filter((x) => !x.pending && !x.failed);
-      const after = full || !confirmed.length ? 0 : confirmed[confirmed.length - 1].at;
+      const after = full || !confirmed.length ? 0 : Math.max(...confirmed.map((x) => Math.max(x.at, x.editedAt || 0)));
       const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
       reads = res.reads || reads; updateTicks(); gotRadio(res.radio);
       const fresh = res.messages.filter((x) => !seen.has(x.id));
+      // edits to messages we already have
+      let editedSome = false;
+      if (!full) for (const x of res.messages) {
+        if (!seen.has(x.id)) continue;
+        const i = msgs.findIndex((y) => y.id === x.id);
+        if (i >= 0 && (x.editedAt || 0) !== (msgs[i].editedAt || 0)) { msgs[i] = { ...msgs[i], text: x.text, editedAt: x.editedAt }; chatDB.putMsgs([msgs[i]]); editedSome = true; }
+      }
+      if (editedSome && !fresh.length) paint();
       if (full && res.messages.length) { const ids = new Set(res.messages.map((x) => x.id)); msgs = msgs.filter((x) => !ids.has(x.id)); }
       if (fresh.length || full) {
         (full ? res.messages : fresh).forEach((x) => seen.add(x.id));
@@ -2712,6 +2748,16 @@ async function chatRoom(v) {
   v.querySelector('#comp').onsubmit = (e) => {
     e.preventDefault();
     const text = txt.value.trim();
+    if (editing) {
+      const m0 = editing;
+      if (!text && !m0.hasImage) return;
+      if (text === (m0.text || '')) return setEdit(null);
+      const old = m0.text; m0.text = text; m0.editedAt = Date.now(); setEdit(null); box.dataset.painted = ''; paint();
+      api(`/api/chat/groups/${gid}/messages/${m0.id}`, { method: 'PUT', body: { text } })
+        .then((r2) => { m0.editedAt = r2.editedAt; chatDB.putMsgs([m0]); })
+        .catch((err) => { m0.text = old; m0.editedAt = null; paint(); toast(err.message, true); });
+      return;
+    }
     if (!text && !pending) return;
     emoPanel.classList.add('hidden'); menPop.classList.add('hidden');
     const tmp = { id: 'tmp-' + Math.random().toString(36).slice(2), mine: true, pending: true, text, localSrc: pending, hasImage: !!pending, mentions: mentionsIn(text), at: Date.now() + S.clockOffset, authorName: S.me.name,

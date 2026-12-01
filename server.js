@@ -301,6 +301,7 @@ function getPool() {
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'))
       .then(() => pgPool.query("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mentions TEXT NOT NULL DEFAULT ''"))
       .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply TEXT'))
+      .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at BIGINT'))
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
   return pgPool;
@@ -1116,7 +1117,7 @@ function chatFile() {
   return chatMem;
 }
 const chatFileSave = () => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CHAT_FILE, JSON.stringify(chatMem)); };
-const msgOut = (r) => ({ mentions: String(r.mentions || '').split(',').filter(Boolean), id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image && !String(r.image_type || '').startsWith('audio/'), hasAudio: String(r.image_type || '').startsWith('audio/'), mediaType: r.image_type || null, imagePurged: !!r.image_purged, at: Number(r.created_at), reply: parseReply(r.reply) });
+const msgOut = (r) => ({ mentions: String(r.mentions || '').split(',').filter(Boolean), id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image && !String(r.image_type || '').startsWith('audio/'), hasAudio: String(r.image_type || '').startsWith('audio/'), mediaType: r.image_type || null, imagePurged: !!r.image_purged, at: Number(r.created_at), reply: parseReply(r.reply), editedAt: r.edited_at ? Number(r.edited_at) : null });
 function parseReply(v) { if (!v) return null; try { const o = JSON.parse(v); return o && o.id ? { ...o, authorName: displayName(o.author) } : null; } catch { return null; } }
 /** Run a chat query on this request's own database connection when there is one (never a second one). */
 async function chatQuery(sql, params) {
@@ -1138,15 +1139,19 @@ const chatStore = {
   async list(gid, after = 0, limit = 200) {
     if (DATABASE_URL) {
       const r = after
-        ? await chatQuery('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at, mentions, reply FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
-        : await chatQuery('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at, mentions, reply FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
+        ? await chatQuery('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at, mentions, reply, edited_at FROM chat_messages WHERE group_id = $1 AND (created_at > $2 OR edited_at > $2) ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
+        : await chatQuery('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at, mentions, reply, edited_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
       return r.rows.map(msgOut);
     }
-    const all = chatFile().filter((x) => x.group_id === gid && x.created_at > after).sort((a, b) => a.created_at - b.created_at);
+    const all = chatFile().filter((x) => x.group_id === gid && (x.created_at > after || (x.edited_at || 0) > after)).sort((a, b) => a.created_at - b.created_at);
     return (after ? all.slice(0, limit) : all.slice(-limit)).map(msgOut);
   },
+  async edit(id, text, at) {
+    if (DATABASE_URL) { await chatQuery('UPDATE chat_messages SET body = $2, edited_at = $3 WHERE id = $1', [id, text, at]); return; }
+    const x = chatFile().find((y) => y.id === id); if (x) { x.body = text; x.edited_at = at; chatFileSave(); }
+  },
   async get(id) {
-    if (DATABASE_URL) { const r = await chatQuery('SELECT id, group_id, author, body, image_type FROM chat_messages WHERE id = $1', [id]); return r.rows[0] || null; }
+    if (DATABASE_URL) { const r = await chatQuery('SELECT id, group_id, author, body, image_type, has_image, created_at FROM chat_messages WHERE id = $1', [id]); return r.rows[0] || null; }
     return chatFile().find((y) => y.id === id) || null;
   },
   async image(id) {
@@ -1209,6 +1214,7 @@ function send(res, status, body, headers = {}) {
     'Content-Type': isStr ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'X-App-Version': appVersion(), // phones compare this and reload when a new version is deployed
     ...headers,
   });
   res.end(isStr ? body : JSON.stringify(body));
@@ -1251,6 +1257,15 @@ function cleanSessions() {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 let ASSETS = null;
 try { ASSETS = require('./static-assets.js'); } catch { /* fall back to public/ on disk */ }
+let APP_VERSION = null;
+function appVersion() {
+  if (APP_VERSION) return APP_VERSION;
+  const h = crypto.createHash('sha1');
+  for (const f of ['/index.html', '/client.js', '/style.css']) {
+    try { h.update(ASSETS ? ASSETS[f] || '' : fs.readFileSync(path.join(PUBLIC_DIR, f))); } catch {}
+  }
+  return (APP_VERSION = h.digest('hex').slice(0, 12));
+}
 function serveStatic(req, res, pathname) {
   const name = pathname === '/' ? '/index.html' : pathname;
   const headers = (n) => ({ 'Content-Type': MIME[path.extname(n)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
@@ -1384,6 +1399,22 @@ async function api(req, res, url, body) {
     db.chatGroups.push(g);
     await saveDb();
     return send(res, 200, g);
+  }
+  // edit your own message
+  const ce = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)\/messages\/([a-f0-9]+)$/);
+  if (ce && m === 'PUT') {
+    const g = db.chatGroups.find((x) => x.id === ce[1]);
+    if (!g || !canSeeGroup(g, me)) throw new HttpError(404, 'Group not found');
+    const o = await chatStore.get(ce[2]);
+    if (!o || o.group_id !== g.id) throw new HttpError(404, 'Message not found');
+    if (o.author !== me.username) throw new HttpError(403, 'You can only edit your own messages');
+    if (String(o.image_type || '').startsWith('audio/')) bad('Voice notes cannot be edited');
+    const text = String(body.text || '').trim().slice(0, 2000);
+    if (!text && !o.has_image) bad('Type a message');
+    await chatStore.edit(o.id, text, now);
+    if (g.lastAuthor === me.username && g.lastAt === Number(o.created_at)) { g.lastText = text || '📷 Photo'; }
+    await saveDb();
+    return send(res, 200, { id: o.id, text, editedAt: now });
   }
   const cg = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)(\/messages|\/read|\/radio)?$/);
   if (cg) {

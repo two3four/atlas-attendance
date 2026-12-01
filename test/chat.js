@@ -102,6 +102,14 @@ const app = require('../server.js');
   assert.equal((await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'x', replyTo: other.id })).d.reply, null, 'cannot quote another group');
   const listed = (await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d.messages.find((x) => x.id === rep.d.id);
   assert.equal(listed.reply.text, 'Is the Rosor file ready?');
+  // edit: only your own message; others see the new text + "edited"; polling with ?after picks up edits
+  const before = Date.now() - 1;
+  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}`, { text: 'hacked' })).status, 403, 'not your message');
+  const ed = await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}`, { text: 'Yes, uploaded to Drive' });
+  assert.equal(ed.status, 200); assert.ok(ed.d.editedAt);
+  assert.equal((await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}`, { text: '  ' })).status, 400, 'empty edit refused');
+  const upd = (await call('gull', 'GET', `/api/chat/groups/${g1.d.id}/messages?after=${before}`)).d.messages.find((x) => x.id === rep.d.id);
+  assert.equal(upd.text, 'Yes, uploaded to Drive'); assert.ok(upd.editedAt); assert.equal(upd.reply.id, orig.id, 'reply kept after edit');
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));

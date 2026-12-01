@@ -500,3 +500,8 @@ body[data-tab="chat"] .chat-head-bubble { display: none; }
 .msg.flash { animation: msgFlash 1.4s ease; }
 @keyframes msgFlash { 0%, 60% { box-shadow: 0 0 0 3px #f2a600; } 100% { box-shadow: var(--shadow); } }
 .msg { cursor: pointer; }
+
+.msg .t .rbtn { background: transparent; border: 0; padding: 0 .35rem 0 0; font-size: .8rem; opacity: .55; cursor: pointer; vertical-align: baseline; }
+.msg .t .rbtn:hover, .msg .t .rbtn:focus-visible { opacity: 1; }
+.msg .t .edited { font-style: italic; }
+.update-pill { position: fixed; top: calc(.6rem + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 80; border-radius: 999px; box-shadow: 0 6px 18px #0004; }
