@@ -430,6 +430,9 @@ async function api(req, res, url, body) {
   const m = req.method;
   const now = Date.now();
 
+  if (p === '/api/health' && m === 'GET') {
+    return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file', users: db.users.length, time: new Date(now).toISOString() });
+  }
   if (p === '/api/login' && m === 'POST') {
     const ip = req.socket.remoteAddress;
     const f = failedLogins.get(ip);

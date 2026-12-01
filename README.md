@@ -16,12 +16,12 @@ Storage:
 
 ## Free hosting: Vercel + Neon
 
-1. vercel.com → **Add New → Project** → import this GitHub repo → Framework preset **Other** → **Deploy**.
+1. vercel.com → **Add New → Project** → import this GitHub repo → Application preset **Node** (it runs `server.js`) → **Deploy**.
 2. In the project: **Storage → Create Database → Neon (Postgres)** → connect it to this project
    (this adds `DATABASE_URL` automatically). Or add `DATABASE_URL` yourself under Settings → Environment Variables.
 3. **Deployments → ⋯ → Redeploy**. Share the `https://<project>.vercel.app` link.
 
-Either the **Node** or **Other** application preset works. After editing files in `public/`, run `npm run build` (packs them into `static-assets.js`).
+After editing files in `public/`, run `npm run build` (packs them into `static-assets.js`).
 
 On Vercel every request loads and saves data in Postgres inside a locked transaction, so simultaneous punches are safe.
 
