@@ -137,6 +137,7 @@ function getPool() {
     const { Pool } = require('pg');
     const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
     pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 3 });
+    pgPool.on('error', (e) => console.error('Postgres idle client error:', e.message)); // e.g. Neon closing idle connections
     tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())');
   }
   return pgPool;
@@ -145,7 +146,7 @@ function getPool() {
 async function withDb(write, fn) {
   if (!DATABASE_URL) throw new Error('DATABASE_URL is not set. Connect a Postgres database (e.g. Neon) to this project.');
   const pool = getPool();
-  await tableReady;
+  try { await tableReady; } catch (e) { pgPool = null; throw e; }
   const client = await pool.connect();
   const store = { state: null, client, inTx: false };
   try {
@@ -395,12 +396,27 @@ function cleanSessions() {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+let ASSETS = null;
+try { ASSETS = require('./static-assets.js'); } catch { /* fall back to public/ on disk */ }
 function serveStatic(req, res, pathname) {
-  let file = path.normalize(path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname));
+  const name = pathname === '/' ? '/index.html' : pathname;
+  const headers = (n) => ({ 'Content-Type': MIME[path.extname(n)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+  if (ASSETS) {
+    const key = Object.prototype.hasOwnProperty.call(ASSETS, name) ? name : '/index.html';
+    res.writeHead(200, headers(key));
+    return res.end(Buffer.from(ASSETS[key], 'base64'));
+  }
+  let file = path.normalize(path.join(PUBLIC_DIR, name));
   if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'Forbidden');
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html');
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-  fs.createReadStream(file).pipe(res);
+  try {
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html');
+    const data = fs.readFileSync(file);
+    res.writeHead(200, headers(file));
+    res.end(data);
+  } catch (e) {
+    console.error('Static file error:', e.message);
+    send(res, 500, 'Page files are missing from this deployment.');
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -690,6 +706,8 @@ async function handle(req, res) {
   }
 }
 function createServer() { return http.createServer(handle); }
+
+process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e));
 
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.

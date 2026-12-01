@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js"
+    "build": "node scripts/bundle-static.js",
+    "test": "node scripts/bundle-static.js --check && node test/smoke.js"
   },
   "engines": {
     "node": ">=18"

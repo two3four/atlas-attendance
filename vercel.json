@@ -1,10 +1,18 @@
 {
   "outputDirectory": "public",
   "functions": {
-    "api/index.js": { "includeFiles": "public/**" }
+    "api/index.js": {
+      "includeFiles": "{public/**,static-assets.js}"
+    }
   },
   "rewrites": [
-    { "source": "/api/:path*", "destination": "/api/index?__p=:path*" },
-    { "source": "/:path*", "destination": "/api/index?__s=:path*" }
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__p=:path*"
+    },
+    {
+      "source": "/:path*",
+      "destination": "/api/index?__s=:path*"
+    }
   ]
 }
