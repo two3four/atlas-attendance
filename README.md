@@ -14,6 +14,15 @@ Storage:
 * If the `DATABASE_URL` environment variable is set (Postgres), all data is stored there – use this on free hosts.
 * Otherwise data is saved in `data/db.json` (set `DATA_DIR` to change the folder). Back this file up.
 
+## Free hosting: Vercel + Neon
+
+1. vercel.com → **Add New → Project** → import this GitHub repo → Framework preset **Other** → **Deploy**.
+2. In the project: **Storage → Create Database → Neon (Postgres)** → connect it to this project
+   (this adds `DATABASE_URL` automatically). Or add `DATABASE_URL` yourself under Settings → Environment Variables.
+3. **Deployments → ⋯ → Redeploy**. Share the `https://<project>.vercel.app` link.
+
+On Vercel every request loads and saves data in Postgres inside a locked transaction, so simultaneous punches are safe.
+
 ## Free hosting: Render + Neon
 
 1. **Neon** (free Postgres): sign up at neon.tech, create a project, copy the connection string

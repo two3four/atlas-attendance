@@ -79,9 +79,20 @@ const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
 const isMonth = (m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m);
 
 /* ------------------------------------------------------------------ */
-/* Database (JSON file, atomic writes)                                  */
+/* Database                                                             */
 /* ------------------------------------------------------------------ */
-let db;
+// On a normal server the state lives in memory (`globalState`). On serverless
+// hosts (Vercel) each request loads its own copy from Postgres, kept in
+// AsyncLocalStorage so concurrent requests never mix data.
+const { AsyncLocalStorage } = require('async_hooks');
+const als = new AsyncLocalStorage();
+let globalState = null;
+const cur = () => als.getStore()?.state ?? globalState;
+const setState = (v) => { const st = als.getStore(); if (st) st.state = v; else globalState = v; };
+const db = new Proxy({}, {
+  get: (_, k) => cur()[k],
+  set: (_, k, v) => { cur()[k] = v; return true; },
+});
 function seed() {
   const tz = 'Asia/Karachi';
   const mk = (username, name, role, password) => ({
@@ -115,35 +126,71 @@ function seed() {
  * Storage: if DATABASE_URL is set (e.g. a free Neon Postgres), the whole
  * database is kept as one JSON document in Postgres. Otherwise data/db.json.
  */
-const DATABASE_URL = process.env.DATABASE_URL;
+const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+const SERVERLESS = !!process.env.VERCEL;
 let pgPool = null;
+let tableReady = null;
 let saveChain = Promise.resolve();
-
-async function loadDb() {
-  if (DATABASE_URL) {
+const UPSERT = 'INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()';
+function getPool() {
+  if (!pgPool) {
     const { Pool } = require('pg');
     const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
     pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 3 });
-    await pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+    tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+  }
+  return pgPool;
+}
+/** Serverless: run fn with a fresh copy of the data; writes are locked + transactional. */
+async function withDb(write, fn) {
+  if (!DATABASE_URL) throw new Error('DATABASE_URL is not set. Connect a Postgres database (e.g. Neon) to this project.');
+  const pool = getPool();
+  await tableReady;
+  const client = await pool.connect();
+  const store = { state: null, client, inTx: false };
+  try {
+    if (write) { await client.query('BEGIN'); store.inTx = true; }
+    let r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
+    if (!r.rows.length) {
+      await client.query('INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO NOTHING', [JSON.stringify(seed())]);
+      r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
+    }
+    store.state = r.rows[0].data;
+    await als.run(store, fn);
+    if (store.inTx) await client.query('COMMIT');
+  } catch (e) {
+    if (store.inTx) await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+}
+
+async function loadDb() {
+  if (DATABASE_URL) {
+    getPool(); await tableReady;
     const r = await pgPool.query('SELECT data FROM app_state WHERE id = 1');
-    if (r.rows.length) { db = r.rows[0].data; return; }
+    if (r.rows.length) { setState(r.rows[0].data); return; }
   } else {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(DB_FILE)) { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); return; }
+    if (fs.existsSync(DB_FILE)) { setState(JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); return; }
   }
-  db = seed();
+  setState(seed());
   await saveDb();
   console.log('Created new database with default accounts.');
 }
-function saveDb() {
+async function saveDb() {
+  const store = als.getStore();
+  if (store?.client) { // serverless request: save and commit before responding
+    await store.client.query(UPSERT, [JSON.stringify(cur())]);
+    if (store.inTx) { await store.client.query('COMMIT'); store.inTx = false; }
+    return;
+  }
   if (pgPool) {
-    const json = JSON.stringify(db);
-    saveChain = saveChain.catch(() => {}).then(() => pgPool.query(
-      'INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()', [json]));
+    const json = JSON.stringify(cur());
+    saveChain = saveChain.catch(() => {}).then(() => pgPool.query(UPSERT, [json]));
     return saveChain;
   }
   const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(cur(), null, 2));
   fs.renameSync(tmp, DB_FILE);
   return Promise.resolve();
 }
@@ -313,6 +360,10 @@ function send(res, status, body, headers = {}) {
   res.end(isStr ? body : JSON.stringify(body));
 }
 function readBody(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return Promise.resolve(req.body);
+    try { return Promise.resolve(req.body.length ? JSON.parse(String(req.body)) : {}); } catch { return Promise.reject(new HttpError(400, 'Invalid JSON')); }
+  }
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (c) => { data += c; if (data.length > 1e5) { reject(new HttpError(413, 'Too large')); req.destroy(); } });
@@ -357,10 +408,9 @@ function serveStatic(req, res, pathname) {
 /* ------------------------------------------------------------------ */
 const failedLogins = new Map(); // ip -> { count, until }
 
-async function api(req, res, url) {
+async function api(req, res, url, body) {
   const p = url.pathname;
   const m = req.method;
-  const body = ['POST', 'PUT', 'DELETE'].includes(m) ? await readBody(req) : {};
   const now = Date.now();
 
   if (p === '/api/login' && m === 'POST') {
@@ -617,27 +667,31 @@ async function api(req, res, url) {
 }
 
 /* ------------------------------------------------------------------ */
-function createServer() {
-  return http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    try {
-      if (url.pathname.startsWith('/api/')) {
-        if (req.method !== 'GET' && req.headers.origin) {
-          const host = req.headers['x-forwarded-host'] || req.headers.host;
-          if (new URL(req.headers.origin).host !== host) throw new HttpError(403, 'Bad origin');
-        }
-        await api(req, res, url);
-      } else serveStatic(req, res, url.pathname);
-    } catch (e) {
-      if (!(e instanceof HttpError)) console.error(e);
-      if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Server error' });
-    }
-  });
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  // Vercel rewrite passes the original path as ?__p=...
+  const fwd = url.searchParams.get('__p');
+  if (fwd !== null) { url.pathname = '/api/' + fwd; url.searchParams.delete('__p'); }
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      if (req.method !== 'GET' && req.headers.origin) {
+        const host = req.headers['x-forwarded-host'] || req.headers.host;
+        if (new URL(req.headers.origin).host !== host) throw new HttpError(403, 'Bad origin');
+      }
+      const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
+      if (SERVERLESS) await withDb(req.method !== 'GET', () => api(req, res, url, body));
+      else await api(req, res, url, body);
+    } else serveStatic(req, res, url.pathname);
+  } catch (e) {
+    if (!(e instanceof HttpError)) console.error(e);
+    if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : (e.message?.includes('DATABASE_URL') ? e.message : 'Server error') });
+  }
 }
+function createServer() { return http.createServer(handle); }
 
 if (require.main === module) {
   loadDb().then(() => createServer().listen(PORT, () => console.log(`Attendance portal running on http://localhost:${PORT}  (time zone: ${db.settings.timezone}, storage: ${DATABASE_URL ? 'Postgres' : DB_FILE})`)))
     .catch((e) => { console.error('Failed to load database:', e.message); process.exit(1); });
 } else {
-  module.exports = { loadDb, createServer, computeMonth, zonedToUtc, localParts, get db() { return db; } };
+  module.exports = { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, get db() { return cur(); } };
 }
