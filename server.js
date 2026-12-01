@@ -1,0 +1,622 @@
+'use strict';
+/*
+ * Atlas Geo Mapping - Attendance Portal
+ * Zero-dependency Node.js server (Node 18+). Data is stored in data/db.json.
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const SESSION_DAYS = 30;
+
+/* ------------------------------------------------------------------ */
+/* Password hashing                                                     */
+/* ------------------------------------------------------------------ */
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return { salt, hash };
+}
+function checkPassword(password, user) {
+  const { hash } = hashPassword(password, user.salt);
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.hash, 'hex'));
+}
+
+/* ------------------------------------------------------------------ */
+/* Time zone helpers (all business logic runs in the company time zone) */
+/* ------------------------------------------------------------------ */
+const pad = (n) => String(n).padStart(2, '0');
+
+function localParts(ts, tz) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+  const p = {};
+  for (const { type, value } of fmt.formatToParts(new Date(ts))) p[type] = value;
+  const hour = p.hour === '24' ? '00' : p.hour;
+  return {
+    date: `${p.year}-${p.month}-${p.day}`,
+    time: `${hour}:${p.minute}`,
+    minutes: Number(hour) * 60 + Number(p.minute),
+  };
+}
+function tzOffsetMs(ts, tz) {
+  const p = localParts(ts, tz);
+  const [y, m, d] = p.date.split('-').map(Number);
+  const asUtc = Date.UTC(y, m - 1, d, Math.floor(p.minutes / 60), p.minutes % 60);
+  return asUtc - Math.floor(ts / 60000) * 60000;
+}
+/** Local "YYYY-MM-DD" + "HH:MM" in tz -> UTC epoch ms */
+function zonedToUtc(dateStr, timeStr, tz) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = timeStr.split(':').map(Number);
+  const guess = Date.UTC(y, m - 1, d, hh, mm);
+  let ts = guess - tzOffsetMs(guess, tz);
+  ts = guess - tzOffsetMs(ts, tz);
+  return ts;
+}
+function addDays(dateStr, n) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+function weekday(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 = Sunday
+}
+function daysInMonth(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const isTime = (t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+const isMonth = (m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m);
+
+/* ------------------------------------------------------------------ */
+/* Database (JSON file, atomic writes)                                  */
+/* ------------------------------------------------------------------ */
+let db;
+function seed() {
+  const tz = 'Asia/Karachi';
+  const mk = (username, name, role, password) => ({
+    username, name, role, ...hashPassword(password),
+    shiftStart: '09:00', shiftEnd: '18:00', salary: 0, active: true,
+  });
+  return {
+    settings: {
+      companyName: 'Atlas Geo Mapping',
+      timezone: tz,
+      startDate: localParts(Date.now(), tz).date,
+      graceMinutes: 0,
+      paidLeavesPerMonth: 2,
+      lateLimit: 3,
+      weeklyOff: [0, 6], // Sunday, Saturday
+      holidays: [],
+    },
+    users: [
+      mk('admin', 'Administrator', 'admin', 'admin@0092'),
+      mk('usman', 'Usman', 'user', 'usman@0092'),
+      mk('gull', 'Gull', 'user', 'gull@0092'),
+      mk('hamza', 'Hamza', 'user', 'hamza@0092'),
+      mk('siddtest', 'Siddtest', 'user', 'siddtest@0092'),
+    ],
+    attendance: {}, // key "username|YYYY-MM-DD" -> { in, out, override, note }
+    leaves: [],
+    sessions: {},
+  };
+}
+function loadDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(DB_FILE)) {
+    db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } else {
+    db = seed();
+    saveDb();
+    console.log('Created new database with default accounts.');
+  }
+}
+function saveDb() {
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.renameSync(tmp, DB_FILE);
+}
+const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
+const publicUser = (u) => ({
+  username: u.username, name: u.name, role: u.role, shiftStart: u.shiftStart,
+  shiftEnd: u.shiftEnd, salary: u.salary, active: u.active,
+});
+
+/* ------------------------------------------------------------------ */
+/* Attendance rules                                                     */
+/* ------------------------------------------------------------------ */
+const isOvernight = (u) => toMin(u.shiftEnd) <= toMin(u.shiftStart);
+function todayStr(now = Date.now()) { return localParts(now, db.settings.timezone).date; }
+
+/** Which shift date a punch-in at `now` belongs to (handles night shifts). */
+function shiftDateFor(u, now = Date.now()) {
+  const lp = localParts(now, db.settings.timezone);
+  if (isOvernight(u)) {
+    const offMid = (toMin(u.shiftEnd) + toMin(u.shiftStart)) / 2;
+    if (lp.minutes < offMid) return addDays(lp.date, -1);
+  }
+  return lp.date;
+}
+function shiftBounds(u, date) {
+  const tz = db.settings.timezone;
+  const start = zonedToUtc(date, u.shiftStart, tz);
+  const end = zonedToUtc(isOvernight(u) ? addDays(date, 1) : date, u.shiftEnd, tz);
+  return { start, end };
+}
+const recKey = (username, date) => `${username}|${date}`;
+function isOffDay(date) {
+  return db.settings.weeklyOff.includes(weekday(date)) ||
+    db.settings.holidays.some((h) => h.date === date);
+}
+function holidayName(date) {
+  const h = db.settings.holidays.find((x) => x.date === date);
+  return h ? h.name : null;
+}
+function openRecord(u, now = Date.now()) {
+  // Latest record with a punch in and no punch out, started within 20 hours.
+  let best = null;
+  for (const [k, r] of Object.entries(db.attendance)) {
+    const [name, date] = k.split('|');
+    if (name !== u.username || !r.in || r.out) continue;
+    if (now - r.in > 20 * 3600 * 1000) continue;
+    if (!best || r.in > best.rec.in) best = { date, rec: r };
+  }
+  return best;
+}
+
+const STATUS_LABEL = {
+  present: 'Present', late: 'Late', late_half: 'Late (half day)', halfday: 'Half day',
+  absent: 'Absent', leave_paid: 'Leave (paid)', leave_unpaid: 'Leave (counted absent)',
+  off: 'Off day', worked_off: 'Worked on off day', pending: 'Not punched yet', upcoming: 'Upcoming',
+};
+
+/** Compute every day of a month for a user + totals. */
+function computeMonth(u, month, now = Date.now()) {
+  const s = db.settings;
+  const today = todayStr(now);
+  const perDay = (Number(u.salary) || 0) / 30;
+  const leaves = db.leaves.filter((l) => l.username === u.username && l.date.startsWith(month));
+  const days = [];
+  const t = {
+    present: 0, lates: 0, lateHalfDays: 0, halfDays: 0, absents: 0,
+    paidLeaves: 0, unpaidLeaves: 0, offDays: 0, workedMinutes: 0, pendingLeaves: 0,
+  };
+  const nDays = daysInMonth(month);
+  for (let i = 1; i <= nDays; i++) {
+    const date = `${month}-${pad(i)}`;
+    const rec = db.attendance[recKey(u.username, date)] || null;
+    const leave = leaves.find((l) => l.date === date && l.status !== 'rejected') ||
+      leaves.find((l) => l.date === date) || null;
+    const day = {
+      date, weekday: weekday(date), in: rec?.in || null, out: rec?.out || null,
+      note: rec?.note || '', override: rec?.override || null,
+      leave: leave ? { id: leave.id, status: leave.status, reason: leave.reason } : null,
+      holiday: holidayName(date), lateMinutes: 0, workedMinutes: 0, deduction: 0,
+    };
+    if (date < s.startDate || date > today) {
+      day.status = date > today ? 'upcoming' : null;
+      if (day.status) days.push(day);
+      continue;
+    }
+    if (leave && leave.status === 'pending') t.pendingLeaves++;
+    if (rec?.in && rec?.out) { day.workedMinutes = Math.round((rec.out - rec.in) / 60000); t.workedMinutes += day.workedMinutes; }
+    if (rec?.in) {
+      const { start } = shiftBounds(u, date);
+      const diff = Math.floor((rec.in - start) / 60000);
+      if (diff > s.graceMinutes) day.lateMinutes = diff;
+    }
+    const off = isOffDay(date);
+    const approved = leave && leave.status === 'approved';
+    let status;
+    switch (rec?.override) {
+      case 'present': status = 'present'; day.lateMinutes = 0; break;
+      case 'halfday': status = 'halfday'; break;
+      case 'absent': status = 'absent'; break;
+      case 'leave': status = 'leave_paid'; break;
+      case 'off': status = 'off'; break;
+      default:
+        if (rec?.in) {
+          if (off) status = 'worked_off';
+          else if (day.lateMinutes > 0) status = 'late';
+          else status = 'present';
+        } else if (approved) {
+          status = t.paidLeaves < s.paidLeavesPerMonth ? 'leave_paid' : 'leave_unpaid';
+        } else if (off) status = 'off';
+        else if (date === today) status = 'pending';
+        else status = 'absent';
+    }
+    if (status === 'late') {
+      t.lates++;
+      day.lateNumber = t.lates;
+      if (t.lates > s.lateLimit) status = 'late_half';
+    }
+    switch (status) {
+      case 'present': case 'worked_off': t.present++; break;
+      case 'late': t.present++; break;
+      case 'late_half': t.present++; t.lateHalfDays++; t.halfDays++; day.deduction = perDay / 2; break;
+      case 'halfday': t.present++; t.halfDays++; day.deduction = perDay / 2; break;
+      case 'leave_paid': t.paidLeaves++; break;
+      case 'leave_unpaid': t.unpaidLeaves++; t.absents++; day.deduction = perDay; break;
+      case 'absent': t.absents++; day.deduction = perDay; break;
+      case 'off': t.offDays++; break;
+      default: break;
+    }
+    if (day.leave && status === 'absent' && day.leave.status === 'pending') day.note = day.note || 'Leave request pending';
+    day.status = status;
+    days.push(day);
+  }
+  const salary = Number(u.salary) || 0;
+  const deduction = days.reduce((a, d) => a + d.deduction, 0);
+  return {
+    month,
+    user: publicUser(u),
+    perDay: round2(perDay),
+    totals: {
+      ...t,
+      paidLeavesAllowed: s.paidLeavesPerMonth,
+      paidLeavesLeft: Math.max(0, s.paidLeavesPerMonth - t.paidLeaves),
+      lateLimit: s.lateLimit,
+      latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
+      deductionDays: t.absents + t.halfDays * 0.5,
+      salary, deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)),
+    },
+    days: days.map((d) => ({ ...d, deduction: round2(d.deduction), statusLabel: STATUS_LABEL[d.status] || d.status })),
+  };
+}
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/* ------------------------------------------------------------------ */
+/* HTTP plumbing                                                        */
+/* ------------------------------------------------------------------ */
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const bad = (msg) => { throw new HttpError(400, msg); };
+
+function send(res, status, body, headers = {}) {
+  const isStr = typeof body === 'string' || Buffer.isBuffer(body);
+  res.writeHead(status, {
+    'Content-Type': isStr ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...headers,
+  });
+  res.end(isStr ? body : JSON.stringify(body));
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 1e5) { reject(new HttpError(413, 'Too large')); req.destroy(); } });
+    req.on('end', () => {
+      if (!data) return resolve({});
+      try { resolve(JSON.parse(data)); } catch { reject(new HttpError(400, 'Invalid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function currentUser(req) {
+  const token = parseCookies(req).sid;
+  const s = token && db.sessions[token];
+  if (!s || s.expires < Date.now()) return null;
+  const u = findUser(s.username);
+  return u && u.active ? u : null;
+}
+function cleanSessions() {
+  const now = Date.now();
+  for (const [k, v] of Object.entries(db.sessions)) if (v.expires < now) delete db.sessions[k];
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+function serveStatic(req, res, pathname) {
+  let file = path.normalize(path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname));
+  if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'Forbidden');
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html');
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  fs.createReadStream(file).pipe(res);
+}
+
+/* ------------------------------------------------------------------ */
+/* Routes                                                               */
+/* ------------------------------------------------------------------ */
+const failedLogins = new Map(); // ip -> { count, until }
+
+async function api(req, res, url) {
+  const p = url.pathname;
+  const m = req.method;
+  const body = ['POST', 'PUT', 'DELETE'].includes(m) ? await readBody(req) : {};
+  const now = Date.now();
+
+  if (p === '/api/login' && m === 'POST') {
+    const ip = req.socket.remoteAddress;
+    const f = failedLogins.get(ip);
+    if (f && f.until > now) throw new HttpError(429, 'Too many attempts. Try again in a minute.');
+    const u = findUser(body.username);
+    if (!u || !u.active || !checkPassword(body.password || '', u)) {
+      const c = (f?.count || 0) + 1;
+      failedLogins.set(ip, { count: c, until: c >= 5 ? now + 60000 : 0 });
+      throw new HttpError(401, 'Wrong username or password');
+    }
+    failedLogins.delete(ip);
+    cleanSessions();
+    const token = crypto.randomBytes(32).toString('hex');
+    db.sessions[token] = { username: u.username, expires: now + SESSION_DAYS * 864e5 };
+    saveDb();
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    return send(res, 200, { user: publicUser(u) }, {
+      'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`,
+    });
+  }
+  if (p === '/api/logout' && m === 'POST') {
+    const token = parseCookies(req).sid;
+    if (token && db.sessions[token]) { delete db.sessions[token]; saveDb(); }
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
+  }
+
+  const me = currentUser(req);
+  if (!me) throw new HttpError(401, 'Please log in');
+
+  if (p === '/api/me' && m === 'GET') {
+    return send(res, 200, {
+      user: publicUser(me), today: todayStr(now), serverTime: now,
+      settings: { companyName: db.settings.companyName, timezone: db.settings.timezone, startDate: db.settings.startDate, paidLeavesPerMonth: db.settings.paidLeavesPerMonth, lateLimit: db.settings.lateLimit, graceMinutes: db.settings.graceMinutes },
+    });
+  }
+  if (p === '/api/me/password' && m === 'POST') {
+    if (!checkPassword(body.current || '', me)) bad('Current password is wrong');
+    if (!body.next || String(body.next).length < 6) bad('New password must be at least 6 characters');
+    Object.assign(me, hashPassword(body.next));
+    saveDb();
+    return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- user routes ---------------- */
+  if (p.startsWith('/api/user/')) {
+    if (me.role !== 'user') throw new HttpError(403, 'Staff only');
+
+    if (p === '/api/user/today' && m === 'GET') {
+      const sd = shiftDateFor(me, now);
+      const open = openRecord(me, now);
+      const rec = db.attendance[recKey(me.username, sd)] || null;
+      const leave = db.leaves.find((l) => l.username === me.username && l.date === sd && l.status !== 'rejected') || null;
+      return send(res, 200, {
+        serverTime: now, shiftDate: sd, shiftStart: me.shiftStart, shiftEnd: me.shiftEnd,
+        record: rec, open: open ? { date: open.date, in: open.rec.in } : null,
+        isOffDay: isOffDay(sd), holiday: holidayName(sd), leave,
+        canPunchIn: !rec?.in && !open, canPunchOut: !!open,
+        lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
+      });
+    }
+    if (p === '/api/user/punch-in' && m === 'POST') {
+      if (openRecord(me, now)) bad('You are already punched in.');
+      const sd = shiftDateFor(me, now);
+      const k = recKey(me.username, sd);
+      if (db.attendance[k]?.in) bad('You already punched in for this shift.');
+      db.attendance[k] = { ...(db.attendance[k] || {}), in: now, out: null };
+      saveDb();
+      return send(res, 200, { ok: true, date: sd, in: now });
+    }
+    if (p === '/api/user/punch-out' && m === 'POST') {
+      const open = openRecord(me, now);
+      if (!open) bad('You are not punched in.');
+      open.rec.out = now;
+      saveDb();
+      return send(res, 200, { ok: true, date: open.date, out: now });
+    }
+    if (p === '/api/user/month' && m === 'GET') {
+      const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+      if (!isMonth(month)) bad('Bad month');
+      const r = computeMonth(me, month, now);
+      // Staff see counts, not salary figures.
+      delete r.perDay; r.user.salary = undefined;
+      for (const k of ['salary', 'deduction', 'netSalary']) delete r.totals[k];
+      r.days.forEach((d) => delete d.deduction);
+      return send(res, 200, r);
+    }
+    if (p === '/api/user/leaves' && m === 'GET') {
+      return send(res, 200, db.leaves.filter((l) => l.username === me.username).sort((a, b) => b.createdAt - a.createdAt));
+    }
+    if (p === '/api/user/leaves' && m === 'POST') {
+      const date = body.date;
+      const reason = String(body.reason || '').trim();
+      if (!isDate(date)) bad('Pick a date');
+      if (date < todayStr(now)) bad('Leave can only be requested for today or a future date');
+      if (date < db.settings.startDate) bad('Date is before the portal start date');
+      if (reason.length < 3) bad('Please enter a reason');
+      if (reason.length > 500) bad('Reason is too long');
+      if (db.leaves.some((l) => l.username === me.username && l.date === date && l.status !== 'rejected')) bad('You already have a leave request for that date');
+      const leave = { id: crypto.randomBytes(8).toString('hex'), username: me.username, name: me.name, date, reason, status: 'pending', createdAt: now, decidedAt: null, adminNote: '' };
+      db.leaves.push(leave);
+      saveDb();
+      const usedOrPending = db.leaves.filter((l) => l.username === me.username && l.date.startsWith(date.slice(0, 7)) && l.status !== 'rejected').length;
+      return send(res, 200, { leave, overQuota: usedOrPending > db.settings.paidLeavesPerMonth });
+    }
+    const cancel = p.match(/^\/api\/user\/leaves\/([a-f0-9]+)$/);
+    if (cancel && m === 'DELETE') {
+      const i = db.leaves.findIndex((l) => l.id === cancel[1] && l.username === me.username);
+      if (i < 0) throw new HttpError(404, 'Not found');
+      if (db.leaves[i].status !== 'pending') bad('Only pending requests can be cancelled');
+      db.leaves.splice(i, 1);
+      saveDb();
+      return send(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
+  /* ---------------- admin routes ---------------- */
+  if (p.startsWith('/api/admin/')) {
+    if (me.role !== 'admin') throw new HttpError(403, 'Admin only');
+    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    if (!isMonth(month)) bad('Bad month');
+
+    if (p === '/api/admin/overview' && m === 'GET') {
+      const staff = db.users.filter((u) => u.role === 'user').map((u) => {
+        const r = computeMonth(u, month, now);
+        const sd = shiftDateFor(u, now);
+        const rec = db.attendance[recKey(u.username, sd)] || null;
+        return { user: publicUser(u), totals: r.totals, perDay: r.perDay, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(sd) } };
+      });
+      return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
+    }
+    const um = p.match(/^\/api\/admin\/users\/([a-z0-9._-]+)(\/month)?$/);
+    if (um) {
+      const u = findUser(um[1]);
+      if (!u || u.role !== 'user') throw new HttpError(404, 'User not found');
+      if (um[2] && m === 'GET') return send(res, 200, computeMonth(u, month, now));
+      if (!um[2] && m === 'PUT') {
+        if (body.name !== undefined) { const n = String(body.name).trim(); if (!n) bad('Name required'); u.name = n; }
+        if (body.shiftStart !== undefined) { if (!isTime(body.shiftStart)) bad('Bad shift start'); u.shiftStart = body.shiftStart; }
+        if (body.shiftEnd !== undefined) { if (!isTime(body.shiftEnd)) bad('Bad shift end'); u.shiftEnd = body.shiftEnd; }
+        if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); u.salary = v; }
+        if (body.active !== undefined) u.active = !!body.active;
+        if (body.password) {
+          if (String(body.password).length < 6) bad('Password must be at least 6 characters');
+          Object.assign(u, hashPassword(body.password));
+          for (const [k, s] of Object.entries(db.sessions)) if (s.username === u.username) delete db.sessions[k];
+        }
+        saveDb();
+        return send(res, 200, publicUser(u));
+      }
+    }
+    if (p === '/api/admin/users' && m === 'POST') {
+      const username = String(body.username || '').toLowerCase().trim();
+      if (!/^[a-z0-9._-]{2,30}$/.test(username)) bad('Username: 2-30 letters/numbers');
+      if (findUser(username)) bad('Username already exists');
+      if (!body.password || String(body.password).length < 6) bad('Password must be at least 6 characters');
+      const u = {
+        username, name: String(body.name || username).trim(), role: 'user', ...hashPassword(body.password),
+        shiftStart: isTime(body.shiftStart) ? body.shiftStart : '09:00', shiftEnd: isTime(body.shiftEnd) ? body.shiftEnd : '18:00',
+        salary: Number(body.salary) >= 0 ? Number(body.salary) : 0, active: true,
+      };
+      db.users.push(u);
+      saveDb();
+      return send(res, 200, publicUser(u));
+    }
+    if (p === '/api/admin/leaves' && m === 'GET') {
+      return send(res, 200, db.leaves.slice().sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || b.createdAt - a.createdAt).map((l) => {
+        const u = findUser(l.username);
+        const r = u ? computeMonth(u, l.date.slice(0, 7), now) : null;
+        return { ...l, name: u?.name || l.name, paidLeavesUsed: r?.totals.paidLeaves ?? 0 };
+      }));
+    }
+    const lm = p.match(/^\/api\/admin\/leaves\/([a-f0-9]+)$/);
+    if (lm && m === 'POST') {
+      const l = db.leaves.find((x) => x.id === lm[1]);
+      if (!l) throw new HttpError(404, 'Not found');
+      if (!['approved', 'rejected'].includes(body.status)) bad('Status must be approved or rejected');
+      l.status = body.status;
+      l.adminNote = String(body.note || '').slice(0, 300);
+      l.decidedAt = now;
+      saveDb();
+      return send(res, 200, l);
+    }
+    if (p === '/api/admin/attendance' && m === 'PUT') {
+      const u = findUser(body.username);
+      if (!u || u.role !== 'user') bad('Unknown user');
+      if (!isDate(body.date)) bad('Bad date');
+      const tz = db.settings.timezone;
+      const k = recKey(u.username, body.date);
+      const rec = { ...(db.attendance[k] || {}) };
+      if (body.in !== undefined) {
+        if (body.in === '' || body.in === null) { rec.in = null; rec.out = null; } else {
+          if (!isTime(body.in)) bad('Bad punch-in time');
+          // For night shifts, early-morning times belong to the next calendar day.
+          const nextDay = isOvernight(u) && toMin(body.in) < (toMin(u.shiftEnd) + toMin(u.shiftStart)) / 2;
+          rec.in = zonedToUtc(nextDay ? addDays(body.date, 1) : body.date, body.in, tz);
+        }
+      }
+      if (body.out !== undefined) {
+        if (body.out === '' || body.out === null) rec.out = null; else {
+          if (!isTime(body.out)) bad('Bad punch-out time');
+          if (!rec.in) bad('Set a punch-in time first');
+          let out = zonedToUtc(localParts(rec.in, tz).date, body.out, tz);
+          if (out <= rec.in) out = zonedToUtc(addDays(localParts(rec.in, tz).date, 1), body.out, tz);
+          rec.out = out;
+        }
+      }
+      if (body.override !== undefined) {
+        if (![null, '', 'present', 'halfday', 'absent', 'leave', 'off'].includes(body.override)) bad('Bad override');
+        rec.override = body.override || null;
+      }
+      if (body.note !== undefined) rec.note = String(body.note).slice(0, 300);
+      if (!rec.in && !rec.override && !rec.note) delete db.attendance[k]; else db.attendance[k] = rec;
+      saveDb();
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, db.settings);
+    if (p === '/api/admin/settings' && m === 'PUT') {
+      const s = db.settings;
+      if (body.companyName !== undefined) s.companyName = String(body.companyName).trim() || s.companyName;
+      if (body.timezone !== undefined) {
+        try { new Intl.DateTimeFormat('en-US', { timeZone: body.timezone }); } catch { bad('Unknown time zone'); }
+        s.timezone = body.timezone;
+      }
+      if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
+      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit']) {
+        if (body[k] !== undefined) { const v = Number(body[k]); if (!Number.isInteger(v) || v < 0 || v > 600) bad(`Bad ${k}`); s[k] = v; }
+      }
+      if (body.weeklyOff !== undefined) {
+        if (!Array.isArray(body.weeklyOff) || body.weeklyOff.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) bad('Bad weekly off days');
+        s.weeklyOff = [...new Set(body.weeklyOff)].sort();
+      }
+      if (body.holidays !== undefined) {
+        if (!Array.isArray(body.holidays) || body.holidays.some((h) => !isDate(h.date))) bad('Bad holidays');
+        s.holidays = body.holidays.map((h) => ({ date: h.date, name: String(h.name || 'Holiday').slice(0, 60) })).sort((a, b) => a.date.localeCompare(b.date));
+      }
+      saveDb();
+      return send(res, 200, s);
+    }
+    if (p === '/api/admin/export' && m === 'GET') {
+      const rows = [['Name', 'Username', 'Month', 'Salary', 'Per day (salary/30)', 'Present', 'Lates', 'Late half days', 'Half days total', 'Paid leaves', 'Unpaid leaves', 'Absents (incl. unpaid leave)', 'Deduction days', 'Deduction', 'Net salary']];
+      for (const u of db.users.filter((x) => x.role === 'user')) {
+        const r = computeMonth(u, month, now); const t = r.totals;
+        rows.push([u.name, u.username, month, t.salary, r.perDay, t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, t.deduction, t.netSalary]);
+      }
+      const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      return send(res, 200, csv, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${month}.csv"` });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+  throw new HttpError(404, 'Not found');
+}
+
+/* ------------------------------------------------------------------ */
+function createServer() {
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        if (req.method !== 'GET' && req.headers.origin) {
+          const host = req.headers['x-forwarded-host'] || req.headers.host;
+          if (new URL(req.headers.origin).host !== host) throw new HttpError(403, 'Bad origin');
+        }
+        await api(req, res, url);
+      } else serveStatic(req, res, url.pathname);
+    } catch (e) {
+      if (!(e instanceof HttpError)) console.error(e);
+      if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Server error' });
+    }
+  });
+}
+
+if (require.main === module) {
+  loadDb();
+  createServer().listen(PORT, () => console.log(`Attendance portal running on http://localhost:${PORT}  (time zone: ${db.settings.timezone})`));
+} else {
+  module.exports = { loadDb, createServer, computeMonth, zonedToUtc, localParts, get db() { return db; } };
+}

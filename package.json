@@ -1,0 +1,13 @@
+{
+  "name": "atlas-geo-attendance",
+  "version": "1.0.0",
+  "description": "Attendance punch in / punch out portal for Atlas Geo Mapping",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "UNLICENSED",
+  "private": true
+}

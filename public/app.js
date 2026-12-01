@@ -1,0 +1,577 @@
+'use strict';
+/* Atlas Geo Attendance - front end (vanilla JS, no build step) */
+
+const $app = document.getElementById('app');
+const $modal = document.getElementById('modal');
+const $toast = document.getElementById('toast');
+
+const S = {
+  me: null, settings: null, tab: null, month: null, staffUser: null,
+  clockOffset: 0, clockTimer: null, pending: 0,
+};
+
+/* ---------------- helpers ---------------- */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || 'GET', credentials: 'same-origin',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  if (res.status === 401 && path !== '/api/login') { S.me = null; renderLogin(); throw new Error(data.error || 'Please log in'); }
+  if (!res.ok) throw new Error(data.error || 'Something went wrong');
+  return data;
+}
+function toast(msg, err = false) {
+  $toast.textContent = msg; $toast.className = 'toast' + (err ? ' err' : '');
+  clearTimeout(toast.t); toast.t = setTimeout(() => $toast.classList.add('hidden'), 3200);
+}
+const tz = () => S.settings?.timezone || 'Asia/Karachi';
+const now = () => Date.now() + S.clockOffset;
+function fmtTime(ts) {
+  if (!ts) return '—';
+  return new Intl.DateTimeFormat('en-GB', { timeZone: tz(), hour: '2-digit', minute: '2-digit', hour12: true }).format(ts).toUpperCase();
+}
+function hhmm(ts) {
+  if (!ts) return '';
+  return new Intl.DateTimeFormat('en-GB', { timeZone: tz(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ts);
+}
+function fmtDate(d, opts = { weekday: 'short', day: 'numeric', month: 'short' }) {
+  const [y, m, dd] = d.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-GB', { ...opts, timeZone: 'UTC' }).format(Date.UTC(y, m - 1, dd));
+}
+function fmtMonth(m) { return fmtDate(m + '-01', { month: 'long', year: 'numeric' }); }
+function t12(t) { const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; }
+const money = (n) => 'Rs ' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+const dur = (min) => (min ? `${Math.floor(min / 60)}h ${min % 60}m` : '—');
+const initials = (n) => n.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
+const pill = (status, label) => `<span class="pill ${esc(status)}">${esc(label)}</span>`;
+function curMonth() { return S.today ? S.today.slice(0, 7) : new Date().toISOString().slice(0, 7); }
+function shiftMonth(m, n) { const [y, mm] = m.split('-').map(Number); const d = new Date(Date.UTC(y, mm - 1 + n, 1)); return d.toISOString().slice(0, 7); }
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function openModal(html, onMount) {
+  $modal.innerHTML = `<div class="sheet">${html}</div>`;
+  $modal.classList.remove('hidden');
+  $modal.onclick = (e) => { if (e.target === $modal) closeModal(); };
+  onMount && onMount($modal.querySelector('.sheet'));
+}
+function closeModal() { $modal.classList.add('hidden'); $modal.innerHTML = ''; }
+function formData(form) { return Object.fromEntries(new FormData(form).entries()); }
+async function withBtn(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+}
+function monthPicker(id) {
+  return `<div class="row" style="gap:.4rem">
+    <button class="secondary sm" data-mp="${id}" data-d="-1" aria-label="Previous month">‹</button>
+    <b style="min-width:9.5rem;text-align:center">${esc(fmtMonth(S.month))}</b>
+    <button class="secondary sm" data-mp="${id}" data-d="1" aria-label="Next month">›</button></div>`;
+}
+function bindMonthPicker(root, rerender) {
+  root.querySelectorAll('[data-mp]').forEach((b) => b.onclick = () => { S.month = shiftMonth(S.month, Number(b.dataset.d)); rerender(); });
+}
+
+/* ---------------- boot / login ---------------- */
+async function boot() {
+  try {
+    const r = await api('/api/me');
+    setMe(r);
+    renderShell();
+  } catch { renderLogin(); }
+}
+function setMe(r) {
+  S.me = r.user; S.settings = r.settings; S.today = r.today;
+  S.clockOffset = r.serverTime - Date.now();
+  S.month = r.today.slice(0, 7);
+  S.tab = S.me.role === 'admin' ? 'dashboard' : 'today';
+}
+
+function renderLogin() {
+  clearInterval(S.clockTimer);
+  document.title = 'Login · Atlas Geo Attendance';
+  $app.innerHTML = `
+  <div class="login-wrap"><div class="login">
+    <div class="brand"><img class="logo" src="/icon.svg" alt=""><h1>Atlas Geo Mapping</h1><div style="opacity:.85">Attendance Portal</div></div>
+    <form class="card" id="loginForm" autocomplete="on">
+      <h2>Sign in</h2>
+      <label for="u">Username</label>
+      <input id="u" name="username" autocomplete="username" autocapitalize="none" required>
+      <label for="p">Password</label>
+      <input id="p" name="password" type="password" autocomplete="current-password" required>
+      <div class="error" id="loginErr"></div>
+      <button class="block" style="margin-top:.5rem">Sign in</button>
+    </form>
+  </div></div>`;
+  const f = document.getElementById('loginForm');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button');
+    btn.disabled = true;
+    try {
+      await api('/api/login', { method: 'POST', body: formData(f) });
+      setMe(await api('/api/me'));
+      renderShell();
+    } catch (err) { document.getElementById('loginErr').textContent = err.message; }
+    finally { btn.disabled = false; }
+  };
+}
+async function logout() {
+  try { await api('/api/logout', { method: 'POST' }); } catch {}
+  S.me = null; renderLogin();
+}
+
+/* ---------------- shell ---------------- */
+const USER_TABS = [['today', '⏱', 'Today'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
+const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+
+function renderShell() {
+  document.title = 'Atlas Geo Attendance';
+  const tabs = S.me.role === 'admin' ? ADMIN_TABS : USER_TABS;
+  $app.innerHTML = `
+    <header class="topbar">
+      <img class="logo" src="/icon.svg" alt="">
+      <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
+      <button class="sm" id="logoutBtn">Log out</button>
+    </header>
+    <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}</button>`).join('')}</nav>
+    <main id="view"></main>`;
+  document.getElementById('logoutBtn').onclick = logout;
+  $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; renderShell(); });
+  renderView();
+}
+function updateBadge(n) {
+  const b = document.getElementById('leaveBadge');
+  if (!b) return;
+  b.textContent = n; b.classList.toggle('hidden', !n);
+}
+async function renderView() {
+  clearInterval(S.clockTimer);
+  const v = document.getElementById('view');
+  v.innerHTML = '<div class="center muted">Loading…</div>';
+  window.scrollTo(0, 0);
+  try {
+    const views = {
+      today: userToday, leave: userLeave, history: userHistory, account: accountView,
+      dashboard: adminDashboard, leaves: adminLeaves, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
+    };
+    await views[S.tab](v);
+  } catch (e) { v.innerHTML = `<div class="card notice bad">${esc(e.message)}</div>`; }
+}
+
+/* =================================================================== */
+/* STAFF VIEWS                                                          */
+/* =================================================================== */
+function statsBlock(t) {
+  const lateCls = t.lates > t.lateLimit ? 'bad' : t.lates === t.lateLimit ? 'warn' : '';
+  return `<div class="grid stats">
+    <div class="stat ${lateCls}"><div class="v">${t.lates}</div><div class="l">Late arrivals (${t.lateLimit} allowed)</div></div>
+    <div class="stat ${t.paidLeavesLeft === 0 ? 'warn' : 'info'}"><div class="v">${t.paidLeaves}/${t.paidLeavesAllowed}</div><div class="l">Leaves used</div></div>
+    <div class="stat ${t.absents ? 'bad' : ''}"><div class="v">${t.absents}</div><div class="l">Absents</div></div>
+    <div class="stat ${t.halfDays ? 'warn' : ''}"><div class="v">${t.halfDays}</div><div class="l">Half days</div></div>
+  </div>`;
+}
+
+async function userToday(v) {
+  const [d, mon] = await Promise.all([api('/api/user/today'), api('/api/user/month?month=' + curMonth())]);
+  S.clockOffset = d.serverTime - Date.now();
+  const rec = d.record || {};
+  const t = mon.totals;
+  let notice = '';
+  if (d.holiday) notice = `<div class="notice">🎉 Holiday: ${esc(d.holiday)}</div>`;
+  else if (d.isOffDay) notice = `<div class="notice">Today is an off day.</div>`;
+  if (d.leave) notice += `<div class="notice ${d.leave.status === 'approved' ? 'ok' : 'warn'}">Leave request for today: <b>${esc(d.leave.status)}</b></div>`;
+  if (d.open && d.open.date !== d.shiftDate) notice += `<div class="notice warn">You are still punched in from ${esc(fmtDate(d.open.date))}.</div>`;
+  const lateNow = !rec.in && now() > d.lateThreshold && !d.isOffDay;
+  let warn = '';
+  if (lateNow) {
+    const next = t.lates + 1;
+    warn = next > t.lateLimit
+      ? `<div class="notice bad">You are late. This will be late #${next} this month and will be counted as a <b>half day</b>.</div>`
+      : `<div class="notice warn">You are late. This will be late #${next} of ${t.lateLimit} allowed this month.</div>`;
+  }
+  let button;
+  if (d.canPunchOut) button = `<button class="punch-btn out" id="punchOut">Punch Out</button>`;
+  else if (d.canPunchIn) button = `<button class="punch-btn in" id="punchIn">Punch In</button>`;
+  else button = `<div class="notice ok" style="text-align:center;margin:0">✅ Shift complete for today. See you tomorrow!</div>`;
+
+  v.innerHTML = `
+    ${notice}
+    <div class="card clock">
+      <div class="time" id="clock">--:--</div>
+      <div class="date" id="clockDate"></div>
+      <div class="small muted" style="margin-top:.35rem">Your shift: <b>${t12(d.shiftStart)} – ${t12(d.shiftEnd)}</b></div>
+      ${warn ? `<div style="margin-top:.8rem;text-align:left">${warn}</div>` : ''}
+      ${button}
+      <div class="timeline">
+        <div><div class="small muted">Punch in</div><div class="v">${fmtTime(rec.in || d.open?.in)}</div></div>
+        <div><div class="small muted">Punch out</div><div class="v">${fmtTime(rec.out)}</div></div>
+        <div><div class="small muted">Worked</div><div class="v" id="worked">${rec.in && rec.out ? dur(Math.round((rec.out - rec.in) / 60000)) : '—'}</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row between"><h2>This month</h2><span class="muted small">${esc(fmtMonth(mon.month))}</span></div>
+      ${statsBlock(t)}
+      <p class="small muted" style="margin-bottom:0">After ${t.lateLimit} late arrivals, every further late counts as a half day. ${t.paidLeavesAllowed} leave days per month are allowed; extra leave days count as absent.</p>
+    </div>`;
+  const tick = () => {
+    const n = now();
+    document.getElementById('clock').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: tz(), hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }).format(n).toUpperCase();
+    document.getElementById('clockDate').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: tz(), weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(n);
+    const openIn = d.open?.in;
+    if (openIn) document.getElementById('worked').textContent = dur(Math.round((n - openIn) / 60000));
+  };
+  tick(); S.clockTimer = setInterval(tick, 1000);
+  const pin = document.getElementById('punchIn');
+  if (pin) pin.onclick = () => withBtn(pin, async () => { await api('/api/user/punch-in', { method: 'POST' }); toast('Punched in. Have a great day!'); renderView(); });
+  const pout = document.getElementById('punchOut');
+  if (pout) pout.onclick = () => {
+    openModal(`<h2>Punch out now?</h2><p class="muted">Your shift ends at ${t12(d.shiftEnd)}.</p>
+      <div class="row"><button class="secondary" id="no" style="flex:1">Cancel</button><button class="danger" id="yes" style="flex:1">Punch Out</button></div>`, (m) => {
+      m.querySelector('#no').onclick = closeModal;
+      m.querySelector('#yes').onclick = (e) => withBtn(e.target, async () => { await api('/api/user/punch-out', { method: 'POST' }); closeModal(); toast('Punched out. Good work!'); renderView(); });
+    });
+  };
+}
+
+async function userLeave(v) {
+  const [leaves, mon] = await Promise.all([api('/api/user/leaves'), api('/api/user/month?month=' + curMonth())]);
+  const t = mon.totals;
+  v.innerHTML = `
+    <div class="card">
+      <h2>Ask for leave</h2>
+      <div class="notice ${t.paidLeavesLeft ? '' : 'warn'}">You have used <b>${t.paidLeaves} of ${t.paidLeavesAllowed}</b> leave days this month.${t.paidLeavesLeft ? '' : ' Any further approved leave this month will be counted as <b>absent</b>.'}</div>
+      <form id="leaveForm">
+        <label for="ld">Date</label>
+        <input id="ld" type="date" name="date" value="${esc(S.today)}" min="${esc(S.today)}" required>
+        <label for="lr">Reason</label>
+        <textarea id="lr" name="reason" maxlength="500" placeholder="Why do you need leave?" required></textarea>
+        <div class="error" id="leaveErr"></div>
+        <button class="block">Send request to admin</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>My requests</h2>
+      ${leaves.length ? `<ul class="list">${leaves.map((l) => `
+        <li><div class="row between"><b>${esc(fmtDate(l.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</b>${pill(l.status, l.status)}</div>
+          <div class="small">${esc(l.reason)}</div>
+          ${l.adminNote ? `<div class="small muted">Admin: ${esc(l.adminNote)}</div>` : ''}
+          ${l.status === 'pending' ? `<button class="ghost sm" data-cancel="${l.id}">Cancel request</button>` : ''}
+        </li>`).join('')}</ul>` : '<p class="muted">No leave requests yet.</p>'}
+    </div>`;
+  const f = document.getElementById('leaveForm');
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    withBtn(f.querySelector('button'), async () => {
+      document.getElementById('leaveErr').textContent = '';
+      try {
+        const r = await api('/api/user/leaves', { method: 'POST', body: formData(f) });
+        toast(r.overQuota ? 'Request sent. Note: over the monthly limit — will count as absent if approved.' : 'Leave request sent to admin');
+        renderView();
+      } catch (err) { document.getElementById('leaveErr').textContent = err.message; }
+    });
+  };
+  v.querySelectorAll('[data-cancel]').forEach((b) => b.onclick = () => withBtn(b, async () => {
+    await api('/api/user/leaves/' + b.dataset.cancel, { method: 'DELETE' }); toast('Request cancelled'); renderView();
+  }));
+}
+
+function dayRows(days, { admin = false } = {}) {
+  const shown = days.filter((d) => d.status !== 'upcoming').reverse();
+  if (!shown.length) return '<p class="muted">No days recorded in this month yet.</p>';
+  return `<div class="daylist">${shown.map((d) => `
+    <div class="day">
+      <div style="min-width:0">
+        <div class="d">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="small muted">· ${esc(d.holiday)}</span>` : ''}</div>
+        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}</div>
+        ${d.leave ? `<div class="t">Leave ${esc(d.leave.status)}: ${esc(d.leave.reason)}</div>` : ''}
+        ${d.note ? `<div class="t">📝 ${esc(d.note)}</div>` : ''}
+      </div>
+      <div style="text-align:right">
+        ${pill(d.status, d.statusLabel + (d.status === 'late' ? ` #${d.lateNumber}` : ''))}
+        ${admin && d.deduction ? `<div class="small money" style="color:var(--bad)">−${money(d.deduction)}</div>` : ''}
+        ${admin ? `<div><button class="ghost sm" data-edit="${d.date}">Edit</button></div>` : ''}
+      </div>
+    </div>`).join('')}</div>`;
+}
+
+async function userHistory(v) {
+  const r = await api('/api/user/month?month=' + S.month);
+  v.innerHTML = `
+    <div class="card">
+      <div class="row between"><h2>My log</h2>${monthPicker('h')}</div>
+      ${statsBlock(r.totals)}
+    </div>
+    <div class="card">${dayRows(r.days)}</div>`;
+  bindMonthPicker(v, renderView);
+}
+
+async function accountView(v) {
+  v.innerHTML = `
+    <div class="card">
+      <h2>${esc(S.me.name)}</h2>
+      <div class="muted">Username: <b>${esc(S.me.username)}</b></div>
+      ${S.me.role === 'user' ? `<div class="muted">Shift: <b>${t12(S.me.shiftStart)} – ${t12(S.me.shiftEnd)}</b></div>` : ''}
+    </div>
+    ${passwordCard()}
+    <button class="secondary block" id="lo">Log out</button>`;
+  bindPasswordCard(v);
+  document.getElementById('lo').onclick = logout;
+}
+function passwordCard() {
+  return `<div class="card"><h2>Change password</h2>
+    <form id="pwForm">
+      <label>Current password</label><input type="password" name="current" autocomplete="current-password" required>
+      <label>New password</label><input type="password" name="next" minlength="6" autocomplete="new-password" required>
+      <div class="error" id="pwErr"></div>
+      <button class="block">Update password</button>
+    </form></div>`;
+}
+function bindPasswordCard(v) {
+  const f = v.querySelector('#pwForm');
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    withBtn(f.querySelector('button'), async () => {
+      try { await api('/api/me/password', { method: 'POST', body: formData(f) }); f.reset(); v.querySelector('#pwErr').textContent = ''; toast('Password changed'); }
+      catch (err) { v.querySelector('#pwErr').textContent = err.message; }
+    });
+  };
+}
+
+/* =================================================================== */
+/* ADMIN VIEWS                                                          */
+/* =================================================================== */
+async function adminDashboard(v) {
+  const r = await api('/api/admin/overview?month=' + S.month);
+  S.clockOffset = r.serverTime - Date.now();
+  updateBadge(r.pendingLeaves);
+  const isCur = S.month === r.today.slice(0, 7);
+  const totalNet = r.staff.reduce((a, s) => a + s.totals.netSalary, 0);
+  const totalDed = r.staff.reduce((a, s) => a + s.totals.deduction, 0);
+  const inNow = r.staff.filter((s) => s.today.in && !s.today.out).length;
+  v.innerHTML = `
+    ${r.pendingLeaves ? `<div class="notice warn row between"><span>📝 <b>${r.pendingLeaves}</b> leave request${r.pendingLeaves > 1 ? 's' : ''} waiting for approval</span><button class="sm" id="goLeaves">Review</button></div>` : ''}
+    <div class="card">
+      <div class="row between"><h2>Overview</h2>${monthPicker('d')}</div>
+      <div class="grid stats">
+        ${isCur ? `<div class="stat info"><div class="v">${inNow}/${r.staff.length}</div><div class="l">Working right now</div></div>` : ''}
+        <div class="stat"><div class="v">${r.staff.reduce((a, s) => a + s.totals.lates, 0)}</div><div class="l">Total lates</div></div>
+        <div class="stat bad"><div class="v money">${money(totalDed)}</div><div class="l">Total deductions</div></div>
+        <div class="stat ok"><div class="v money">${money(totalNet)}</div><div class="l">Total net payable</div></div>
+      </div>
+      <div class="row" style="margin-top:.75rem"><a class="btn secondary sm" href="/api/admin/export?month=${esc(S.month)}">⬇ Download monthly report (CSV)</a></div>
+    </div>
+    <div class="grid staff">${r.staff.map((s) => {
+      const t = s.totals;
+      let today = pill('off', 'Not punched in');
+      if (s.today.offDay && !s.today.in) today = pill('off', 'Off day');
+      if (s.today.in && !s.today.out) today = pill('in', 'In since ' + fmtTime(s.today.in));
+      if (s.today.in && s.today.out) today = pill('present', 'Done ' + fmtTime(s.today.in) + '–' + fmtTime(s.today.out));
+      return `<div class="card staff-card">
+        <div class="head"><div class="avatar">${esc(initials(s.user.name))}</div>
+          <div style="flex:1;min-width:0"><b>${esc(s.user.name)}</b>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}<div class="small muted">${t12(s.user.shiftStart)} – ${t12(s.user.shiftEnd)}</div></div>
+          <button class="secondary sm" data-open="${esc(s.user.username)}">Open</button></div>
+        ${isCur ? `<div style="margin-top:.6rem">${today}</div>` : ''}
+        <div class="kv">
+          <div><b>${t.present}</b><span>Present</span></div>
+          <div><b>${t.lates}</b><span>Lates</span></div>
+          <div><b>${t.halfDays}</b><span>Half days</span></div>
+          <div><b>${t.paidLeaves}/${t.paidLeavesAllowed}</b><span>Leaves</span></div>
+          <div><b>${t.absents}</b><span>Absents</span></div>
+          <div><b>${t.deductionDays}</b><span>Days cut</span></div>
+        </div>
+        <div class="row between" style="margin-top:.7rem">
+          <span class="small muted">Salary ${money(t.salary)} · cut <span style="color:var(--bad)">${money(t.deduction)}</span></span>
+          <b class="money">Net ${money(t.netSalary)}</b>
+        </div>
+        ${!t.salary ? '<div class="small" style="color:var(--warn)">⚠ Salary not set — open to add it.</div>' : ''}
+      </div>`;
+    }).join('')}</div>`;
+  bindMonthPicker(v, renderView);
+  v.querySelector('#goLeaves')?.addEventListener('click', () => { S.tab = 'leaves'; renderShell(); });
+  v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'staff'; S.staffUser = b.dataset.open; renderShell(); });
+}
+
+async function adminLeaves(v) {
+  const leaves = await api('/api/admin/leaves');
+  const pending = leaves.filter((l) => l.status === 'pending');
+  updateBadge(pending.length);
+  const pa = S.settings.paidLeavesPerMonth;
+  const item = (l) => `
+    <li>
+      <div class="row between"><b>${esc(l.name)}</b>${pill(l.status, l.status)}</div>
+      <div>${esc(fmtDate(l.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</div>
+      <div class="small" style="margin:.25rem 0">“${esc(l.reason)}”</div>
+      <div class="small muted">Requested ${esc(new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(l.createdAt))} · Paid leaves used in ${esc(fmtMonth(l.date.slice(0, 7)))}: <b>${l.paidLeavesUsed}/${pa}</b></div>
+      ${l.adminNote ? `<div class="small muted">Note: ${esc(l.adminNote)}</div>` : ''}
+      ${l.status === 'pending' ? `
+        ${l.paidLeavesUsed >= pa ? `<div class="notice warn small" style="margin:.5rem 0 0">Monthly leave limit reached — if approved, this day counts as <b>absent</b> (salary cut).</div>` : ''}
+        <input placeholder="Note to staff (optional)" data-note="${l.id}" style="margin-top:.5rem">
+        <div class="row" style="margin-top:.5rem"><button class="ok sm" data-act="approved" data-id="${l.id}" style="flex:1">Approve</button><button class="danger sm" data-act="rejected" data-id="${l.id}" style="flex:1">Reject</button></div>`
+        : `<div class="row" style="margin-top:.3rem"><button class="ghost sm" data-act="${l.status === 'approved' ? 'rejected' : 'approved'}" data-id="${l.id}">Change to ${l.status === 'approved' ? 'rejected' : 'approved'}</button></div>`}
+    </li>`;
+  const done = leaves.filter((l) => l.status !== 'pending');
+  v.innerHTML = `
+    <div class="card"><h2>Pending requests (${pending.length})</h2>
+      ${pending.length ? `<ul class="list">${pending.map(item).join('')}</ul>` : '<p class="muted">No pending requests. 🎉</p>'}</div>
+    <div class="card"><h2>History</h2>
+      ${done.length ? `<ul class="list">${done.map(item).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}</div>`;
+  v.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => withBtn(b, async () => {
+    const note = v.querySelector(`[data-note="${b.dataset.id}"]`)?.value || '';
+    await api('/api/admin/leaves/' + b.dataset.id, { method: 'POST', body: { status: b.dataset.act, note } });
+    toast('Leave ' + b.dataset.act); renderView();
+  }));
+}
+
+async function adminStaff(v) {
+  const r = await api('/api/admin/overview?month=' + curMonth());
+  updateBadge(r.pendingLeaves);
+  v.innerHTML = `
+    <div class="card"><div class="row between"><h2>Staff</h2><button class="sm" id="addUser">+ Add staff</button></div>
+      <ul class="list">${r.staff.map((s) => `
+        <li class="row between">
+          <div class="row" style="gap:.6rem"><div class="avatar">${esc(initials(s.user.name))}</div>
+            <div><b>${esc(s.user.name)}</b> <span class="small muted">@${esc(s.user.username)}</span>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}
+            <div class="small muted">${t12(s.user.shiftStart)} – ${t12(s.user.shiftEnd)} · ${s.user.salary ? money(s.user.salary) : '<span style="color:var(--warn)">salary not set</span>'}</div></div></div>
+          <button class="secondary sm" data-open="${esc(s.user.username)}">Manage</button>
+        </li>`).join('')}</ul></div>`;
+  v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.staffUser = b.dataset.open; renderView(); });
+  v.querySelector('#addUser').onclick = () => openModal(`
+    <h2>Add staff member</h2>
+    <form id="addForm"><div class="fields">
+      <div class="full"><label>Full name</label><input name="name" required></div>
+      <div><label>Username</label><input name="username" autocapitalize="none" required></div>
+      <div><label>Password</label><input name="password" minlength="6" required></div>
+      <div><label>Shift start</label><input type="time" name="shiftStart" value="09:00" required></div>
+      <div><label>Shift end</label><input type="time" name="shiftEnd" value="18:00" required></div>
+      <div class="full"><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" value="0" inputmode="numeric"></div>
+    </div><div class="error" id="addErr"></div>
+    <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Add</button></div></form>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    const f = m.querySelector('#addForm');
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:last-child'), async () => {
+      try { await api('/api/admin/users', { method: 'POST', body: formData(f) }); closeModal(); toast('Staff added'); renderView(); }
+      catch (err) { m.querySelector('#addErr').textContent = err.message; }
+    }); };
+  });
+}
+
+async function adminStaffDetail(v) {
+  const username = S.staffUser;
+  const r = await api(`/api/admin/users/${encodeURIComponent(username)}/month?month=${S.month}`);
+  const u = r.user; const t = r.totals;
+  v.innerHTML = `
+    <button class="ghost" id="back">‹ All staff</button>
+    <div class="card">
+      <div class="row" style="gap:.7rem"><div class="avatar">${esc(initials(u.name))}</div><div><h2 style="margin:0">${esc(u.name)}</h2><div class="small muted">@${esc(u.username)}</div></div></div>
+      <form id="profForm"><div class="fields">
+        <div class="full"><label>Full name</label><input name="name" value="${esc(u.name)}" required></div>
+        <div><label>Shift start time</label><input type="time" name="shiftStart" value="${esc(u.shiftStart)}" required></div>
+        <div><label>Shift end time</label><input type="time" name="shiftEnd" value="${esc(u.shiftEnd)}" required></div>
+        <div><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}"></div>
+        <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
+        <div class="full"><label>Reset password (leave empty to keep)</label><input name="password" minlength="6" autocomplete="new-password" placeholder="New password"></div>
+      </div>
+      <div class="small muted" style="margin-top:.4rem">Per-day rate = salary ÷ 30 = <b>${money(r.perDay)}</b>. Night shifts (end before start) are supported.</div>
+      <button class="block" style="margin-top:.7rem">Save</button></form>
+    </div>
+    <div class="card">
+      <div class="row between"><h2>Monthly summary</h2>${monthPicker('s')}</div>
+      ${statsBlock(t)}
+      <div style="margin-top:.8rem"><table class="calc"><tbody>
+        <tr><td>Monthly salary</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
+        <tr><td>Per day (salary ÷ 30)</td><td class="money" style="text-align:right">${money(r.perDay)}</td></tr>
+        <tr><td>Absents (incl. ${t.unpaidLeaves} leave over limit) × ${money(r.perDay)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.absents * r.perDay)}</td></tr>
+        <tr><td>Half days (${t.lateHalfDays} from lates) × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
+        <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
+      </tbody></table></div>
+      ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}
+    </div>
+    <div class="card"><h2>Daily log</h2>${dayRows(r.days, { admin: true })}</div>`;
+  bindMonthPicker(v, renderView);
+  v.querySelector('#back').onclick = () => { S.staffUser = null; renderView(); };
+  const f = v.querySelector('#profForm');
+  f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
+    const d = formData(f);
+    const body = { name: d.name, shiftStart: d.shiftStart, shiftEnd: d.shiftEnd, salary: Number(d.salary || 0), active: d.active === '1' };
+    if (d.password) body.password = d.password;
+    await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });
+    toast('Saved'); renderView();
+  }); };
+  v.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editDay(u, r.days.find((d) => d.date === b.dataset.edit)));
+}
+
+function editDay(u, d) {
+  const ov = d.override || '';
+  openModal(`
+    <h2>${esc(u.name)} · ${esc(fmtDate(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>
+    <p class="small muted">Current: ${pill(d.status, d.statusLabel)} · Shift ${t12(u.shiftStart)}–${t12(u.shiftEnd)}</p>
+    <form id="dayForm"><div class="fields">
+      <div><label>Punch in</label><input type="time" name="in" value="${esc(hhmm(d.in))}"></div>
+      <div><label>Punch out</label><input type="time" name="out" value="${esc(hhmm(d.out))}"></div>
+      <div class="full"><label>Mark day as</label><select name="override">
+        <option value="" ${ov === '' ? 'selected' : ''}>Automatic (from punches / leave)</option>
+        <option value="present" ${ov === 'present' ? 'selected' : ''}>Present (excuse late)</option>
+        <option value="halfday" ${ov === 'halfday' ? 'selected' : ''}>Half day</option>
+        <option value="absent" ${ov === 'absent' ? 'selected' : ''}>Absent</option>
+        <option value="leave" ${ov === 'leave' ? 'selected' : ''}>Paid leave</option>
+        <option value="off" ${ov === 'off' ? 'selected' : ''}>Off / holiday (no cut)</option>
+      </select></div>
+      <div class="full"><label>Note</label><input name="note" value="${esc(d.note === 'Leave request pending' ? '' : d.note)}" maxlength="300" placeholder="e.g. forgot to punch out"></div>
+    </div>
+    <p class="small muted">Clear the punch-in time to remove the punches for this day.</p>
+    <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save</button></div></form>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    const f = m.querySelector('#dayForm');
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:last-child'), async () => {
+      const x = formData(f);
+      await api('/api/admin/attendance', { method: 'PUT', body: { username: u.username, date: d.date, in: x.in || null, out: x.in ? (x.out || null) : null, override: x.override || null, note: x.note } });
+      closeModal(); toast('Day updated'); renderView();
+    }); };
+  });
+}
+
+async function adminSettings(v) {
+  const s = await api('/api/admin/settings');
+  v.innerHTML = `
+    <div class="card"><h2>Attendance rules</h2>
+      <form id="setForm"><div class="fields">
+        <div class="full"><label>Company name</label><input name="companyName" value="${esc(s.companyName)}"></div>
+        <div><label>Time zone</label><input name="timezone" value="${esc(s.timezone)}"></div>
+        <div><label>Counting starts from</label><input type="date" name="startDate" value="${esc(s.startDate)}"></div>
+        <div><label>Paid leaves / month</label><input type="number" min="0" name="paidLeavesPerMonth" value="${s.paidLeavesPerMonth}" inputmode="numeric"></div>
+        <div><label>Lates allowed before half day</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
+        <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
+        <div class="full"><label>Weekly off days</label><div class="checks">${WD.map((w, i) => `<label><input type="checkbox" name="wo" value="${i}" ${s.weeklyOff.includes(i) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
+      </div>
+      <button class="block" style="margin-top:.8rem">Save rules</button></form>
+    </div>
+    <div class="card"><h2>Holidays</h2>
+      <ul class="list" id="hl">${s.holidays.length ? s.holidays.map((h, i) => `<li class="row between"><span><b>${esc(fmtDate(h.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</b> · ${esc(h.name)}</span><button class="ghost sm" data-rm="${i}">Remove</button></li>`).join('') : '<li class="muted">No holidays added.</li>'}</ul>
+      <form id="holForm" class="fields" style="margin-top:.5rem">
+        <div><label>Date</label><input type="date" name="date" required></div>
+        <div><label>Name</label><input name="name" placeholder="e.g. Quaid Day" required></div>
+        <div class="full"><button class="secondary block" style="margin-top:.6rem">+ Add holiday</button></div>
+      </form>
+    </div>
+    ${passwordCard()}`;
+  const f = v.querySelector('#setForm');
+  f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
+    const d = formData(f);
+    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
+    const r = await api('/api/admin/settings', { method: 'PUT', body });
+    Object.assign(S.settings, r); toast('Settings saved'); renderShell();
+  }); };
+  const hf = v.querySelector('#holForm');
+  hf.onsubmit = (e) => { e.preventDefault(); withBtn(hf.querySelector('button'), async () => {
+    const d = formData(hf);
+    await api('/api/admin/settings', { method: 'PUT', body: { holidays: [...s.holidays, d] } }); toast('Holiday added'); renderView();
+  }); };
+  v.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => withBtn(b, async () => {
+    await api('/api/admin/settings', { method: 'PUT', body: { holidays: s.holidays.filter((_, i) => i !== Number(b.dataset.rm)) } }); toast('Removed'); renderView();
+  }));
+  bindPasswordCard(v);
+}
+
+boot();

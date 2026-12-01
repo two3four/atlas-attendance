@@ -1,0 +1,46 @@
+# Atlas Geo Mapping – Attendance Portal
+
+A mobile-friendly web portal for daily **punch in / punch out**, **leave requests**, **late tracking** and **salary deductions**.
+No external dependencies – just Node.js 18+.
+
+## Run
+
+```bash
+npm start            # http://localhost:3000   (PORT=8080 npm start to change port)
+npm test             # runs the rule/smoke tests
+```
+
+Data is saved in `data/db.json` (created on first start). Back this file up. Set `DATA_DIR` to store it elsewhere.
+Use a host with a persistent disk (VPS, Railway volume, etc.) and put it behind HTTPS.
+
+## Default accounts (change passwords after first login)
+
+| Role  | Username | Password      |
+|-------|----------|---------------|
+| Admin | admin    | admin@0092    |
+| Staff | Usman    | usman@0092    |
+| Staff | Gull     | gull@0092     |
+| Staff | Hamza    | hamza@0092    |
+| Staff | Siddtest | siddtest@0092 |
+
+Usernames are not case-sensitive.
+
+## Rules
+
+* **Time** comes from the server (company time zone, default `Asia/Karachi`) – staff cannot change it.
+* **Shift start / end and monthly salary** are set by the admin for each staff member (Staff → Manage). Night shifts (e.g. 21:00–06:00) work.
+* **Late** = punch in after shift start (+ optional grace minutes). The first **3** lates in a month are only counted; **every late after the 3rd is a half day**.
+* **Leave**: staff pick a date and enter a reason; the request goes to the admin, who approves or rejects it.
+  **2** approved leave days per month are paid. Any further approved leave in that month counts as **absent**.
+* **Absent** = a working day (not weekend/holiday) with no punch in and no approved leave.
+* **Salary**: per-day rate = monthly salary ÷ 30.
+  Absent = 1 day cut, half day = ½ day cut. Net = salary − deductions.
+* Counting starts on the "counting starts from" date (defaults to the day the portal is first started, e.g. 1 Dec).
+
+All the numbers above (leaves per month, late limit, grace minutes, weekly off days, holidays, time zone) can be changed by the admin in **Settings**.
+
+## Admin features
+* Dashboard: who is in right now, per-person present / late / half-day / leave / absent counts, deductions and net salary; CSV export per month.
+* Leaves: approve / reject with an optional note (warns when the person is over their monthly limit).
+* Staff: set shift times, salary, reset passwords, disable accounts, add new staff, and see/edit each person's daily log
+  (fix forgotten punch-outs, excuse a late, mark half day / absent / paid leave / off).
