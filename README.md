@@ -66,7 +66,9 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 ## Projects & markups
 * Admin → **Projects** tab: all projects with team **daily** and **monthly** targets, members with their own targets and progress, and a grid to assign people to projects.
 * Admin → **Markups** tab: daily entry screen where the admin types how many markups each person completed (default project **Markups**, team target **350/day**).
-* Each person's daily target = (team target − custom targets) ÷ people on auto. Off days, holidays and approved leave have target 0.
+* Each person's normal daily target = (team target − custom targets) ÷ people on auto. Off days and holidays have no target.
+* **Leave catch-up:** approved leave days have target 0 but the monthly target stays the same; it is spread over the person's other working days
+  (daily target = monthly target ÷ working days not on leave).
   Monthly target = project's team monthly target shared the same way, or (if not set) the sum of the person's daily targets for the month. Admin can override daily and/or monthly target per person (Staff → Manage).
 * Staff see today's target, what's been recorded, and month progress on their Today screen.
 

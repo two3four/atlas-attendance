@@ -123,6 +123,19 @@ const app = require('../server.js');
   assert.equal(um.d.days.find((d) => d.date === today).work[0].done, 90);
   // usman monthly auto target = 83.3 x 31 working days in December
   assert.equal(um.d.work[0].target, Math.round(83.3 * 31 * 10) / 10);
+  // Leave catch-up: approve 1 leave day for usman -> month total unchanged, other days go up
+  const monthBefore = um.d.work[0].target;
+  const lv = await call('usman', 'POST', '/api/user/leaves', { date: '2026-12-20', reason: 'Wedding' });
+  await call('admin', 'POST', `/api/admin/leaves/${lv.d.leave.id}`, { status: 'approved' });
+  const um2 = await call('usman', 'GET', '/api/user/month?month=2026-12');
+  assert.equal(um2.d.work[0].target, monthBefore, 'monthly target unchanged by leave');
+  const prod2 = await call('admin', 'GET', '/api/admin/production?date=' + today);
+  const us = prod2.d.projects[0].members.find((x) => x.username === 'usman');
+  assert.equal(us.target, Math.round((monthBefore / 30) * 10) / 10, 'spread over 30 remaining days');
+  assert.ok(us.target > us.base);
+  const prod3 = await call('admin', 'GET', '/api/admin/production?date=2026-12-20');
+  assert.equal(prod3.d.projects[0].members.find((x) => x.username === 'usman').target, 0, 'no target on the leave day');
+
   // second project with two members
   const np = await call('admin', 'POST', '/api/admin/projects', { name: 'Digitizing', unit: 'maps', teamDailyTarget: 50, members: ['usman', 'hamza'] });
   assert.equal(np.status, 200);

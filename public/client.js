@@ -270,7 +270,7 @@ async function userToday(v) {
     ${d.work && d.work.length ? `<div class="card"><h2>🎯 My targets</h2>
       ${d.work.map((w) => `<div style="margin-top:.5rem"><div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}</span></div>${progress(w.done || 0, w.target)}</div>`).join('')}
       ${workBlock(mon.work, 'This month')}
-      <p class="small muted" style="margin-bottom:0">Completed ${esc(d.work[0].unit)} are updated by the admin.</p></div>` : ''}
+      <p class="small muted" style="margin-bottom:0">Completed ${esc(d.work[0].unit)} are updated by the admin. If you take leave, that day's target is shared over your other working days this month.</p></div>` : ''}
     <div class="card">
       <div class="row between"><h2>This month</h2><span class="muted small">${esc(fmtMonth(mon.month))}</span></div>
       ${statsBlock(t)}
@@ -545,7 +545,7 @@ async function adminStaffDetail(v) {
               <div><span class="small muted">Daily target</span><input type="number" min="0" step="0.5" inputmode="decimal" data-k="daily" value="${a?.dailyTarget ?? ''}" placeholder="auto ${num(p.autoDailyTarget)}"></div>
               <div><span class="small muted">Monthly target</span><input type="number" min="0" step="1" inputmode="decimal" data-k="monthly" value="${a?.monthlyTarget ?? ''}" placeholder="auto"></div>
             </div>`; }).join('')}</div>
-            <div class="small muted">Leave a target empty for <b>auto</b>: (team daily target − custom targets) ÷ people on auto; monthly = daily × working days.</div>`
+            <div class="small muted">Leave a target empty for <b>auto</b>: (team daily target − custom targets) ÷ people on auto; monthly = daily × working days. Leave days are made up on the other working days.</div>`
           : '<div class="small muted">No projects yet. Add one in the Markups tab.</div>'}</div>
         <div class="full"><label>Reset password (leave empty to keep)</label><input name="password" minlength="6" autocomplete="new-password" placeholder="New password"></div>
       </div>
@@ -656,7 +656,7 @@ async function adminMarkups(v) {
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
           <div style="min-width:0"><b>${esc(m.name)}</b>
-            <div class="small muted">${m.offDay ? 'Off day' : m.onLeave ? 'On leave' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
+            <div class="small muted">${m.offDay ? 'Off day' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
           <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.done ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)} done">
@@ -733,7 +733,7 @@ function projectModal(p, staff) {
             <div><span class="small muted">Daily</span><input type="number" min="0" step="0.5" inputmode="decimal" data-k="daily" value="${m?.dailyTarget ?? ''}" placeholder="auto"></div>
             <div><span class="small muted">Monthly</span><input type="number" min="0" step="1" inputmode="decimal" data-k="monthly" value="${m?.monthlyTarget ?? ''}" placeholder="auto"></div>
           </div>`; }).join('')}</div>
-        <div class="small muted">Empty = <b>auto</b>: the team target minus any custom targets, shared equally. Empty team monthly target = each person's daily target × their working days.</div></div>
+        <div class="small muted">Empty = <b>auto</b>: the team target minus any custom targets, shared equally. Empty team monthly target = each person's daily target × their working days. Leave days have no target; their share is added to the person's other working days so the month still adds up.</div></div>
     </div><div class="error" id="pErr"></div>
     <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1" id="psave">Save</button></div>
     ${p ? '<button type="button" class="danger block" id="pdel" style="margin-top:.6rem">Delete project</button>' : ''}</form>`, (m) => {

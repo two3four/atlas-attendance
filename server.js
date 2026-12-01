@@ -354,10 +354,25 @@ function autoDailyTarget(pid) {
   return auto ? round1(Math.max(0, p.teamDailyTarget - custom) / auto) : 0;
 }
 const onApprovedLeave = (u, date) => db.leaves.some((l) => l.username === u.username && l.date === date && l.status === 'approved');
-/** Target for one day: 0 on off days, holidays and approved leave. */
+/** The person's normal per-day target (before leave catch-up). */
+const baseDailyTarget = (a) => (a.dailyTarget != null ? a.dailyTarget : autoDailyTarget(a.projectId));
+/** Scheduled working days in a month (holidays excluded) and those not on approved leave. */
+function monthWorkDays(u, month) {
+  let work = 0, available = 0;
+  for (let i = 1; i <= daysInMonth(month); i++) {
+    const date = `${month}-${pad(i)}`;
+    if (isOffDay(u, date)) continue;
+    work++;
+    if (!onApprovedLeave(u, date)) available++;
+  }
+  return { work, available };
+}
+/** Target for one day. Off days, holidays and approved leave are 0; the monthly target is
+ *  spread over the remaining working days, so leave days are made up on the other days. */
 function dailyTargetFor(u, a, date) {
   if (isOffDay(u, date) || onApprovedLeave(u, date)) return 0;
-  return a.dailyTarget != null ? a.dailyTarget : autoDailyTarget(a.projectId);
+  const { available } = monthWorkDays(u, date.slice(0, 7));
+  return available ? round1(monthlyTargetFor(u, a, date.slice(0, 7)) / available) : 0;
 }
 /** Share of the project's fixed monthly target for people without a custom monthly target. */
 function autoMonthlyShare(pid) {
@@ -374,9 +389,8 @@ function monthlyTargetFor(u, a, month) {
   if (a.monthlyTarget != null) return a.monthlyTarget;
   const share = autoMonthlyShare(a.projectId);
   if (share != null) return share;
-  let sum = 0;
-  for (let i = 1; i <= daysInMonth(month); i++) sum += dailyTargetFor(u, a, `${month}-${pad(i)}`);
-  return round1(sum);
+  // leave days still count here, so the month's total does not drop when leave is taken
+  return round1(baseDailyTarget(a) * monthWorkDays(u, month).work);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
 function workForDay(u, date) {
@@ -826,7 +840,8 @@ async function api(req, res, url, body) {
           const a = u.projects.find((x) => x.projectId === pr.id);
           const mw = workForMonth(u, mo).find((w) => w.projectId === pr.id);
           return {
-            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), custom: a.dailyTarget != null,
+            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseDailyTarget(a), custom: a.dailyTarget != null,
+            leaveDays: monthWorkDays(u, mo).work - monthWorkDays(u, mo).available,
             done: db.work[workKey(u.username, pr.id, date)] ?? null, offDay: isOffDay(u, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,
           };
