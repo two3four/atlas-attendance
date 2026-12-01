@@ -125,6 +125,8 @@ function migrate(state) {
   if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
   if (!Array.isArray(state.reports)) state.reports = [];            // work reported by staff, waiting for admin
   if (!Array.isArray(state.expenses)) state.expenses = [];          // office expenses
+  if (!Array.isArray(state.chatGroups)) state.chatGroups = [];      // group chats (messages are stored separately)
+  if (!state.chatRead || typeof state.chatRead !== 'object') state.chatRead = {}; // "username|groupId" -> last read time
   for (const e of state.expenses) { if (!e.status) e.status = 'paid'; if (!e.addedBy) e.addedBy = 'sidd'; if (!e.name) e.name = e.note || e.category || 'Expense'; }
   if (!Array.isArray(state.recurring)) state.recurring = [];            // monthly repeating expenses
   if (!state.recurringPaid || typeof state.recurringPaid !== 'object') state.recurringPaid = {}; // "rid|YYYY-MM" -> paid time
@@ -198,7 +200,7 @@ function migrate(state) {
   if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
   if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
   // One-time shift setup requested by the admin (Dec 2026). Runs once; later edits in the portal are kept.
-  if (!state.quickShifts202612) {
+  if (!state.quickShifts202612 && process.env.SKIP_COMPANY_DATA !== '1') {
     const find = (n) => state.users.find((u) => u.username === n);
     for (const n of ['usman', 'gull']) {
       const u = find(n);
@@ -285,7 +287,10 @@ function getPool() {
     const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
     pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 3 });
     pgPool.on('error', (e) => console.error('Postgres idle client error:', e.message)); // e.g. Neon closing idle connections
-    tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+    tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())')
+      .then(() => pgPool.query(`CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+        image BYTEA, image_type TEXT, has_image BOOLEAN NOT NULL DEFAULT false, image_purged BOOLEAN NOT NULL DEFAULT false, created_at BIGINT NOT NULL)`))
+      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'));
   }
   return pgPool;
 }
@@ -1058,9 +1063,89 @@ async function runNotifications(now = Date.now()) {
   for (const [k, t] of Object.entries(db.pushLog)) if (now - t > 3 * 86400000) delete db.pushLog[k];
   if (Object.keys(db.pushLog).some((k) => k.startsWith('awork|') && db.pushLog[k] === now)) db.pushLog.awork = now;
   db.lastCronRun = now;
+  await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
   return sent;
 }
 const fmtClock = (ts) => new Intl.DateTimeFormat('en-US', { timeZone: db.settings.timezone, hour: 'numeric', minute: '2-digit' }).format(ts);
+
+/* ------------------------------------------------------------------ */
+/* Group chat message store                                             */
+/* Postgres table chat_messages (or data/chat.json without a database). */
+/* Pictures are kept on the server for CHAT_IMAGE_DAYS; phones keep     */
+/* their own copy in browser storage.                                   */
+/* ------------------------------------------------------------------ */
+const CHAT_IMAGE_DAYS = 30;
+const CHAT_FILE = path.join(DATA_DIR, 'chat.json');
+let chatMem = null;
+function chatFile() {
+  if (!chatMem) { try { chatMem = JSON.parse(fs.readFileSync(CHAT_FILE, 'utf8')); } catch { chatMem = []; } }
+  return chatMem;
+}
+const chatFileSave = () => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CHAT_FILE, JSON.stringify(chatMem)); };
+const msgOut = (r) => ({ id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image, imagePurged: !!r.image_purged, at: Number(r.created_at) });
+const chatStore = {
+  async insert(m) {
+    if (DATABASE_URL) {
+      const pool = getPool(); await tableReady;
+      await pool.query('INSERT INTO chat_messages (id, group_id, author, body, image, image_type, has_image, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [m.id, m.groupId, m.author, m.text, m.image || null, m.imageType || null, !!m.image, m.at]);
+    } else {
+      chatFile().push({ id: m.id, group_id: m.groupId, author: m.author, body: m.text, image: m.image ? m.image.toString('base64') : null, image_type: m.imageType || null, has_image: !!m.image, image_purged: false, created_at: m.at });
+      chatFileSave();
+    }
+  },
+  async list(gid, after = 0, limit = 200) {
+    if (DATABASE_URL) {
+      const pool = getPool(); await tableReady;
+      const r = after
+        ? await pool.query('SELECT id, group_id, author, body, has_image, image_purged, created_at FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
+        : await pool.query('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_purged, created_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
+      return r.rows.map(msgOut);
+    }
+    const all = chatFile().filter((x) => x.group_id === gid && x.created_at > after).sort((a, b) => a.created_at - b.created_at);
+    return (after ? all.slice(0, limit) : all.slice(-limit)).map(msgOut);
+  },
+  async image(id) {
+    if (DATABASE_URL) {
+      const pool = getPool(); await tableReady;
+      const r = await pool.query('SELECT group_id, image, image_type, image_purged FROM chat_messages WHERE id = $1', [id]);
+      const x = r.rows[0]; return x ? { groupId: x.group_id, data: x.image, type: x.image_type, purged: x.image_purged } : null;
+    }
+    const x = chatFile().find((y) => y.id === id);
+    return x ? { groupId: x.group_id, data: x.image ? Buffer.from(x.image, 'base64') : null, type: x.image_type, purged: x.image_purged } : null;
+  },
+  async unread(gid, since, me) {
+    if (DATABASE_URL) {
+      const pool = getPool(); await tableReady;
+      const r = await pool.query('SELECT count(*)::int AS n FROM chat_messages WHERE group_id = $1 AND created_at > $2 AND author <> $3', [gid, since, me]);
+      return r.rows[0].n;
+    }
+    return chatFile().filter((x) => x.group_id === gid && x.created_at > since && x.author !== me).length;
+  },
+  async purgeImages(before) {
+    if (DATABASE_URL) {
+      const pool = getPool(); await tableReady;
+      await pool.query('UPDATE chat_messages SET image = NULL, image_purged = true WHERE created_at < $1 AND image IS NOT NULL', [before]);
+    } else {
+      let ch = false;
+      for (const x of chatFile()) if (x.created_at < before && x.image) { x.image = null; x.image_purged = true; ch = true; }
+      if (ch) chatFileSave();
+    }
+  },
+  async removeGroup(gid) {
+    if (DATABASE_URL) { const pool = getPool(); await tableReady; await pool.query('DELETE FROM chat_messages WHERE group_id = $1', [gid]); }
+    else { chatMem = chatFile().filter((x) => x.group_id !== gid); chatFileSave(); }
+  },
+};
+const canSeeGroup = (g, me) => me.role === 'owner' || g.members.includes(me.username);
+const canManageGroup = (g, me) => me.role === 'owner' || g.createdBy === me.username;
+const displayName = (un) => { const u = findUser(un); return u ? (u.role === 'owner' ? `${u.name} (Owner)` : u.role === 'admin' ? `${u.name} (Admin)` : u.name) : un; };
+function cleanPhoto(v) {
+  if (v === null || v === '') return null;
+  if (typeof v !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) bad('Bad picture');
+  if (v.length > 200000) bad('Group picture is too big');
+  return v;
+}
 
 /* ------------------------------------------------------------------ */
 /* HTTP plumbing                                                        */
@@ -1085,7 +1170,7 @@ function readBody(req) {
   }
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 1e5) { reject(new HttpError(413, 'Too large')); req.destroy(); } });
+    req.on('data', (c) => { data += c; if (data.length > 4e6) { reject(new HttpError(413, 'Too large')); req.destroy(); } });
     req.on('end', () => {
       if (!data) return resolve({});
       try { resolve(JSON.parse(data)); } catch { reject(new HttpError(400, 'Invalid JSON')); }
@@ -1218,6 +1303,95 @@ async function api(req, res, url, body) {
     Object.assign(me, hashPassword(body.next));
     await saveDb();
     return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- group chat ---------------- */
+  if (p === '/api/chat/people' && m === 'GET') {
+    return send(res, 200, db.users.filter((u) => u.active !== false).map((u) => ({ username: u.username, name: u.name, role: u.role === 'user' ? 'staff' : u.role })));
+  }
+  if (p === '/api/chat/groups' && m === 'GET') {
+    const out = [];
+    for (const g of db.chatGroups.filter((x) => canSeeGroup(x, me))) {
+      const read = db.chatRead[`${me.username}|${g.id}`] || 0;
+      out.push({ ...g, member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread: g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0,
+        memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
+    }
+    out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));
+    return send(res, 200, { groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0) });
+  }
+  if (p === '/api/chat/groups' && m === 'POST') {
+    const name = String(body.name || '').trim().slice(0, 50);
+    if (!name) bad('Give the group a name');
+    const members = [...new Set((Array.isArray(body.members) ? body.members : []).filter((u) => findUser(u)))];
+    // the owner may make a group for staff only (without himself); everyone else is always in their own group
+    if (!(me.role === 'owner' && body.includeMe === false) && !members.includes(me.username)) members.push(me.username);
+    if (members.length < 2) bad('Pick at least one other person');
+    const g = { id: crypto.randomBytes(6).toString('hex'), name, photo: cleanPhoto(body.photo ?? null), members, createdBy: me.username, at: now, lastAt: now, lastText: 'Group created', lastAuthor: me.username };
+    db.chatGroups.push(g);
+    await saveDb();
+    return send(res, 200, g);
+  }
+  const cg = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)(\/messages|\/read)?$/);
+  if (cg) {
+    const g = db.chatGroups.find((x) => x.id === cg[1]);
+    if (!g || !canSeeGroup(g, me)) throw new HttpError(404, 'Group not found');
+    if (!cg[2] && m === 'PUT') {
+      if (!canManageGroup(g, me)) throw new HttpError(403, 'Only the person who made the group (or the owner) can change it');
+      if (body.name !== undefined) { const n = String(body.name).trim().slice(0, 50); if (!n) bad('Give the group a name'); g.name = n; }
+      if (body.photo !== undefined) g.photo = cleanPhoto(body.photo);
+      if (Array.isArray(body.members)) {
+        const mem = [...new Set(body.members.filter((u) => findUser(u)))];
+        if (mem.length < 2) bad('A group needs at least 2 people');
+        g.members = mem;
+      }
+      await saveDb();
+      return send(res, 200, g);
+    }
+    if (!cg[2] && m === 'DELETE') {
+      if (!canManageGroup(g, me)) throw new HttpError(403, 'Only the person who made the group (or the owner) can delete it');
+      db.chatGroups.splice(db.chatGroups.indexOf(g), 1);
+      await chatStore.removeGroup(g.id);
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
+    if (cg[2] === '/read' && m === 'POST') {
+      db.chatRead[`${me.username}|${g.id}`] = Math.max(db.chatRead[`${me.username}|${g.id}`] || 0, Number(body.at) || now);
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
+    if (cg[2] === '/messages' && m === 'GET') {
+      const after = Number(url.searchParams.get('after')) || 0;
+      const list = await chatStore.list(g.id, after);
+      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), serverTime: now });
+    }
+    if (cg[2] === '/messages' && m === 'POST') {
+      const text = String(body.text || '').trim().slice(0, 2000);
+      let image = null, imageType = null;
+      if (body.image) {
+        const mm = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image));
+        if (!mm) bad('Bad picture');
+        image = Buffer.from(mm[2], 'base64'); imageType = mm[1];
+        if (image.length > 2.5e6) bad('Picture is too big');
+      }
+      if (!text && !image) bad('Type a message or add a picture');
+      const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image, imageType, at: now };
+      await chatStore.insert(msg);
+      g.lastAt = now; g.lastText = text || '📷 Photo'; g.lastAuthor = me.username;
+      db.chatRead[`${me.username}|${g.id}`] = now;
+      await pushTo(g.members.filter((u) => u !== me.username), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : '📷 Photo'}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
+      if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
+      await saveDb();
+      return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, created_at: now }), authorName: displayName(me.username), mine: true });
+    }
+  }
+  const ci = p.match(/^\/api\/chat\/img\/([a-f0-9]+)$/);
+  if (ci && m === 'GET') {
+    const im = await chatStore.image(ci[1]);
+    const g = im && db.chatGroups.find((x) => x.id === im.groupId);
+    if (!im || !g || !canSeeGroup(g, me)) throw new HttpError(404, 'Not found');
+    if (!im.data) throw new HttpError(410, 'This picture was removed from the server after 30 days');
+    res.writeHead(200, { 'Content-Type': im.type || 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(im.data);
   }
 
   /* ---------------- project chart (admin: any project; staff: only their own projects) ---------------- */
@@ -1693,6 +1867,7 @@ async function api(req, res, url, body) {
         for (const k of Object.keys(db.attendance)) if (k.startsWith(u.username + '|')) delete db.attendance[k];
         for (const k of Object.keys(db.work)) if (k.startsWith(u.username + '|')) delete db.work[k];
         db.reports = db.reports.filter((r) => r.username !== u.username);
+        for (const g of db.chatGroups) g.members = g.members.filter((x) => x !== u.username);
         for (const k of Object.keys(db.hours)) if (k.startsWith(u.username + '|')) delete db.hours[k];
         for (const [k, list] of Object.entries(db.shared)) {
           // give a deleted person's share back to the others equally

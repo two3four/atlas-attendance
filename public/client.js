@@ -167,10 +167,11 @@ function routeFromHash() {
   if (!currentTabs().some(([k]) => k === tab)) return;
   S.tab = tab;
   S.staffUser = tab === 'staff' && extra ? extra : null;
+  S.chatGroup = tab === 'chat' && extra ? extra : null;
   if (tab === 'owner') S.ownerSub = OWNER_SECTIONS.some(([k]) => k === extra) ? extra : (S.ownerSub || 'money');
 }
 function writeHash() {
-  const extra = S.tab === 'staff' ? S.staffUser : S.tab === 'owner' ? S.ownerSub : null;
+  const extra = S.tab === 'staff' ? S.staffUser : S.tab === 'owner' ? S.ownerSub : S.tab === 'chat' ? S.chatGroup : null;
   const h = '#' + [S.tab, extra].filter(Boolean).map(encodeURIComponent).join('/');
   if (location.hash !== h) history.pushState(null, '', h);
 }
@@ -185,7 +186,7 @@ const isOwner = () => S.me && S.me.role === 'owner';
 const can = (perm) => isOwner() || !!(S.perms && S.perms[perm]);
 
 function renderLogin() {
-  clearInterval(S.clockTimer); stopReminders();
+  clearInterval(S.clockTimer); clearInterval(S.chatPoll); clearInterval(S.chatBadgeTimer); S.chatBadgeTimer = null; stopReminders();
   document.title = 'Sign in · Atlas Geo Mapping';
   $app.innerHTML = `
   <div class="login-wrap"><div class="login">
@@ -220,11 +221,11 @@ async function logout() {
 }
 
 /* ---------------- shell ---------------- */
-const USER_TABS = [['today', '⏱', 'Today'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
-const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
+const USER_TABS = [['today', '⏱', 'Today'], ['chat', '💬', 'Chat'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
+const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['chat', '💬', 'Chat'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
 // sections inside the owner's tab (one shown at a time)
 const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin']];
-const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['chat', '💬', 'Chat'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
   document.title = 'Atlas Geo Mapping';
@@ -236,12 +237,13 @@ function renderShell() {
       <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${isOwner() ? 'Owner' : S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
       <button class="sm" id="logoutBtn">Log out</button>
     </header>
-    <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}</button>`).join('')}</nav>
+    <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}${k === 'chat' ? '<span class="badge hidden" id="chatBadge"></span>' : ''}</button>`).join('')}</nav>
     <main id="view"></main>`;
   document.getElementById('logoutBtn').onclick = logout;
-  $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; renderShell(); });
+  $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; S.chatGroup = null; renderShell(); });
   renderView();
   startReminders();
+  startChatBadge();
   swReg(); // keep the background worker installed/updated on every visit
   setTimeout(askForNotifications, 1200);
 }
@@ -539,7 +541,7 @@ function updateBadge(n) {
   b.textContent = n; b.classList.toggle('hidden', !n);
 }
 async function renderView() {
-  clearInterval(S.clockTimer);
+  clearInterval(S.clockTimer); clearInterval(S.chatPoll); document.body.classList.remove('in-chat');
   writeHash();
   const v = document.getElementById('view');
   v.innerHTML = loaderHTML();
@@ -547,6 +549,7 @@ async function renderView() {
   try {
     const views = {
       today: userToday, team: userTeam, leave: userLeave, history: userHistory, account: accountView,
+      chat: S.chatGroup ? chatRoom : chatList,
       dashboard: adminDashboard, owner: ownerView, reports: ownerReports, expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
     };
     await views[S.tab](v);
@@ -1969,6 +1972,187 @@ async function ownerMain(v) {
     try { await api('/api/owner/perms', { method: 'PUT', body: { [c2.dataset.perm]: c2.checked } }); toast(c2.checked ? 'Admin allowed' : 'Admin not allowed'); }
     catch (e) { toast(e.message, true); c2.checked = !c2.checked; }
   });
+}
+
+/* =================================================================== */
+/* GROUP CHAT                                                           */
+/* Messages go through the server; each phone keeps its own copy of     */
+/* messages and pictures in browser storage (IndexedDB).                */
+/* =================================================================== */
+const chatDB = (() => {
+  let p = null;
+  const open = () => (p ||= new Promise((res, rej) => {
+    if (!('indexedDB' in window)) return rej(new Error('no idb'));
+    const r = indexedDB.open('atlas-chat', 1);
+    r.onupgradeneeded = () => { const d = r.result; const ms = d.createObjectStore('msgs', { keyPath: 'id' }); ms.createIndex('groupId', 'groupId'); d.createObjectStore('imgs'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction(store, mode); const out = fn(t.objectStore(store)); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); }); };
+  return {
+    async msgs(gid) { try { const d = await open(); return await new Promise((res) => { const q = d.transaction('msgs').objectStore('msgs').index('groupId').getAll(gid); q.onsuccess = () => res((q.result || []).sort((a, b) => a.at - b.at)); q.onerror = () => res([]); }); } catch { return []; } },
+    async putMsgs(list) { try { await tx('msgs', 'readwrite', (st) => { list.forEach((m) => st.put(m)); }); } catch {} },
+    async img(id) { try { const d = await open(); return await new Promise((res) => { const q = d.transaction('imgs').objectStore('imgs').get(id); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch { return null; } },
+    async putImg(id, blob) { try { await tx('imgs', 'readwrite', (st) => st.put(blob, id)); } catch {} },
+  };
+})();
+const chatTime = (ts) => { const d = new Date(ts + 0); const same = new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(d) === new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(now()); return same ? fmtTime(ts) : new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(d) + ' ' + fmtTime(ts); };
+const groupDp = (g, size = 44) => g.photo ? `<img class="dp" src="${esc(g.photo)}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(g.name))}</span>`;
+function startChatBadge() {
+  if (S.chatBadgeTimer) return;
+  const tick = async () => { try { const r = await api('/api/chat/groups'); const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); } } catch {} };
+  tick(); S.chatBadgeTimer = setInterval(tick, 30000);
+}
+/** Shrink a picture before sending (max side px, JPEG). */
+async function shrinkImage(file, max = 1600, q = 0.8) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', q);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function loadChatImg(el) {
+  const id = el.dataset.img;
+  let blob = await chatDB.img(id);
+  if (!blob) {
+    try {
+      const r = await fetch('/api/chat/img/' + id, { credentials: 'same-origin' });
+      if (r.status === 410) { el.outerHTML = '<div class="small muted">🖼 Picture removed from the server (older than 30 days)</div>'; return; }
+      if (!r.ok) throw new Error();
+      blob = await r.blob(); chatDB.putImg(id, blob);
+    } catch { el.alt = 'Picture not available offline'; return; }
+  }
+  el.src = URL.createObjectURL(blob);
+  el.onclick = () => openModal(`<img src="${el.src}" alt="" style="width:100%;border-radius:12px"><button class="secondary block" id="cx" style="margin-top:.6rem">Close</button>`, (m) => { m.querySelector('#cx').onclick = closeModal; });
+}
+
+async function chatList(v) {
+  const r = await api('/api/chat/groups');
+  const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
+  v.innerHTML = `
+    <div class="card"><div class="row between"><h2 style="margin:0">💬 Chats</h2><button class="sm" id="newGroup">+ New group</button></div>
+      ${r.groups.length ? `<ul class="list chat-list">${r.groups.map((g) => `<li data-g="${esc(g.id)}">
+        ${groupDp(g)}
+        <div class="cl-mid"><div class="row between"><b>${esc(g.name)}</b><span class="small muted">${g.lastAt ? chatTime(g.lastAt) : ''}</span></div>
+          <div class="row between"><span class="small muted cl-last">${g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || '')}</span>${g.unread ? `<span class="badge">${g.unread}</span>` : ''}</div>
+          ${!g.member ? '<span class="small" style="color:var(--muted)">👁 you are not in this group (owner view)</span>' : ''}</div></li>`).join('')}</ul>`
+        : '<p class="muted">No groups yet. Tap <b>+ New group</b> to start one.</p>'}
+      <p class="small muted" style="margin-bottom:0">Messages and pictures are also saved on this phone. Pictures stay on the server for 30 days.</p>
+    </div>`;
+  v.querySelectorAll('[data-g]').forEach((li) => li.onclick = () => { S.chatGroup = li.dataset.g; renderView(); });
+  v.querySelector('#newGroup').onclick = () => groupModal(null);
+}
+
+async function groupModal(g) {
+  const people = (await api('/api/chat/people')).filter((p) => p.username !== S.me.username);
+  let photo = g?.photo || null;
+  const roleTag = (r) => (r === 'owner' ? ' <span class="pill off">owner</span>' : r === 'admin' ? ' <span class="pill off">admin</span>' : '');
+  openModal(`<h2>${g ? 'Group settings' : 'New group'}</h2>
+    <form id="gf">
+      <div class="row" style="gap:.8rem;flex-wrap:nowrap"><label class="dp-pick"><span id="dpPrev">${g ? groupDp(g, 64) : '<span class="dp dp-i" style="width:64px;height:64px">📷</span>'}</span><input type="file" accept="image/*" id="dpFile" hidden><span class="small">Group picture</span></label>
+        <div style="flex:1"><label>Group name</label><input name="name" maxlength="50" value="${esc(g?.name || '')}" required></div></div>
+      <label style="margin-top:.7rem">Members</label>
+      ${isOwner() ? `<label class="inline-check"><input type="checkbox" id="incMe" ${!g || g.members.includes(S.me.username) ? 'checked' : ''}> Include me (untick for a staff-only group)</label>` : ''}
+      <div class="pick-list">${people.map((p) => `<label class="pick"><input type="checkbox" value="${esc(p.username)}" data-mem ${g && g.members.includes(p.username) ? 'checked' : ''}><span><b>${esc(p.name)}</b>${roleTag(p.role)}</span><span></span><span></span></label>`).join('')}</div>
+      <div class="error" id="gErr"></div>
+      <div class="row" style="margin-top:.6rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1" id="gSave">${g ? 'Save' : 'Create group'}</button></div>
+      ${g ? '<button type="button" class="ghost block" id="gDel" style="color:var(--bad);margin-top:.4rem">Delete group</button>' : ''}
+    </form>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    m.querySelector('#dpFile').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; photo = await shrinkImage(f, 256, 0.82); m.querySelector('#dpPrev').innerHTML = `<img class="dp" src="${photo}" style="width:64px;height:64px">`; };
+    const f = m.querySelector('#gf');
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(m.querySelector('#gSave'), async () => {
+      const members = [...m.querySelectorAll('[data-mem]:checked')].map((c) => c.value);
+      const incMe = m.querySelector('#incMe') ? m.querySelector('#incMe').checked : true;
+      const name = formData(f).name;
+      try {
+        if (g) { await api('/api/chat/groups/' + g.id, { method: 'PUT', body: { name, photo, members: incMe ? [...members, S.me.username] : members } }); closeModal(); toast('Group saved'); renderView(); }
+        else { const ng = await api('/api/chat/groups', { method: 'POST', body: { name, photo, members, includeMe: incMe } }); closeModal(); toast('Group created'); S.chatGroup = ng.id; renderView(); }
+      } catch (err) { m.querySelector('#gErr').textContent = err.message; }
+    }); };
+    m.querySelector('#gDel')?.addEventListener('click', (e) => { if (confirm('Delete this group and all its messages for everyone?')) withBtn(e.target, async () => { await api('/api/chat/groups/' + g.id, { method: 'DELETE' }); closeModal(); toast('Group deleted'); S.chatGroup = null; renderView(); }); });
+  });
+}
+
+async function chatRoom(v) {
+  const gid = S.chatGroup;
+  const r = await api('/api/chat/groups');
+  const g = r.groups.find((x) => x.id === gid);
+  if (!g) { S.chatGroup = null; return chatList(v); }
+  document.body.classList.add('in-chat');
+  v.innerHTML = `
+    <div class="chat-head card">
+      <button class="ghost sm" id="back" aria-label="Back to chats">‹</button>
+      ${groupDp(g, 40)}
+      <div style="flex:1;min-width:0"><b>${esc(g.name)}</b><div class="small muted cl-last">${esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
+      ${g.canManage ? '<button class="ghost sm" id="gSet" aria-label="Group settings">⚙️</button>' : ''}
+    </div>
+    <div class="chat-msgs" id="msgs"></div>
+    <form class="composer" id="comp">
+      <label class="att" title="Add picture" aria-label="Add picture">📎<input type="file" accept="image/*" id="att" hidden></label>
+      <div class="comp-mid"><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
+      <button class="send" id="sendBtn" aria-label="Send">➤</button>
+    </form>`;
+  v.querySelector('#back').onclick = () => { S.chatGroup = null; renderView(); };
+  v.querySelector('#gSet')?.addEventListener('click', () => groupModal(g));
+  const box = v.querySelector('#msgs');
+  let msgs = await chatDB.msgs(gid);
+  const seen = new Set(msgs.map((x) => x.id));
+  const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''}" data-id="${x.id}">
+      ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
+      ${x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
+      ${x.text ? `<div class="txt">${esc(x.text).replace(/\n/g, '<br>')}</div>` : ''}
+      <div class="t">${chatTime(x.at)}</div></div>`;
+  const paint = () => {
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
+    box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
+    box.dataset.painted = '1';
+    box.querySelectorAll('[data-img]').forEach(loadChatImg);
+    if (atBottom) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
+  };
+  paint();
+  const fetchNew = async (full = false) => {
+    try {
+      const after = full || !msgs.length ? 0 : msgs[msgs.length - 1].at;
+      const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
+      const fresh = res.messages.filter((x) => !seen.has(x.id));
+      if (full && res.messages.length) { const ids = new Set(res.messages.map((x) => x.id)); msgs = msgs.filter((x) => !ids.has(x.id)); }
+      if (fresh.length || full) {
+        (full ? res.messages : fresh).forEach((x) => seen.add(x.id));
+        msgs = full ? [...msgs, ...res.messages].sort((a, b) => a.at - b.at) : [...msgs, ...fresh];
+        chatDB.putMsgs(full ? res.messages : fresh);
+        paint();
+        api(`/api/chat/groups/${gid}/read`, { method: 'POST', body: {} }).catch(() => {});
+      }
+    } catch {}
+  };
+  await fetchNew(!msgs.length);
+  api(`/api/chat/groups/${gid}/read`, { method: 'POST', body: {} }).then(() => { const b = document.getElementById('chatBadge'); if (b) b.classList.add('hidden'); }).catch(() => {});
+  S.chatPoll = setInterval(() => { if (!document.hidden) fetchNew(); }, 4000);
+  // composer
+  let pending = null;
+  const txt = v.querySelector('#txt');
+  txt.addEventListener('input', () => { txt.style.height = 'auto'; txt.style.height = Math.min(120, txt.scrollHeight) + 'px'; });
+  v.querySelector('#att').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    pending = await shrinkImage(f);
+    v.querySelector('#attPrev').innerHTML = `<div class="att-prev"><img src="${pending}" alt=""><button type="button" class="ghost sm" id="attX">✕</button></div>`;
+    v.querySelector('#attX').onclick = () => { pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = ''; };
+  };
+  txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(min-width: 760px)').matches) { e.preventDefault(); v.querySelector('#comp').requestSubmit(); } });
+  v.querySelector('#comp').onsubmit = (e) => {
+    e.preventDefault();
+    const text = txt.value.trim();
+    if (!text && !pending) return;
+    withBtn(v.querySelector('#sendBtn'), async () => {
+      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text, image: pending } });
+      if (pending) { const bl = await (await fetch(pending)).blob(); chatDB.putImg(m2.id, bl); }
+      txt.value = ''; txt.style.height = 'auto'; pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = '';
+      if (!seen.has(m2.id)) { seen.add(m2.id); msgs.push(m2); chatDB.putMsgs([m2]); box.dataset.painted = ''; paint(); }
+    });
+  };
 }
 
 /* =================================================================== */

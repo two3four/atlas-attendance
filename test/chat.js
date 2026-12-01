@@ -1,0 +1,71 @@
+'use strict';
+// Group chat tests: node test/chat.js
+const assert = require('assert'); const fs = require('fs'); const os = require('os'); const path = require('path');
+process.env.SKIP_COMPANY_DATA = '1';
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-'));
+const app = require('../server.js');
+(async () => {
+  await app.loadDb();
+  const srv = app.createServer().listen(0); const base = `http://127.0.0.1:${srv.address().port}`;
+  const jar = {};
+  const call = async (who, method, p, body) => {
+    const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', cookie: jar[who] || '' }, body: body ? JSON.stringify(body) : undefined });
+    const sc = r.headers.get('set-cookie'); if (sc) jar[who] = sc.split(';')[0];
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, d: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()), type: ct };
+  };
+  for (const [u, pw] of [['sidd', '00920092'], ['admin', 'admin@0092'], ['usman', 'usman@0092'], ['gull', 'gull@0092'], ['hamza', 'hamza@0092']]) assert.equal((await call(u, 'POST', '/api/login', { username: u, password: pw })).status, 200);
+  // staff creates a group with gull
+  const dp = 'data:image/png;base64,' + Buffer.from('fake-png').toString('base64');
+  const g1 = await call('usman', 'POST', '/api/chat/groups', { name: 'Markups team', members: ['gull'], photo: dp });
+  assert.equal(g1.status, 200); assert.deepEqual(g1.d.members.sort(), ['gull', 'usman']);
+  // owner makes a staff-only group without himself
+  const g2 = await call('sidd', 'POST', '/api/chat/groups', { name: 'Staff only', members: ['usman', 'hamza'], includeMe: false });
+  assert.ok(!g2.d.members.includes('sidd'));
+  // visibility: hamza sees only g2; owner sees both; admin sees none
+  assert.deepEqual((await call('hamza', 'GET', '/api/chat/groups')).d.groups.map((g) => g.name), ['Staff only']);
+  assert.equal((await call('sidd', 'GET', '/api/chat/groups')).d.groups.length, 2);
+  assert.equal((await call('admin', 'GET', '/api/chat/groups')).d.groups.length, 0);
+  assert.equal((await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).status, 404, 'not a member');
+  // messages: text + picture
+  const m1 = await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Done 40 markups' });
+  assert.equal(m1.status, 200);
+  const img = 'data:image/jpeg;base64,' + Buffer.from('JPEGDATA').toString('base64');
+  const m2 = await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { image: img, text: '' });
+  assert.equal(m2.d.hasImage, true);
+  let gl = (await call('gull', 'GET', '/api/chat/groups')).d;
+  assert.equal(gl.unreadTotal, 2); assert.equal(gl.groups[0].lastText, '📷 Photo');
+  const msgs = (await call('gull', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d.messages;
+  assert.equal(msgs.length, 2); assert.equal(msgs[0].authorName, 'Usman'); assert.equal(msgs[0].mine, false);
+  const pic = await call('gull', 'GET', `/api/chat/img/${m2.d.id}`);
+  assert.equal(pic.status, 200); assert.equal(pic.d.toString(), 'JPEGDATA'); assert.equal(pic.type, 'image/jpeg');
+  assert.equal((await call('hamza', 'GET', `/api/chat/img/${m2.d.id}`)).status, 404, 'non-member cannot load picture');
+  // newer-than polling
+  const after = msgs[1].at;
+  await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Great!' });
+  const newer = (await call('usman', 'GET', `/api/chat/groups/${g1.d.id}/messages?after=${after}`)).d.messages;
+  assert.equal(newer.length, 1); assert.equal(newer[0].text, 'Great!');
+  // read clears unread
+  await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/read`, {});
+  assert.equal((await call('gull', 'GET', '/api/chat/groups')).d.unreadTotal, 0);
+  // owner posts in a staff-only group (shown as Owner)
+  await call('sidd', 'POST', `/api/chat/groups/${g2.d.id}/messages`, { text: 'Hello team' });
+  assert.equal((await call('hamza', 'GET', `/api/chat/groups/${g2.d.id}/messages`)).d.messages[0].authorName, 'Sidd (Owner)');
+  // manage: gull (not creator) cannot rename; usman can; owner can
+  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'x' })).status, 403);
+  assert.equal((await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'Markups crew', members: ['usman', 'gull', 'hamza'] })).status, 200);
+  assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.groups.length, 2, 'hamza added');
+  // pictures removed from server after 30 days, message stays
+  const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
+  const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));
+  delete require.cache[require.resolve('../server.js')];
+  await app.runNotifications(Date.now()).catch(() => {});
+  // (fresh module state for the file store)
+  const app2 = require('../server.js'); await app2.loadDb(); await app2.runNotifications(Date.now());
+  const raw2 = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8'));
+  assert.ok(raw2.every((x) => !x.image), 'old pictures removed'); assert.ok(raw2.some((x) => x.image_purged));
+  // delete group
+  assert.equal((await call('sidd', 'DELETE', `/api/chat/groups/${g2.d.id}`)).status, 200);
+  srv.close();
+  console.log('Chat tests passed ✔');
+})().catch((e) => { console.error(e); process.exit(1); });

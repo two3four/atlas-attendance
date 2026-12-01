@@ -125,6 +125,12 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 * **Staff:** every hour of their shift (while punched in) a pop-up shows each project's work done so far and what is left for the day. Can be turned off in Settings.
 * Pop-ups appear while the portal is open; allowing browser notifications also shows them when the tab is in the background.
 
+## 💬 Group chat
+* Everyone (owner, admin, staff) can create groups with several people: **group name, group picture**, text messages and **pictures/screenshots** (camera or gallery; pictures are shrunk before sending).
+* The owner can make a **staff-only group** without himself and can see/manage every group; others see only groups they are in. The creator (or the owner) can rename, change the picture, add/remove members or delete the group.
+* New messages appear within a few seconds while a chat is open; unread counts show on the Chat tab and members get a phone notification.
+* Messages go through the server (Postgres table `chat_messages`, or `data/chat.json` without a database). **Each phone also keeps its own copy** of messages and pictures (IndexedDB). Pictures are removed from the server after **30 days**; phones that downloaded them keep them.
+
 ## Phone notifications (web push)
 * When anyone opens the portal they are asked to **Allow notifications**; the phone is then registered (Account / Settings show the status).
   On **iPhone** the portal must first be added to the Home Screen (Share → Add to Home Screen) and opened from there.
