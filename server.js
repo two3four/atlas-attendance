@@ -790,17 +790,27 @@ function nextShift(u, now = Date.now()) {
   }
   return null;
 }
-/** Staff whose shift starts within adminPreShiftMinutes (not on leave/off, not punched in yet). */
+/** Staff whose shift starts within adminPreShiftMinutes (or has just started), not on leave/off,
+ *  not punched in, and not handled/snoozed by the admin. After alertAfterMinutes the late alert takes over. */
 function startingSoon(now = Date.now()) {
   const within = (db.settings.adminPreShiftMinutes ?? 10) * 60000;
+  const after = (db.settings.alertAfterMinutes ?? 30) * 60000;
   if (!within) return [];
   const out = [];
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
-    const nx = nextShift(u, now);
-    if (!nx || nx.start - now > within) continue;
-    if (db.attendance[recKey(u.username, nx.date)]?.in) continue; // already punched in early
-    out.push({ username: u.username, name: u.name, date: nx.date, start: nx.start, shiftStart: daySched(u, nx.date).start, minutes: Math.ceil((nx.start - now) / 60000) });
+    const dates = new Set([shiftDateFor(u, now)]);
+    const nx = nextShift(u, now); if (nx) dates.add(nx.date);
+    for (const date of dates) {
+      if (quietDay(u, date)) continue;
+      const { start } = shiftBounds(u, date);
+      if (now < start - within || now >= start + after) continue;
+      const rec = db.attendance[recKey(u.username, date)];
+      if (rec?.in || rec?.override) continue; // already punched in early
+      const st = db.alerts[recKey(u.username, date) + '|pre'];
+      if (st?.done || (st?.snoozeUntil && st.snoozeUntil > now) || db.alerts[recKey(u.username, date)]?.done) continue;
+      out.push({ username: u.username, name: u.name, date, start, shiftStart: daySched(u, date).start, minutes: Math.round((start - now) / 60000), snoozeUntil: st?.snoozeUntil || 0 });
+    }
   }
   return out;
 }
@@ -839,7 +849,7 @@ async function runNotifications(now = Date.now()) {
   // admin
   const admins = adminNames();
   for (const a of startingSoon(now))
-    sent += await pushOnce(`apre|${a.username}|${a.date}`, admins, { title: `${a.name}'s shift starts in ${a.minutes} min`, body: `Shift starts at ${fmtClock(a.start)}. Not punched in yet.`, tag: `apre-${a.username}`, url: '/' }, now);
+    sent += await pushOnce(`apre|${a.username}|${a.date}|${a.snoozeUntil}`, admins, { title: a.minutes > 0 ? `${a.name}'s shift starts in ${a.minutes} min` : `${a.name}'s shift has started`, body: `Shift ${a.minutes > 0 ? 'starts' : 'started'} at ${fmtClock(a.start)}. Not punched in yet. Open to mark reminded / on leave.`, tag: `apre-${a.username}`, url: '/' }, now);
   for (const a of lateAlerts(now))
     sent += await pushOnce(`alate|${a.username}|${a.date}`, admins, { title: `${a.name} hasn't punched in`, body: `${a.minutesLate} min late (shift ${a.shiftStart}). Open to mark reminded or on leave.`, tag: `alate-${a.username}`, url: '/' }, now);
   for (const a of punchOutAlerts(now))
@@ -1449,7 +1459,9 @@ async function api(req, res, url, body) {
       if (!u || u.role !== 'user') bad('Unknown user');
       if (!isDate(body.date)) bad('Bad date');
       const k = recKey(u.username, body.date);
-      if (body.action === 'out-snooze') db.alerts[k + '|out'] = { snoozeUntil: now + 5 * 60000 };
+      if (body.action === 'pre-snooze') db.alerts[k + '|pre'] = { snoozeUntil: now + 5 * 60000 };
+      else if (body.action === 'pre-reminded') db.alerts[k + '|pre'] = { done: 'reminded', at: now };
+      else if (body.action === 'out-snooze') db.alerts[k + '|out'] = { snoozeUntil: now + 5 * 60000 };
       else if (body.action === 'out-reminded') db.alerts[k + '|out'] = { done: 'reminded', at: now };
       else if (body.action === 'out-set') {
         // close the forgotten shift at its scheduled end time

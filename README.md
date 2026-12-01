@@ -99,7 +99,7 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 * When anyone opens the portal they are asked to **Allow notifications**; the phone is then registered (Account / Settings show the status).
   On **iPhone** the portal must first be added to the Home Screen (Share → Add to Home Screen) and opened from there.
 * **Instant:** leave request → admin; leave approved/rejected → staff; admin saves daily work → staff whose count changed.
-* **Timed (needs a timer):** admin is told **10 min before each person's shift** (Settings; skipped for leave/off days and if already punched in), shift starts in 15 min (staff), not punched in (staff + admin), hourly work progress, shift ended – punch out (every 15 min), forgotten punch-out (admin), update daily work (admin, every 60 min).
+* **Timed (needs a timer):** admin is told **10 min before each person's shift** with **✓ I reminded them / 🌴 On leave / ⏰ 5 min** (Settings; skipped for leave/off days and if already punched in), shift starts in 15 min (staff), not punched in (staff + admin), hourly work progress, shift ended – punch out (every 15 min), forgotten punch-out (admin), update daily work (admin, every 60 min).
 * **No staff notifications on their off days, holidays or approved leave days.**
 * Timer: Settings → *Phone notifications – setup* shows a private link. Create a free job at **cron-job.org** that opens it **every 5 minutes**.
   (Vercel's free plan cannot run frequent timers itself.)

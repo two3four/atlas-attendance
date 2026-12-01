@@ -312,15 +312,14 @@ async function checkLateAlerts() {
   updateReportBadge((r.reports || []).length);
   S.seenReports ||= new Set();
   const newReps = S.tab === 'markups' ? [] : (r.reports || []).filter((x) => !S.seenReports.has(x.id));
-  S.seenStarting ||= new Set();
-  const starting = (r.starting || []).filter((x) => !S.seenStarting.has(x.username + '|' + x.date));
+  const starting = r.starting || [];
   // no work reminder while the admin is already on the Daily work screen
   const wr = S.tab === 'markups' ? null : r.workReminder;
   if (!r.alerts.length && !outs.length && !wr && !newReps.length && !starting.length) { if (S.modalKind === 'late') closeModal(); return; }
   const ago = (ts) => { const m = Math.floor((Date.now() + S.clockOffset - ts) / 60000); return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; };
   const wasOpen = S.modalKind === 'late';
   openModal(`
-    ${r.alerts.length ? `<h2>⏰ Not punched in yet</h2>
+    ${r.alerts.length ? `<h2${starting.length ? ' style="margin-top:1rem"' : ''}>⏰ Not punched in yet</h2>
     <p class="small muted" style="margin-top:0">These staff are ${esc(String(S.settings.alertAfterMinutes ?? 30))}+ minutes past their shift start without punching in.</p>
     <ul class="list">${r.alerts.map((a) => `
       <li data-alert="${esc(a.username)}" data-date="${esc(a.date)}">
@@ -332,10 +331,17 @@ async function checkLateAlerts() {
           <button class="ghost sm" data-act="snooze">⏰ 5 min</button>
         </div>
       </li>`).join('')}</ul>` : ''}
-    ${starting.length ? `<div class="work-remind starting">
-      <h2 style="margin:0 0 .3rem">⏰ Shift starting soon</h2>
-      ${starting.map((x) => `<div class="small">• <b>${esc(x.name)}</b> starts at <b>${t12(x.shiftStart)}</b> · in ${x.minutes} min</div>`).join('')}
-      <button class="ok sm block" id="stOk" style="margin-top:.5rem">OK</button></div>` : ''}
+    ${starting.length ? `<h2>⏰ Shift starting soon</h2>
+    <ul class="list">${starting.map((x) => `
+      <li data-alert="${esc(x.username)}" data-date="${esc(x.date)}">
+        <div class="row between"><b>${esc(x.name)}</b><span class="pill ${x.minutes > 0 ? 'in' : 'late'}">${x.minutes > 0 ? `in ${x.minutes} min` : x.minutes === 0 ? 'starting now' : `started ${-x.minutes} min ago`}</span></div>
+        <div class="small muted">Shift starts at ${t12(x.shiftStart)} · not punched in yet</div>
+        <div class="alert-actions">
+          <button class="ok sm" data-act="pre-reminded">✓ I reminded them</button>
+          <button class="secondary sm" data-act="leave">🌴 On leave</button>
+          <button class="ghost sm" data-act="pre-snooze">⏰ 5 min</button>
+        </div>
+      </li>`).join('')}</ul>` : ''}
     ${newReps.length ? `<div class="work-remind">
       <h2 style="margin:0 0 .3rem">📥 Work reported by staff</h2>
       ${newReps.map((x) => `<div class="small">• <b>${esc(x.name)}</b>: ${num(x.count)} ${esc(x.unit)} (${esc(x.project)})${x.note ? ` – “${esc(x.note)}”` : ''} · ${fmtTime(x.at)}</div>`).join('')}
@@ -363,13 +369,9 @@ async function checkLateAlerts() {
         </div>
       </li>`).join('')}</ul>` : ''}
     ${notifyButton()}
-    ${r.alerts.length || outs.length ? '<button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>' : '<button class="ghost block" id="lateAllSnooze">Close</button>'}`, (m) => {
+    ${r.alerts.length || outs.length || starting.length ? '<button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>' : '<button class="ghost block" id="lateAllSnooze">Close</button>'}`, (m) => {
     bindNotifyButton(m);
     const repSeen = () => newReps.forEach((x) => S.seenReports.add(x.id));
-    m.querySelector('#stOk')?.addEventListener('click', () => {
-      starting.forEach((x) => S.seenStarting.add(x.username + '|' + x.date));
-      m.querySelector('.starting').remove(); if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) closeModal();
-    });
     m.querySelector('#repGo')?.addEventListener('click', () => { repSeen(); const x = newReps[0]; S.markDate = x.date; S.markProj = x.projectId; closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
     m.querySelector('#repLater')?.addEventListener('click', () => { repSeen(); m.querySelector('#repLater').closest('.work-remind').remove(); if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) closeModal(); });
     m.querySelector('#wrNow')?.addEventListener('click', () => { m.querySelector('.work-remind').remove(); if (!m.querySelector('[data-alert]')) closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
@@ -381,13 +383,13 @@ async function checkLateAlerts() {
       li.querySelectorAll('button').forEach((b) => (b.disabled = true));
       try {
         await api('/api/admin/alerts', { method: 'POST', body: { username: li.dataset.alert, date: li.dataset.date, action } });
-        toast(action === 'leave' ? 'Leave added for that day' : action === 'out-set' ? 'Punch-out set to shift end' : action.endsWith('snooze') ? 'Will remind you in 5 minutes' : 'Marked as reminded');
+        toast(action === 'leave' ? 'Leave added for that day — no late or absent' : action === 'out-set' ? 'Punch-out set to shift end' : action.endsWith('snooze') ? 'Will remind you in 5 minutes' : 'Marked as reminded');
         li.remove();
         if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) { closeModal(); if (S.tab === 'dashboard' || S.tab === 'leaves') renderView(); }
       } catch (e) { toast(e.message, true); li.querySelectorAll('button').forEach((b) => (b.disabled = false)); }
     };
     m.querySelectorAll('[data-alert]').forEach((li) => li.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(li, b.dataset.act)));
-    m.querySelector('#lateAllSnooze').onclick = async () => { if (!m.querySelector('[data-alert]')) return closeModal(); for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : 'snooze'); };
+    m.querySelector('#lateAllSnooze').onclick = async () => { if (!m.querySelector('[data-alert]')) return closeModal(); for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : li.querySelector('[data-act=pre-snooze]') ? 'pre-snooze' : 'snooze'); };
   }, 'late');
   if (!wasOpen) systemNotify(starting.length ? 'Shift starting soon' : newReps.length ? 'Work reported by staff' : r.alerts.length ? 'Staff not punched in' : outs.length ? 'Staff forgot to punch out' : 'Update daily work', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
 }
