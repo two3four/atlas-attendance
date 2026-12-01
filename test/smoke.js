@@ -457,6 +457,23 @@ const app = require('../server.js');
     await call('admin', 'PUT', '/api/admin/users/zubair', { noAttendance: true });
   }
 
+  // Salary paid in parts: third party + owner, each ticked separately
+  {
+    const mo = today.slice(0, 7);
+    const r = app.db.users.find((u) => u.username === 'raheel'); r.salary = 140000;
+    const a1 = await call('sidd', 'POST', '/api/owner/salary-pays', { username: 'raheel', month: mo, amount: 40000, payer: 'Third party' });
+    const a2 = await call('sidd', 'POST', '/api/owner/salary-pays', { username: 'raheel', month: mo, amount: 90000, payer: 'Owner' });
+    assert.equal(a1.status, 200);
+    let sp = (await call('sidd', 'GET', '/api/owner/salary-pays?month=' + mo)).d.people.find((x) => x.username === 'raheel');
+    assert.equal(sp.net, 140000); assert.equal(sp.paid, 0); assert.equal(sp.due, 140000); assert.equal(sp.unplanned, 10000);
+    await call('sidd', 'PUT', '/api/owner/salary-pays/' + a1.d.id, { status: 'paid' });
+    sp = (await call('sidd', 'GET', '/api/owner/salary-pays?month=' + mo)).d.people.find((x) => x.username === 'raheel');
+    assert.equal(sp.paid, 40000); assert.equal(sp.due, 100000);
+    assert.equal((await call('admin', 'GET', '/api/owner/salary-pays?month=' + mo)).status, 403, 'owner only');
+    await call('sidd', 'DELETE', '/api/owner/salary-pays/' + a2.d.id);
+    await call('sidd', 'DELETE', '/api/owner/salary-pays/' + a1.d.id);
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

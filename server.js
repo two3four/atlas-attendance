@@ -164,6 +164,19 @@ function migrate(state) {
       state.expenses.push({ id: crypto.randomBytes(6).toString('hex'), name: 'Previous overdue', category: 'Overdue', amount: 82510, date: prevEnd, note: 'Dues carried over from before the portal', status: 'unpaid', addedBy: 'sidd', at: Date.now() });
     state.dataDec2026 = true;
   }
+  if (!state.salaryPays || typeof state.salaryPays !== 'object') state.salaryPays = {}; // "username|YYYY-MM" -> [payment parts]
+  if (!state.raheelSplit2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    // Raheel's salary this month: 40k from a third party + 90k from the owner, both still due
+    const mo = localParts(Date.now(), state.settings.timezone || 'Asia/Karachi').date.slice(0, 7);
+    if (state.users.some((u) => u.username === 'raheel') && !(state.salaryPays[`raheel|${mo}`] || []).length) {
+      const id = () => crypto.randomBytes(6).toString('hex');
+      state.salaryPays[`raheel|${mo}`] = [
+        { id: id(), amount: 40000, payer: 'Third party', note: 'Deposited by third party', status: 'due', paidAt: null, at: Date.now() },
+        { id: id(), amount: 90000, payer: 'Owner', note: '', status: 'due', paidAt: null, at: Date.now() },
+      ];
+    }
+    state.raheelSplit2026 = true;
+  }
   if (!state.exemptZubairRaheel) {
     for (const un of ['zubair', 'raheel']) { const u = state.users.find((x) => x.username === un); if (u) u.noAttendance = true; }
     state.exemptZubairRaheel = true;
@@ -916,6 +929,18 @@ function assertEditable(me, date, now = Date.now()) {
   if (date > todayStr(now)) bad('That date is in the future.');
 }
 
+/** Salary payments for a month: each person's net salary split into parts (who pays, paid or due). */
+function salaryPayments(month, now = Date.now()) {
+  const people = db.users.filter((u) => u.role === 'user' || u.role === 'admin');
+  return people.map((u) => {
+    const net = u.role === 'user' ? computeMonth(u, month, now).totals.netSalary : Number(u.salary) || 0;
+    const parts = (db.salaryPays[`${u.username}|${month}`] || []).slice();
+    const paid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
+    const planned = r2(parts.reduce((a, x) => a + x.amount, 0));
+    const unplanned = r2(Math.max(0, net - planned));
+    return { username: u.username, name: u.name, role: u.role === 'admin' ? 'admin' : 'staff', net, parts, paid, due: r2(Math.max(0, net - paid)), planned, unplanned };
+  }).filter((x) => x.net || x.parts.length);
+}
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
 function projectChart(pr, month, now = Date.now()) {
   const today = todayStr(now);
@@ -1413,7 +1438,38 @@ async function api(req, res, url, body) {
       const byCat = {};
       for (const e of expenses) byCat[e.category] = r2((byCat[e.category] || 0) + e.amount);
       const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
-      return send(res, 200, { month, staff, payroll, byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0)), ...expenseSummary(month, now) });
+      const sp2 = salaryPayments(month, now);
+      return send(res, 200, { month, staff, payroll, salaryPaid: r2(sp2.reduce((a, x) => a + x.paid, 0)), salaryDue: r2(sp2.reduce((a, x) => a + x.due, 0)), byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0)), ...expenseSummary(month, now) });
+    }
+    if (p === '/api/owner/salary-pays' && m === 'GET') {
+      const list = salaryPayments(month, now);
+      return send(res, 200, { month, people: list, paid: r2(list.reduce((a, x) => a + x.paid, 0)), due: r2(list.reduce((a, x) => a + x.due, 0)) });
+    }
+    if (p === '/api/owner/salary-pays' && m === 'POST') {
+      const u = findUser(body.username);
+      if (!u || u.role === 'owner') bad('Unknown person');
+      if (!isMonth(body.month)) bad('Bad month');
+      const amount = Number(body.amount);
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1e8) bad('Enter the amount');
+      const part = { id: crypto.randomBytes(6).toString('hex'), amount: r2(amount), payer: String(body.payer || 'Owner').trim().slice(0, 40) || 'Owner', note: String(body.note || '').trim().slice(0, 200), status: body.status === 'paid' ? 'paid' : 'due', paidAt: body.status === 'paid' ? now : null, at: now };
+      (db.salaryPays[`${u.username}|${body.month}`] ||= []).push(part);
+      await saveDb();
+      return send(res, 200, part);
+    }
+    const sp = p.match(/^\/api\/owner\/salary-pays\/([a-f0-9]+)$/);
+    if (sp) {
+      let list = null, part = null;
+      for (const l of Object.values(db.salaryPays)) { const x = l.find((y) => y.id === sp[1]); if (x) { list = l; part = x; break; } }
+      if (!part) throw new HttpError(404, 'Not found');
+      if (m === 'PUT') {
+        if (body.status !== undefined) { part.status = body.status === 'paid' ? 'paid' : 'due'; part.paidAt = part.status === 'paid' ? now : null; }
+        if (body.amount !== undefined) { const a = Number(body.amount); if (!Number.isFinite(a) || a <= 0) bad('Enter the amount'); part.amount = r2(a); }
+        if (body.payer !== undefined) part.payer = String(body.payer).trim().slice(0, 40) || 'Owner';
+        if (body.note !== undefined) part.note = String(body.note).trim().slice(0, 200);
+        await saveDb();
+        return send(res, 200, part);
+      }
+      if (m === 'DELETE') { list.splice(list.indexOf(part), 1); await saveDb(); return send(res, 200, { ok: true }); }
     }
     if (p === '/api/owner/project-income' && m === 'PUT') {
       const pr = projectById(body.projectId);
@@ -1924,7 +1980,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

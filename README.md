@@ -55,6 +55,7 @@ Usernames are not case-sensitive.
 ## Owner (Sidd)
 * Can do everything, sees all salaries, manages every profile and **chooses who is admin** (Owner → People & admin → *Make admin / Make staff*). Sets the admin's salary and password, can block the admin's login.
 * **👑 Owner → Costs & profit:** tick what the total includes – *Salaries*, *Office expenses this month*, *Remaining dues from earlier months* – and see **Project income** and **Profit** (income − ticked costs). Project income = completed units × Rs per unit + fixed monthly amount (set per project; only the owner sees it).
+* **💵 Salary payments (Owner tab):** split each person's monthly salary into parts – amount, *paid by* (Owner, Third party, Bank transfer… or any name), note – and tick each part **paid** separately. Shows paid, still due and *not planned yet* per person and in total.
 * **What the admin can do:** salaries, staff, **projects (off by default – projects & profit are owner-only)**, leave, daily work, attendance edits, settings, CSV, **office expenses (on by default)**.
 * The admin cannot see the owner account, the Owner tab or project income. The owner gets no day-to-day reminders or notifications.
 

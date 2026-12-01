@@ -274,3 +274,7 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .two-in input { text-align: center; font-weight: 700; padding: .5rem .25rem; }
 .prod-row { grid-template-columns: 1fr 8.8rem; }
 .pill.free { background: var(--bg); color: var(--muted); }
+.pay-person { padding: .7rem 0; border-top: 1px solid var(--line); margin-top: .6rem; }
+.pay-part { display: grid; grid-template-columns: 1fr auto; gap: 0 .4rem; align-items: center; padding: .35rem 0; }
+.pay-meta { grid-column: 1 / -1; padding-left: 1.6rem; }
+.pay-part .inline-check input { width: 1.15rem; height: 1.15rem; }

@@ -10,6 +10,8 @@ const app = require('../server.js');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
   assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 7000]]);
+  const mo = app.localParts(Date.now(), db.settings.timezone).date.slice(0, 7);
+  assert.deepEqual(db.salaryPays[`raheel|${mo}`].map((x) => [x.amount, x.payer, x.status]), [[40000, 'Third party', 'due'], [90000, 'Owner', 'due']]);
   // owner changes a salary later -> not overwritten on the next load
   db.users.find((u) => u.username === 'usman').salary = 15000;
   fs.writeFileSync(path.join(process.env.DATA_DIR, 'db.json'), JSON.stringify(db));

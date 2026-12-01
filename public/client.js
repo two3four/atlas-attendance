@@ -1688,7 +1688,7 @@ async function expensesView(v) {
 /* OWNER (Sidd)                                                         */
 /* =================================================================== */
 async function ownerView(v) {
-  const [pm, c, people] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people')]);
+  const [pm, c, people, sp] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people'), api('/api/owner/salary-pays?month=' + S.month)]);
   let f0 = { sal: true, exp: true, dues: false };
   try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter') || '{}') }; } catch {}
   const admins = people.filter((p) => p.role === 'admin');
@@ -1706,10 +1706,25 @@ async function ownerView(v) {
         <div class="stat" id="profitBox"><div class="v money" id="profit"></div><div class="l">Profit</div></div>
         <div class="stat ${c.duesTotal ? 'warn' : ''}"><div class="v money">${money(c.duesTotal)}</div><div class="l">All dues (${c.duesCount})</div></div>
       </div>
+      <div class="small" style="margin-top:.6rem">Salaries paid <b>${money(c.salaryPaid)}</b> · still due <b style="color:${c.salaryDue ? 'var(--warn)' : 'inherit'}">${money(c.salaryDue)}</b></div>
       <h3 style="margin-top:1rem">Salaries</h3>
       <table class="calc"><tbody>${c.staff.map((x) => `<tr><td>${esc(x.name)}${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</td><td class="small muted">${money(x.salary)}${x.deduction ? ` − ${money(x.deduction)}` : ''}</td><td class="money"><b>${money(x.net)}</b></td></tr>`).join('')}</tbody></table>
       ${Object.keys(c.byCategory).length ? `<h3 style="margin-top:1rem">Office expenses by type</h3><table class="calc"><tbody>${Object.entries(c.byCategory).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<tr><td>${esc(k)}</td><td class="money"><b>${money(a)}</b></td></tr>`).join('')}</tbody></table>` : ''}
       <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
+    </div>
+    <div class="card"><div class="row between"><h2 style="margin:0">💵 Salary payments</h2><span class="small muted">${esc(fmtMonth(S.month))}</span></div>
+      <p class="small muted">Split a salary into parts (e.g. part from a third party, rest from you) and tick each part when it is paid.</p>
+      <div class="grid stats"><div class="stat ok"><div class="v money">${money(sp.paid)}</div><div class="l">Paid</div></div><div class="stat ${sp.due ? 'warn' : ''}"><div class="v money">${money(sp.due)}</div><div class="l">Still due</div></div></div>
+      ${sp.people.map((x) => `<div class="pay-person">
+        <div class="row between"><b>${esc(x.name)}${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</b><span class="small">salary <b>${money(x.net)}</b> · ${x.due ? `<span style="color:var(--warn)">due ${money(x.due)}</span>` : '<span style="color:var(--ok)">fully paid ✓</span>'}</span></div>
+        ${x.parts.length ? x.parts.map((pt) => `<div class="pay-part">
+            <label class="inline-check"><input type="checkbox" data-paypart="${pt.id}" ${pt.status === 'paid' ? 'checked' : ''}> <b>${money(pt.amount)}</b>&nbsp;· ${esc(pt.payer)}</label>
+            <button class="ghost sm" style="color:var(--bad)" data-delpart="${pt.id}" aria-label="Remove part">✕</button>
+            <span class="small muted pay-meta">${pt.status === 'paid' && pt.paidAt ? '✓ paid ' + esc(new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(pt.paidAt)) : 'due'}${pt.note ? ' · ' + esc(pt.note) : ''}</span></div>`).join('')
+          : `<div class="pay-part"><label class="inline-check"><input type="checkbox" data-payfull="${esc(x.username)}" data-amt="${x.net}"> <b>${money(x.net)}</b>&nbsp;· Owner (full salary)</label><span></span><span class="small muted pay-meta">due</span></div>`}
+        ${x.parts.length && x.unplanned ? `<div class="small" style="color:var(--warn)">Not planned yet: ${money(x.unplanned)}</div>` : ''}
+        <button class="ghost sm" data-addpart="${esc(x.username)}" data-left="${x.parts.length ? x.unplanned : x.net}">+ Add / split payment</button>
+      </div>`).join('') || '<p class="muted">No salaries set for this month.</p>'}
     </div>
     <div class="card"><h2>📁 Project income (only you see this)</h2>
       <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct this month's and last month's daily work.</p>
@@ -1750,6 +1765,35 @@ async function ownerView(v) {
   };
   v.querySelectorAll('[data-f]').forEach((x) => x.onchange = recalc); recalc();
   v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
+  // salary payment parts
+  v.querySelectorAll('[data-paypart]').forEach((c2) => c2.onchange = async () => {
+    c2.disabled = true;
+    try { await api('/api/owner/salary-pays/' + c2.dataset.paypart, { method: 'PUT', body: { status: c2.checked ? 'paid' : 'due' } }); toast(c2.checked ? 'Marked paid' : 'Marked due'); renderView(); }
+    catch (e) { toast(e.message, true); c2.checked = !c2.checked; c2.disabled = false; }
+  });
+  v.querySelectorAll('[data-payfull]').forEach((c2) => c2.onchange = () => withBtn(c2, async () => {
+    await api('/api/owner/salary-pays', { method: 'POST', body: { username: c2.dataset.payfull, month: S.month, amount: Number(c2.dataset.amt), payer: 'Owner', status: 'paid' } });
+    toast('Salary marked paid'); renderView();
+  }));
+  v.querySelectorAll('[data-delpart]').forEach((b) => b.onclick = () => { if (confirm('Remove this payment part?')) withBtn(b, async () => { await api('/api/owner/salary-pays/' + b.dataset.delpart, { method: 'DELETE' }); toast('Removed'); renderView(); }); });
+  v.querySelectorAll('[data-addpart]').forEach((b) => b.onclick = () => {
+    const x = sp.people.find((y) => y.username === b.dataset.addpart);
+    openModal(`<h2>Salary payment · ${esc(x.name)}</h2><p class="small muted">${esc(fmtMonth(S.month))} · salary ${money(x.net)}</p>
+      <form id="ppf"><div class="fields">
+        <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" value="${Number(b.dataset.left) || ''}" required></div>
+        <div><label>Paid by</label><input name="payer" list="payers" value="Owner" required><datalist id="payers"><option value="Owner"><option value="Third party"><option value="Bank transfer"><option value="Cash"></datalist></div>
+        <div class="full"><label>Note</label><input name="note" maxlength="200" placeholder="e.g. deposited by …"></div>
+        <div class="full"><label class="inline-check"><input type="checkbox" name="paid"> Already paid</label></div>
+      </div><div class="row" style="margin-top:.6rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Add</button></div></form>`, (m) => {
+      m.querySelector('#cx').onclick = closeModal;
+      const f = m.querySelector('#ppf');
+      f.onsubmit = (ev) => { ev.preventDefault(); withBtn(f.querySelector('button:last-child'), async () => {
+        const d = formData(f);
+        await api('/api/owner/salary-pays', { method: 'POST', body: { username: x.username, month: S.month, amount: Number(d.amount), payer: d.payer, note: d.note, status: d.paid ? 'paid' : 'due' } });
+        closeModal(); toast('Payment part added'); renderView();
+      }); };
+    });
+  });
   v.querySelectorAll('.proj-inc').forEach((f) => {
     const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelector('.bill-hour').classList.toggle('hidden', !h); };
     f.querySelector('[name=billing]').onchange = sync; sync();
