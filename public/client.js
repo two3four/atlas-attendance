@@ -108,13 +108,15 @@ function readSchedule(root) {
   return sch;
 }
 
-function openModal(html, onMount) {
+function openModal(html, onMount, kind = '') {
+  S.modalKind = kind;
   $modal.innerHTML = `<div class="sheet">${html}</div>`;
   $modal.classList.remove('hidden');
   $modal.onclick = (e) => { if (e.target === $modal) closeModal(); };
   onMount && onMount($modal.querySelector('.sheet'));
 }
-function closeModal() { $modal.classList.add('hidden'); $modal.innerHTML = ''; }
+function closeModal() { $modal.classList.add('hidden'); $modal.innerHTML = ''; S.modalKind = ''; }
+const modalOpen = () => !$modal.classList.contains('hidden');
 function formData(form) { return Object.fromEntries(new FormData(form).entries()); }
 async function withBtn(btn, fn) {
   btn.disabled = true;
@@ -146,7 +148,7 @@ function setMe(r) {
 }
 
 function renderLogin() {
-  clearInterval(S.clockTimer);
+  clearInterval(S.clockTimer); stopReminders();
   document.title = 'Login · Atlas Geo Attendance';
   $app.innerHTML = `
   <div class="login-wrap"><div class="login">
@@ -197,6 +199,103 @@ function renderShell() {
   document.getElementById('logoutBtn').onclick = logout;
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; renderShell(); });
   renderView();
+  startReminders();
+}
+
+/* =================================================================== */
+/* REMINDER POP-UPS                                                     */
+/*  - admin: staff not punched in X min after shift start               */
+/*  - staff: every hour of the shift, work done / left today            */
+/* =================================================================== */
+function stopReminders() { clearInterval(S.remindTimer); clearTimeout(S.remindFirst); S.remindTimer = null; }
+function startReminders() {
+  if (S.remindTimer) return;
+  const fn = S.me.role === 'admin' ? checkLateAlerts : checkHourly;
+  S.remindFirst = setTimeout(fn, 2500);
+  S.remindTimer = setInterval(fn, 60000);
+}
+function systemNotify(title, body) {
+  try { navigator.vibrate?.([150, 80, 150]); } catch {}
+  try { if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification(title, { body, icon: '/icon.svg', tag: title }); } catch {}
+}
+function notifyButton() {
+  if (!('Notification' in window) || Notification.permission !== 'default') return '';
+  return '<button type="button" class="ghost sm" id="enableNotif">🔔 Also notify me when this app is in the background</button>';
+}
+function bindNotifyButton(m) {
+  m.querySelector('#enableNotif')?.addEventListener('click', async (e) => { try { await Notification.requestPermission(); } catch {} e.target.remove(); });
+}
+
+async function checkLateAlerts() {
+  if (!S.me || S.me.role !== 'admin') return;
+  if (modalOpen() && S.modalKind !== 'late') return; // don't interrupt something the admin is doing
+  let r;
+  try { r = await api('/api/admin/alerts'); } catch { return; }
+  if (!r.alerts.length) { if (S.modalKind === 'late') closeModal(); return; }
+  const wasOpen = S.modalKind === 'late';
+  openModal(`
+    <h2>⏰ Not punched in yet</h2>
+    <p class="small muted" style="margin-top:0">These staff are ${esc(String(S.settings.alertAfterMinutes ?? 30))}+ minutes past their shift start without punching in.</p>
+    <ul class="list">${r.alerts.map((a) => `
+      <li data-alert="${esc(a.username)}" data-date="${esc(a.date)}">
+        <div class="row between"><b>${esc(a.name)}</b><span class="pill late">${a.minutesLate} min late</span></div>
+        <div class="small muted">Shift started ${t12(a.shiftStart)}${a.pendingLeave ? ` · <b>pending leave request:</b> “${esc(a.pendingLeave)}”` : ''}</div>
+        <div class="alert-actions">
+          <button class="ok sm" data-act="reminded">✓ I reminded them</button>
+          <button class="secondary sm" data-act="leave">🌴 On leave</button>
+          <button class="ghost sm" data-act="snooze">⏰ 5 min</button>
+        </div>
+      </li>`).join('')}</ul>
+    ${notifyButton()}
+    <button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>`, (m) => {
+    bindNotifyButton(m);
+    const act = async (li, action) => {
+      li.querySelectorAll('button').forEach((b) => (b.disabled = true));
+      try {
+        await api('/api/admin/alerts', { method: 'POST', body: { username: li.dataset.alert, date: li.dataset.date, action } });
+        toast(action === 'leave' ? 'Leave added for that day' : action === 'snooze' ? 'Will remind you in 5 minutes' : 'Marked as reminded');
+        li.remove();
+        if (!m.querySelector('[data-alert]')) { closeModal(); if (S.tab === 'dashboard' || S.tab === 'leaves') renderView(); }
+      } catch (e) { toast(e.message, true); li.querySelectorAll('button').forEach((b) => (b.disabled = false)); }
+    };
+    m.querySelectorAll('[data-alert]').forEach((li) => li.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(li, b.dataset.act)));
+    m.querySelector('#lateAllSnooze').onclick = async () => { for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, 'snooze'); };
+  }, 'late');
+  if (!wasOpen) systemNotify('Staff not punched in', r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`).join(', '));
+}
+
+const shownHours = new Set();
+function hourShown(key) { try { return localStorage.getItem(key) === '1' || shownHours.has(key); } catch { return shownHours.has(key); } }
+function markHour(key) { shownHours.add(key); try { localStorage.setItem(key, '1'); } catch {} }
+async function checkHourly() {
+  if (!S.me || S.me.role !== 'user' || S.settings.hourlyReminder === false) return;
+  if (modalOpen()) return;
+  let d;
+  try { d = await api('/api/user/today'); } catch { return; }
+  if (!d.canPunchOut || !d.work || !d.work.some((w) => w.target)) return; // only while punched in with targets
+  const n = Date.now() + S.clockOffset;
+  const hour = Math.floor((n - d.shiftStartTs) / 3600000);
+  if (hour < 1 || n > d.shiftEndTs + 15 * 60000) return;
+  const key = `hourly:${S.me.username}:${d.shiftDate}:${hour}`;
+  if (hourShown(key)) return;
+  markHour(key);
+  const left = (w) => Math.max(0, (w.target || 0) - (w.done || 0));
+  openModal(`
+    <h2>⏰ ${hour} hour${hour > 1 ? 's' : ''} into your shift</h2>
+    ${d.work.filter((w) => w.target).map((w) => `
+      <div style="margin-top:.6rem"><div class="row between"><b>${esc(w.name)}</b><span class="small">target ${num(w.target)} ${esc(w.unit)}</span></div>
+        <div class="grid stats" style="margin-top:.4rem">
+          <div class="stat ok"><div class="v">${w.done === null ? '—' : num(w.done)}</div><div class="l">Done (recorded)</div></div>
+          <div class="stat ${left(w) ? 'warn' : 'ok'}"><div class="v">${num(left(w))}</div><div class="l">Left today</div></div>
+        </div>${progress(w.done || 0, w.target)}</div>`).join('')}
+    <p class="small muted">Shift ends at ${fmtTime(d.shiftEndTs)}. Done counts are what the admin has recorded so far.</p>
+    ${notifyButton()}
+    <button class="block" id="okHour">OK</button>`, (m) => {
+    bindNotifyButton(m);
+    m.querySelector('#okHour').onclick = closeModal;
+  }, 'hourly');
+  const first = d.work.find((w) => w.target);
+  systemNotify(`${hour}h into your shift`, `${first.name}: ${num(first.done || 0)} done, ${num(left(first))} left today`);
 }
 function updateBadge(n) {
   const b = document.getElementById('leaveBadge');
@@ -949,6 +1048,8 @@ async function adminSettings(v) {
         <div><label>Paid leaves / month</label><input type="number" min="0" name="paidLeavesPerMonth" value="${s.paidLeavesPerMonth}" inputmode="numeric"></div>
         <div><label>Lates allowed before half day</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
+        <div><label>Admin alert if not punched in after (min)</label><input type="number" min="1" max="600" name="alertAfterMinutes" value="${s.alertAfterMinutes ?? 30}" inputmode="numeric"></div>
+        <div><label>Hourly reminder to staff</label><select name="hourlyReminder"><option value="1" ${s.hourlyReminder !== false ? 'selected' : ''}>On</option><option value="0" ${s.hourlyReminder === false ? 'selected' : ''}>Off</option></select></div>
         <div class="full"><label>Off days for newly added staff</label><div class="checks">${WD.map((w, i) => `<label><input type="checkbox" name="wo" value="${i}" ${s.weeklyOff.includes(i) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
       </div>
       <button class="block" style="margin-top:.8rem">Save rules</button></form>
@@ -965,7 +1066,7 @@ async function adminSettings(v) {
   const f = v.querySelector('#setForm');
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
     const d = formData(f);
-    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
+    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
     const r = await api('/api/admin/settings', { method: 'PUT', body });
     Object.assign(S.settings, r); toast('Settings saved'); renderShell();
   }); };

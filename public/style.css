@@ -206,3 +206,4 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .chip:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 1px; }
 .hidden-money { letter-spacing: .05em; color: var(--muted); font-weight: 600; }
 .money-bar { margin-top: .75rem; padding: .5rem .65rem; border-radius: 10px; background: var(--bg); gap: .5rem; }
+.alert-actions { display: grid; grid-template-columns: 1fr 1fr auto; gap: .4rem; margin-top: .5rem; }

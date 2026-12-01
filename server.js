@@ -103,6 +103,9 @@ function migrate(state) {
     for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [{ projectId: 'markups', dailyTarget: null, monthlyTarget: null }];
   }
   state.projectsInit = true;
+  if (state.settings.alertAfterMinutes === undefined) state.settings.alertAfterMinutes = 30;
+  if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
+  if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
   for (const p of state.projects) {
     if (p.includeAdmin === undefined) p.includeAdmin = true;
     if (!p.targetMode) { p.targetMode = 'day'; p.ratePerHour = p.ratePerHour || 0; }
@@ -128,6 +131,8 @@ function seed() {
       timezone: tz,
       startDate: localParts(Date.now(), tz).date,
       graceMinutes: 0,
+      alertAfterMinutes: 30,  // admin pop-up when someone hasn't punched in this long after shift start
+      hourlyReminder: true,   // staff pop-up every hour of their shift with work done / left
       paidLeavesPerMonth: 2,
       lateLimit: 3,
       weeklyOff: [0, 6], // Sunday, Saturday
@@ -456,6 +461,27 @@ function workForMonth(u, month) {
   });
 }
 
+/** Staff who have not punched in `alertAfterMinutes` after their shift started (and are not
+ *  on leave / off / already handled by the admin). Used for the admin pop-up. */
+function lateAlerts(now = Date.now()) {
+  const after = (db.settings.alertAfterMinutes ?? 30) * 60000;
+  const out = [];
+  for (const u of db.users) {
+    if (u.role !== 'user' || !u.active) continue;
+    const date = shiftDateFor(u, now);
+    if (date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date)) continue;
+    const rec = db.attendance[recKey(u.username, date)];
+    if (rec?.in || rec?.override) continue;
+    const { start, end } = shiftBounds(u, date);
+    if (now < start + after || now > end) continue;
+    const st = db.alerts[recKey(u.username, date)];
+    if (st?.done || (st?.snoozeUntil && st.snoozeUntil > now)) continue;
+    const pending = db.leaves.find((l) => l.username === u.username && l.date === date && l.status === 'pending');
+    out.push({ username: u.username, name: u.name, date, shiftStart: daySched(u, date).start, minutesLate: Math.floor((now - start) / 60000), pendingLeave: pending ? pending.reason : null });
+  }
+  return out;
+}
+
 /** Compute every day of a month for a user + totals. */
 function computeMonth(u, month, now = Date.now()) {
   const s = db.settings;
@@ -672,7 +698,7 @@ async function api(req, res, url, body) {
   if (p === '/api/me' && m === 'GET') {
     return send(res, 200, {
       user: publicUser(me), today: todayStr(now), serverTime: now,
-      settings: { companyName: db.settings.companyName, timezone: db.settings.timezone, startDate: db.settings.startDate, paidLeavesPerMonth: db.settings.paidLeavesPerMonth, lateLimit: db.settings.lateLimit, graceMinutes: db.settings.graceMinutes },
+      settings: { companyName: db.settings.companyName, timezone: db.settings.timezone, startDate: db.settings.startDate, paidLeavesPerMonth: db.settings.paidLeavesPerMonth, lateLimit: db.settings.lateLimit, graceMinutes: db.settings.graceMinutes, hourlyReminder: db.settings.hourlyReminder, alertAfterMinutes: db.settings.alertAfterMinutes },
     });
   }
   if (p === '/api/me/password' && m === 'POST') {
@@ -698,6 +724,7 @@ async function api(req, res, url, body) {
         isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd),
         canPunchIn: !rec?.in && !open, canPunchOut: !!open,
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
+        shiftStartTs: shiftBounds(me, sd).start, shiftEndTs: shiftBounds(me, sd).end,
       });
     }
     if (p === '/api/user/punch-in' && m === 'POST') {
@@ -989,6 +1016,26 @@ async function api(req, res, url, body) {
       await saveDb();
       return send(res, 200, { ok: true });
     }
+    /* ----- late punch-in alerts ----- */
+    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), serverTime: now });
+    if (p === '/api/admin/alerts' && m === 'POST') {
+      const u = findUser(body.username);
+      if (!u || u.role !== 'user') bad('Unknown user');
+      if (!isDate(body.date)) bad('Bad date');
+      const k = recKey(u.username, body.date);
+      if (body.action === 'snooze') db.alerts[k] = { snoozeUntil: now + 5 * 60000 };
+      else if (body.action === 'reminded') db.alerts[k] = { done: 'reminded', at: now };
+      else if (body.action === 'leave') {
+        db.alerts[k] = { done: 'leave', at: now };
+        const existing = db.leaves.find((l) => l.username === u.username && l.date === body.date && l.status !== 'rejected');
+        if (existing) { existing.status = 'approved'; existing.decidedAt = now; existing.adminNote = existing.adminNote || 'Marked on leave by admin'; }
+        else db.leaves.push({ id: crypto.randomBytes(8).toString('hex'), username: u.username, name: u.name, date: body.date, reason: String(body.reason || 'Marked on leave by admin').slice(0, 500), status: 'approved', createdAt: now, decidedAt: now, adminNote: 'Added by admin from late alert' });
+      } else bad('Unknown action');
+      // keep the alert list small: forget entries older than 3 days
+      for (const key of Object.keys(db.alerts)) if (key.split('|')[1] < addDays(todayStr(now), -3)) delete db.alerts[key];
+      await saveDb();
+      return send(res, 200, { ok: true, alerts: lateAlerts(now) });
+    }
     if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, db.settings);
     if (p === '/api/admin/settings' && m === 'PUT') {
       const s = db.settings;
@@ -998,7 +1045,8 @@ async function api(req, res, url, body) {
         s.timezone = body.timezone;
       }
       if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
-      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit']) {
+      if (body.hourlyReminder !== undefined) s.hourlyReminder = !!body.hourlyReminder;
+      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes']) {
         if (body[k] !== undefined) { const v = Number(body[k]); if (!Number.isInteger(v) || v < 0 || v > 600) bad(`Bad ${k}`); s[k] = v; }
       }
       if (body.weeklyOff !== undefined) {
@@ -1060,7 +1108,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor });
+Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

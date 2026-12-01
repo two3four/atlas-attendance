@@ -79,6 +79,12 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
   Monthly target = project's team monthly target shared the same way, or (if not set) the sum of the person's daily targets for the month. Admin can override daily and/or monthly target per person (Staff → Manage).
 * Staff see today's target, what's been recorded, and month progress on their Today screen.
 
+## Reminders
+* **Admin:** while the portal is open, a pop-up lists staff who have not punched in **30 min** (Settings) after their shift start
+  (not off, not on leave). Per person: **✓ I reminded them**, **🌴 On leave** (adds an approved leave for that day) or **⏰ 5 min** (asks again in 5 minutes).
+* **Staff:** every hour of their shift (while punched in) a pop-up shows each project's work done so far and what is left for the day. Can be turned off in Settings.
+* Pop-ups appear while the portal is open; allowing browser notifications also shows them when the tab is in the background.
+
 ## Salary privacy
 * Salary amounts (salaries, per-day rate, deductions, net pay, CSV money columns) are **hidden by default**, even for the admin.
 * Tap **Show salaries** and re-enter the admin password to see them for 10 minutes; **Hide** locks them again. The server does not send the numbers while hidden.

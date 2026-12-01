@@ -210,6 +210,31 @@ const app = require('../server.js');
   assert.ok(String(lockedCsv.d).includes('hidden') && !String(lockedCsv.d).includes('60000'));
   await call('admin', 'POST', '/api/admin/salary-unlock', { password: 'admin@0092' });
 
+  // Late alerts: shift 09:00, alert after 30 min
+  {
+    const tz2 = db.settings.timezone; const g = db.users.find((x) => x.username === 'gull');
+    g.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '18:00' }));
+    const d = '2026-12-15'; const T = (t) => app.zonedToUtc(d, t, tz2);
+    db.settings.startDate = '2026-12-01';
+    delete db.attendance['gull|' + d];
+    const names = (ts) => app.lateAlerts(ts).map((x) => x.username);
+    assert.ok(!names(T('09:20')).includes('gull'), 'not yet 30 min late');
+    assert.ok(names(T('09:31')).includes('gull'), 'alert after 30 min');
+    db.alerts['gull|' + d] = { snoozeUntil: T('09:36') };
+    assert.ok(!names(T('09:33')).includes('gull'), 'snoozed');
+    assert.ok(names(T('09:37')).includes('gull'), 'snooze over');
+    db.alerts['gull|' + d] = { done: 'reminded' };
+    assert.ok(!names(T('10:00')).includes('gull'), 'reminded');
+    delete db.alerts['gull|' + d];
+    db.attendance['gull|' + d] = { in: T('09:40') };
+    assert.ok(!names(T('10:00')).includes('gull'), 'punched in');
+    delete db.attendance['gull|' + d];
+  }
+  // "On leave" action from the alert creates an approved leave for today
+  const al = await call('admin', 'POST', '/api/admin/alerts', { username: 'siddtest', date: today, action: 'leave' });
+  assert.equal(al.status, 200);
+  assert.ok(db.leaves.some((l) => l.username === 'siddtest' && l.date === today && l.status === 'approved'));
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));
