@@ -13,13 +13,22 @@ const S = {
 /* ---------------- helpers ---------------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
+  // give up after 25s instead of waiting forever
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 25000);
+  let res;
+  try {
+  res = await fetch(path, {
+    signal: ctl.signal,
     method: opts.method || 'GET', credentials: 'same-origin',
     headers: opts.body ? { 'Content-Type': 'application/json' } : {},
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'The server is not responding. Please try again.' : 'No connection to the server. Check your internet and try again.');
+  } finally { clearTimeout(timer); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   if (res.status === 401 && path !== '/api/login') { S.me = null; renderLogin(); throw new Error(data.error || 'Please log in'); }
+  if (res.status >= 500 && !(data && data.error)) throw new Error('The server had a problem. Please try again in a moment.');
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
 }
@@ -145,7 +154,11 @@ function loaderHTML(text = 'Loading…') {
 async function boot() {
   const minSplash = new Promise((r) => setTimeout(r, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 900));
   let me = null;
-  try { const r = await fetch('/api/me', { credentials: 'same-origin' }); if (r.ok) me = await r.json(); } catch { /* offline / not logged in */ }
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+    const r = await fetch('/api/me', { credentials: 'same-origin', signal: ctl.signal }); clearTimeout(t);
+    if (r.ok) me = await r.json();
+  } catch { /* offline, slow or not logged in: show the sign-in page */ }
   await minSplash;
   const sp = document.querySelector('.splash');
   if (sp) { sp.classList.add('out'); await new Promise((r) => setTimeout(r, 250)); }

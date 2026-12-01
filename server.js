@@ -285,12 +285,15 @@ function getPool() {
   if (!pgPool) {
     const { Pool } = require('pg');
     const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
-    pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 3 });
+    // never wait forever: give up on a connection after 10s; the database ends stuck queries/transactions itself
+    pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000,
+      options: '-c statement_timeout=20000 -c lock_timeout=10000 -c idle_in_transaction_session_timeout=15000' });
     pgPool.on('error', (e) => console.error('Postgres idle client error:', e.message)); // e.g. Neon closing idle connections
     tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())')
       .then(() => pgPool.query(`CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
         image BYTEA, image_type TEXT, has_image BOOLEAN NOT NULL DEFAULT false, image_purged BOOLEAN NOT NULL DEFAULT false, created_at BIGINT NOT NULL)`))
-      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'));
+      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'))
+      .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
   return pgPool;
 }
@@ -1083,11 +1086,17 @@ function chatFile() {
 }
 const chatFileSave = () => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CHAT_FILE, JSON.stringify(chatMem)); };
 const msgOut = (r) => ({ id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image && !String(r.image_type || '').startsWith('audio/'), hasAudio: String(r.image_type || '').startsWith('audio/'), mediaType: r.image_type || null, imagePurged: !!r.image_purged, at: Number(r.created_at) });
+/** Run a chat query on this request's own database connection when there is one (never a second one). */
+async function chatQuery(sql, params) {
+  const st = als.getStore();
+  if (st?.client) return st.client.query(sql, params);
+  const pool = getPool(); await tableReady;
+  return pool.query(sql, params);
+}
 const chatStore = {
   async insert(m) {
     if (DATABASE_URL) {
-      const pool = getPool(); await tableReady;
-      await pool.query('INSERT INTO chat_messages (id, group_id, author, body, image, image_type, has_image, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      await chatQuery('INSERT INTO chat_messages (id, group_id, author, body, image, image_type, has_image, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
         [m.id, m.groupId, m.author, m.text, m.image || null, m.imageType || null, !!m.image, m.at]);
     } else {
       chatFile().push({ id: m.id, group_id: m.groupId, author: m.author, body: m.text, image: m.image ? m.image.toString('base64') : null, image_type: m.imageType || null, has_image: !!m.image, image_purged: false, created_at: m.at });
@@ -1096,10 +1105,9 @@ const chatStore = {
   },
   async list(gid, after = 0, limit = 200) {
     if (DATABASE_URL) {
-      const pool = getPool(); await tableReady;
       const r = after
-        ? await pool.query('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
-        : await pool.query('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
+        ? await chatQuery('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
+        : await chatQuery('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
       return r.rows.map(msgOut);
     }
     const all = chatFile().filter((x) => x.group_id === gid && x.created_at > after).sort((a, b) => a.created_at - b.created_at);
@@ -1107,8 +1115,7 @@ const chatStore = {
   },
   async image(id) {
     if (DATABASE_URL) {
-      const pool = getPool(); await tableReady;
-      const r = await pool.query('SELECT group_id, image, image_type, image_purged FROM chat_messages WHERE id = $1', [id]);
+      const r = await chatQuery('SELECT group_id, image, image_type, image_purged FROM chat_messages WHERE id = $1', [id]);
       const x = r.rows[0]; return x ? { groupId: x.group_id, data: x.image, type: x.image_type, purged: x.image_purged } : null;
     }
     const x = chatFile().find((y) => y.id === id);
@@ -1116,16 +1123,14 @@ const chatStore = {
   },
   async unread(gid, since, me) {
     if (DATABASE_URL) {
-      const pool = getPool(); await tableReady;
-      const r = await pool.query('SELECT count(*)::int AS n FROM chat_messages WHERE group_id = $1 AND created_at > $2 AND author <> $3', [gid, since, me]);
+      const r = await chatQuery('SELECT count(*)::int AS n FROM chat_messages WHERE group_id = $1 AND created_at > $2 AND author <> $3', [gid, since, me]);
       return r.rows[0].n;
     }
     return chatFile().filter((x) => x.group_id === gid && x.created_at > since && x.author !== me).length;
   },
   async purgeImages(before) {
     if (DATABASE_URL) {
-      const pool = getPool(); await tableReady;
-      await pool.query('UPDATE chat_messages SET image = NULL, image_purged = true WHERE created_at < $1 AND image IS NOT NULL', [before]);
+      await chatQuery('UPDATE chat_messages SET image = NULL, image_purged = true WHERE created_at < $1 AND image IS NOT NULL', [before]);
     } else {
       let ch = false;
       for (const x of chatFile()) if (x.created_at < before && x.image) { x.image = null; x.image_purged = true; ch = true; }
@@ -1133,7 +1138,7 @@ const chatStore = {
     }
   },
   async removeGroup(gid) {
-    if (DATABASE_URL) { const pool = getPool(); await tableReady; await pool.query('DELETE FROM chat_messages WHERE group_id = $1', [gid]); }
+    if (DATABASE_URL) await chatQuery('DELETE FROM chat_messages WHERE group_id = $1', [gid]);
     else { chatMem = chatFile().filter((x) => x.group_id !== gid); chatFileSave(); }
   },
 };
