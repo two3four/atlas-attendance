@@ -1710,6 +1710,21 @@ async function ownerView(v) {
       <h3 style="margin-top:1rem">Salaries</h3>
       <table class="calc"><tbody>${c.staff.map((x) => `<tr><td>${esc(x.name)}${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</td><td class="small muted">${money(x.salary)}${x.deduction ? ` − ${money(x.deduction)}` : ''}</td><td class="money"><b>${money(x.net)}</b></td></tr>`).join('')}</tbody></table>
       ${Object.keys(c.byCategory).length ? `<h3 style="margin-top:1rem">Office expenses by type</h3><table class="calc"><tbody>${Object.entries(c.byCategory).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<tr><td>${esc(k)}</td><td class="money"><b>${money(a)}</b></td></tr>`).join('')}</tbody></table>` : ''}
+      <details class="month-fig" ${Object.keys(c.figures || {}).length ? 'open' : ''}>
+        <summary>✏️ Figures for ${esc(fmtMonth(S.month))} <span class="small muted">(old months, or anything not entered day by day)</span></summary>
+        <form id="mfForm">
+          <p class="small muted">Whole-month totals. They are <b>added</b> to anything recorded day by day; income uses each project's rate (set below).</p>
+          ${c.projects.map((p) => { const v = c.figures?.projects?.[p.id] || {}; return `<div class="mf-row" data-pid="${esc(p.id)}"><b>${esc(p.name)}</b>
+            <label><span>${esc(p.unit)}</span><input type="number" min="0" step="0.5" name="u" value="${v.units || ''}" placeholder="0"></label>
+            <label><span>hours</span><input type="number" min="0" step="0.25" name="h" value="${v.hours || ''}" placeholder="0"></label></div>`; }).join('')}
+          <div class="fields" style="margin-top:.4rem">
+            <div><label>Salaries total (Rs)</label><input type="number" min="0" name="salaries" value="${c.figures?.salaries ?? ''}" placeholder="auto ${num(c.payrollCalc)}"></div>
+            <div><label>Extra office expenses (Rs)</label><input type="number" min="0" name="expenses" value="${c.figures?.expenses ?? ''}" placeholder="0"></div>
+            <div class="full"><label>Other income (Rs)</label><input type="number" min="0" name="extraIncome" value="${c.figures?.extraIncome ?? ''}" placeholder="0"></div>
+          </div>
+          <div class="row" style="margin-top:.6rem"><button style="flex:1">Save figures</button><button type="button" class="ghost" id="mfClear">Clear</button></div>
+        </form>
+      </details>
       <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
     </div>
     <div class="card"><div class="row between"><h2 style="margin:0">💵 Salary payments</h2><span class="small muted">${esc(fmtMonth(S.month))}</span></div>
@@ -1765,6 +1780,15 @@ async function ownerView(v) {
   };
   v.querySelectorAll('[data-f]').forEach((x) => x.onchange = recalc); recalc();
   v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
+  const mf = v.querySelector('#mfForm');
+  mf.onsubmit = (e) => { e.preventDefault(); withBtn(mf.querySelector('button'), async () => {
+    const projects = {};
+    mf.querySelectorAll('.mf-row').forEach((r) => { projects[r.dataset.pid] = { units: r.querySelector('[name=u]').value, hours: r.querySelector('[name=h]').value }; });
+    const d = formData(mf);
+    await api('/api/owner/month-figures', { method: 'PUT', body: { month: S.month, projects, salaries: d.salaries, expenses: d.expenses, extraIncome: d.extraIncome } });
+    toast('Figures saved'); renderView();
+  }); };
+  mf.querySelector('#mfClear').onclick = () => { if (confirm('Clear the figures entered for this month?')) withBtn(mf.querySelector('#mfClear'), async () => { await api('/api/owner/month-figures', { method: 'PUT', body: { month: S.month } }); toast('Cleared'); renderView(); }); };
   // salary payment parts
   v.querySelectorAll('[data-paypart]').forEach((c2) => c2.onchange = async () => {
     c2.disabled = true;

@@ -474,6 +474,21 @@ const app = require('../server.js');
     await call('sidd', 'DELETE', '/api/owner/salary-pays/' + a1.d.id);
   }
 
+  // Old month figures: owner enters whole-month tasks/hours, salaries, expenses -> profit
+  {
+    await call('sidd', 'PUT', '/api/owner/project-income', { projectId: 'rosor', billing: 'hour', incomePerHour: 1500 });
+    await call('sidd', 'PUT', '/api/owner/project-income', { projectId: 'samih', billing: 'unit', incomePerUnit: 200 });
+    assert.equal((await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-09', projects: { rosor: { hours: 100 }, samih: { units: 50 } }, salaries: 150000, expenses: 20000, extraIncome: 5000 })).status, 200);
+    const c9 = (await call('sidd', 'GET', '/api/owner/costs?month=2026-09')).d;
+    assert.equal(c9.projects.find((x) => x.id === 'rosor').revenue, 150000);
+    assert.equal(c9.projects.find((x) => x.id === 'samih').revenue, 10000);
+    assert.equal(c9.payroll, 150000); assert.equal(c9.monthTotal, 20000);
+    assert.equal(c9.revenue, 150000 + 10000 + 5000 + (c9.projects.reduce((a, x) => a + (['rosor', 'samih'].includes(x.id) ? 0 : x.revenue), 0)));
+    assert.equal((await call('admin', 'PUT', '/api/owner/month-figures', { month: '2026-09', salaries: 1 })).status, 403);
+    await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-09' });
+    assert.equal((await call('sidd', 'GET', '/api/owner/costs?month=2026-09')).d.figures.salaries, undefined, 'cleared');
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

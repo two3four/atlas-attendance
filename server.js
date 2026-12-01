@@ -164,6 +164,7 @@ function migrate(state) {
       state.expenses.push({ id: crypto.randomBytes(6).toString('hex'), name: 'Previous overdue', category: 'Overdue', amount: 82510, date: prevEnd, note: 'Dues carried over from before the portal', status: 'unpaid', addedBy: 'sidd', at: Date.now() });
     state.dataDec2026 = true;
   }
+  if (!state.monthFigures || typeof state.monthFigures !== 'object') state.monthFigures = {}; // owner's whole-month figures (old months)
   if (!state.salaryPays || typeof state.salaryPays !== 'object') state.salaryPays = {}; // "username|YYYY-MM" -> [payment parts]
   if (!state.raheelSplit2026 && process.env.SKIP_COMPANY_DATA !== '1') {
     // Raheel's salary this month: 40k from a third party + 90k from the owner, both still due
@@ -920,6 +921,9 @@ function projectRevenue(pr, month) {
   let units = 0, hours = 0;
   for (const u of projectMembers(pr.id)) { const w = workForMonth(u, month).find((x) => x.projectId === pr.id); units += w?.done || 0; hours += w?.hours || 0; }
   if (pr.includeAdmin) units += adminMonthDone(pr.id, month);
+  // whole-month figures entered by the owner (e.g. months before the portal) are added on top
+  const mf = db.monthFigures[month]?.projects?.[pr.id];
+  if (mf) { units += Number(mf.units) || 0; hours += Number(mf.hours) || 0; }
   const variable = pr.billing === 'hour' ? hours * (pr.incomePerHour || 0) : units * (pr.incomePerUnit || 0);
   return { units: r2(units), hours: r2(hours), revenue: r2(variable + (pr.monthlyIncome || 0)) };
 }
@@ -1440,12 +1444,17 @@ async function api(req, res, url, body) {
       const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
       for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: Number(a.salary) || 0, deduction: 0, net: Number(a.salary) || 0 });
       const expenses = allExpenses(now).filter((e) => e.date.startsWith(month));
-      const payroll = r2(staff.reduce((x, s2) => x + s2.net, 0));
+      const mfig = db.monthFigures[month] || {};
+      const payrollCalc = r2(staff.reduce((x, s2) => x + s2.net, 0));
+      const payroll = mfig.salaries != null ? r2(mfig.salaries) : payrollCalc;
       const byCat = {};
       for (const e of expenses) byCat[e.category] = r2((byCat[e.category] || 0) + e.amount);
       const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
       const sp2 = salaryPayments(month, now);
-      return send(res, 200, { month, staff, payroll, salaryPaid: r2(sp2.reduce((a, x) => a + x.paid, 0)), salaryDue: r2(sp2.reduce((a, x) => a + x.due, 0)), byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0)), ...expenseSummary(month, now) });
+      const es = expenseSummary(month, now);
+      const extraExp = Number(mfig.expenses) || 0;
+      const extraIncome = Number(mfig.extraIncome) || 0;
+      return send(res, 200, { month, staff, payroll, payrollCalc, figures: mfig, ...es, monthTotal: r2(es.monthTotal + extraExp), extraExpenses: extraExp, extraIncome, salaryPaid: r2(sp2.reduce((a, x) => a + x.paid, 0)), salaryDue: r2(sp2.reduce((a, x) => a + x.due, 0)), byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0) + extraIncome) });
     }
     if (p === '/api/owner/salary-pays' && m === 'GET') {
       const list = salaryPayments(month, now);
@@ -1476,6 +1485,20 @@ async function api(req, res, url, body) {
         return send(res, 200, part);
       }
       if (m === 'DELETE') { list.splice(list.indexOf(part), 1); await saveDb(); return send(res, 200, { ok: true }); }
+    }
+    if (p === '/api/owner/month-figures' && m === 'PUT') {
+      if (!isMonth(body.month)) bad('Bad month');
+      const num0 = (v, label) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e9) bad(`Bad ${label}`); return r2(n); };
+      const f = { projects: {}, salaries: num0(body.salaries, 'salaries'), expenses: num0(body.expenses, 'expenses'), extraIncome: num0(body.extraIncome, 'income') };
+      for (const [pid, v] of Object.entries(body.projects || {})) {
+        if (!projectById(pid)) continue;
+        const units = num0(v.units, 'tasks'), hours = num0(v.hours, 'hours');
+        if (units || hours) f.projects[pid] = { units: units || 0, hours: hours || 0 };
+      }
+      const empty = !Object.keys(f.projects).length && f.salaries == null && f.expenses == null && f.extraIncome == null;
+      if (empty) delete db.monthFigures[body.month]; else db.monthFigures[body.month] = f;
+      await saveDb();
+      return send(res, 200, { ok: true });
     }
     if (p === '/api/owner/project-income' && m === 'PUT') {
       const pr = projectById(body.projectId);

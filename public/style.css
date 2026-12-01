@@ -278,3 +278,9 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .pay-part { display: grid; grid-template-columns: 1fr auto; gap: 0 .4rem; align-items: center; padding: .35rem 0; }
 .pay-meta { grid-column: 1 / -1; padding-left: 1.6rem; }
 .pay-part .inline-check input { width: 1.15rem; height: 1.15rem; }
+.month-fig { margin-top: .9rem; padding: .6rem .7rem; border: 1px dashed var(--brand); border-radius: 12px; background: #f7fbfa; }
+.month-fig summary { font-weight: 600; cursor: pointer; }
+.mf-row { display: grid; grid-template-columns: 1fr 5.5rem 5.5rem; gap: .4rem; align-items: end; padding: .35rem 0; border-bottom: 1px solid var(--line); }
+.mf-row label { margin: 0; font-weight: 500; }
+.mf-row span { display: block; font-size: .68rem; color: var(--muted); text-transform: uppercase; text-align: center; }
+.mf-row input { text-align: center; padding: .45rem .3rem; }
