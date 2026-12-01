@@ -25,6 +25,9 @@ const app = require('../server.js');
   for (const n of ['usman', 'gull', 'hamza', 'siddtest'])
     assert.equal((await call(n, 'POST', '/api/login', { username: n[0].toUpperCase() + n.slice(1), password: `${n}@0092` })).status, 200, n);
   assert.equal((await call('usman', 'GET', '/api/admin/overview')).status, 403, 'staff blocked from admin');
+  // projects are owner-only by default; let the admin manage them for the tests below
+  await call('sidd', 'POST', '/api/login', { username: 'sidd', password: '00920092' });
+  await call('sidd', 'PUT', '/api/owner/perms', { projects: true });
 
   // Salaries are hidden until the admin re-enters the password
   let ov = await call('admin', 'GET', '/api/admin/overview');
@@ -351,6 +354,7 @@ const app = require('../server.js');
     const ov = await call('sidd', 'GET', '/api/admin/overview'); assert.equal(ov.d.moneyVisible, true, 'owner sees salaries without password');
     assert.ok(!ov.d.staff.some((x) => x.user.username === 'sidd'), 'owner is not listed as staff');
     assert.equal((await call('admin', 'GET', '/api/owner/perms')).status, 403, 'admin cannot open owner pages');
+    await call('sidd', 'PUT', '/api/owner/perms', { projects: true }); // tests below need admin project edits
     // owner takes away "staff" and "export" from admin
     await call('sidd', 'PUT', '/api/owner/perms', { staff: false, export: false });
     assert.equal((await call('admin', 'POST', '/api/admin/users', { username: 'x1', name: 'X', password: 'xxxxxx' })).status, 403);
@@ -359,30 +363,44 @@ const app = require('../server.js');
     assert.equal((await call('sidd', 'GET', '/api/admin/export')).status, 200, 'owner is never limited');
     assert.equal((await call('admin', 'GET', '/api/me')).d.perms.staff, false);
     await call('sidd', 'PUT', '/api/owner/perms', { staff: true, export: true });
-    // expenses + monthly cost
+    // expenses: named one-off + monthly repeating; dues; owner marks paid
     const mo = today.slice(0, 7);
-    await call('sidd', 'POST', '/api/expenses', { date: today, category: 'Rent', amount: 50000, status: 'paid' });
-    await call('sidd', 'POST', '/api/expenses', { date: today, category: 'Internet', amount: 4000, note: 'PTCL' });
-    const c = await call('sidd', 'GET', '/api/owner/costs?month=' + mo);
-    assert.equal(c.d.expenseTotal, 54000); assert.equal(c.d.byCategory.Rent, 50000);
-    assert.equal(c.d.total, Math.round((c.d.payroll + 54000) * 100) / 100);
-    assert.equal((await call('admin', 'GET', '/api/owner/costs')).status, 403);
-    // admin expenses: off by default, owner turns it on
-    assert.equal((await call('admin', 'POST', '/api/expenses', { date: today, category: 'Tea', amount: 800 })).status, 403);
-    await call('sidd', 'PUT', '/api/owner/perms', { expenses: true });
-    const ae = await call('admin', 'POST', '/api/expenses', { date: today, category: 'Tea', amount: 800, status: 'paid' });
-    assert.equal(ae.status, 200); assert.equal(ae.d.status, 'unpaid', 'admin expenses start as unpaid (company owes)');
-    let al = await call('admin', 'GET', '/api/expenses?month=' + mo);
-    assert.equal(al.d.owedTotal, 800, 'admin summary only counts his own');
-    assert.equal((await call('admin', 'PUT', '/api/expenses/' + ae.d.id, { status: 'paid' })).status, 403, 'only owner marks paid');
-    assert.equal((await call('admin', 'PUT', '/api/expenses/' + ae.d.id, { amount: 900 })).status, 200, 'admin edits own unpaid');
-    const oc = await call('sidd', 'GET', '/api/owner/costs?month=' + mo);
-    assert.equal(oc.d.owedTotal, 4900, 'owner sees all unpaid: 4000 internet + 900 tea');
+    await call('sidd', 'POST', '/api/expenses', { name: 'Office rent', category: 'Rent', amount: 50000, date: mo + '-01', recurring: true, status: 'paid' });
+    await call('sidd', 'POST', '/api/expenses', { name: 'Fiber internet', category: 'Internet', amount: 4000, date: today, note: 'PTCL' });
+    let ex = await call('sidd', 'GET', '/api/expenses?month=' + mo);
+    assert.equal(ex.d.monthTotal, 54000); assert.equal(ex.d.monthPaid, 50000); assert.equal(ex.d.duesTotal, 4000);
+    const rentId = ex.d.recurring[0].id;
+    // next month the rent appears again automatically as a due (check via helper with a later "now")
+    const nextMonth = app.zonedToUtc(app.localParts(Date.now(), app.db.settings.timezone).date.slice(0, 7) + '-28', '12:00', app.db.settings.timezone) + 5 * 86400000;
+    const later = app.allExpenses(nextMonth).filter((e) => e.rid === rentId);
+    assert.equal(later.length, 2, 'rent repeats next month'); assert.equal(later.filter((e) => e.status === 'unpaid').length, 1);
+    // admin (allowed by default now) sees & adds office expenses; only owner marks paid
+    const ae = await call('admin', 'POST', '/api/expenses', { name: 'Tea for team', category: 'Food & tea', amount: 800, date: today, status: 'paid' });
+    assert.equal(ae.status, 200); assert.equal(ae.d.status, 'unpaid');
+    assert.equal((await call('admin', 'GET', '/api/expenses?month=' + mo)).d.expenses.length, 3, 'admin sees all office expenses');
+    assert.equal((await call('admin', 'PUT', '/api/expenses/' + ae.d.id, { status: 'paid' })).status, 403);
+    assert.equal((await call('admin', 'PUT', '/api/expenses/' + ae.d.id, { amount: 900 })).status, 200);
+    await call('sidd', 'PUT', `/api/expenses/rec-${rentId}-${mo}`, { status: 'unpaid' });
+    ex = await call('sidd', 'GET', '/api/expenses?month=' + mo);
+    assert.equal(ex.d.duesTotal, 54900); assert.equal(ex.d.dues.length, 3);
     await call('sidd', 'PUT', '/api/expenses/' + ae.d.id, { status: 'paid' });
-    al = await call('admin', 'GET', '/api/expenses?month=' + mo);
-    assert.equal(al.d.owedTotal, 0); assert.equal(al.d.monthPaid, 900);
+    await call('sidd', 'PUT', `/api/expenses/rec-${rentId}-${mo}`, { status: 'paid' });
     assert.equal((await call('admin', 'DELETE', '/api/expenses/' + ae.d.id)).status, 400, 'paid expense cannot be deleted by admin');
-    await call('sidd', 'PUT', '/api/owner/perms', { expenses: false });
+    // costs + project income/profit (owner only)
+    await call('sidd', 'PUT', '/api/owner/project-income', { projectId: 'markups', incomePerUnit: 100, monthlyIncome: 5000 });
+    const c = await call('sidd', 'GET', '/api/owner/costs?month=' + mo);
+    assert.ok(c.d.revenue >= 5000); assert.equal(c.d.monthTotal, 54900);
+    assert.equal((await call('admin', 'GET', '/api/owner/costs')).status, 403);
+    assert.ok(!('incomePerUnit' in (await call('admin', 'GET', '/api/admin/projects')).d[0]), 'admin never sees project income');
+    await call('sidd', 'PUT', '/api/owner/perms', { projects: false });
+    assert.equal((await call('admin', 'PUT', '/api/admin/projects/markups', { includeAdmin: true })).status, 403, 'projects owner-only when switched off');
+    await call('sidd', 'PUT', '/api/owner/perms', { projects: true });
+    // owner makes gull the admin and back
+    assert.equal((await call('sidd', 'PUT', '/api/owner/role', { username: 'gull', role: 'admin' })).status, 200);
+    assert.equal(app.db.users.find((u) => u.username === 'gull').role, 'admin');
+    assert.ok(!(await call('sidd', 'GET', '/api/admin/overview')).d.staff.some((x) => x.user.username === 'gull'), 'admin not listed as staff');
+    await call('sidd', 'PUT', '/api/owner/role', { username: 'gull', role: 'user' });
+    await call('gull', 'POST', '/api/login', { username: 'gull', password: 'gull@0092' });
     // owner resets admin password
     assert.equal((await call('sidd', 'PUT', '/api/owner/admin', { password: 'newadmin1' })).status, 200);
     assert.equal((await call('admin', 'GET', '/api/me')).status, 401, 'admin logged out after reset');

@@ -51,10 +51,15 @@ Render's free plan sleeps after 15 minutes without visitors, so the first open a
 Usernames are not case-sensitive.
 
 ## Owner (Sidd)
-* Can do everything the admin can, sees all salaries without re-entering a password, adds projects/staff.
-* **👑 Owner** tab: office costs per month (net salaries + office expenses, add/delete expenses by type), **what the admin can do** (salaries, staff, projects, leave, daily work, attendance edits, settings, CSV – each can be switched off; enforced on the server), and the admin account (change password, block login).
-* **Office expenses by the admin:** the owner can allow *Add office expenses*. The admin then gets a **💸 Expenses** tab: he adds what he spent (starts as *Unpaid – company owes*), sees what he spent this month, what was paid back and what is still owed; he can edit/delete his own unpaid entries. Only the owner marks expenses **Paid**; the owner sees every expense, who added it, and the total still to be paid (any month). The admin never sees salaries or the owner's own expenses there.
-* The admin cannot see the owner account or the owner tab. The owner gets no day-to-day reminders or notifications.
+* Can do everything, sees all salaries, manages every profile and **chooses who is admin** (Owner → People & admin → *Make admin / Make staff*). Sets the admin's salary and password, can block the admin's login.
+* **👑 Owner → Costs & profit:** tick what the total includes – *Salaries*, *Office expenses this month*, *Remaining dues from earlier months* – and see **Project income** and **Profit** (income − ticked costs). Project income = completed units × Rs per unit + fixed monthly amount (set per project; only the owner sees it).
+* **What the admin can do:** salaries, staff, **projects (off by default – projects & profit are owner-only)**, leave, daily work, attendance edits, settings, CSV, **office expenses (on by default)**.
+* The admin cannot see the owner account, the Owner tab or project income. The owner gets no day-to-day reminders or notifications.
+
+## Office expenses (💸 Expenses tab – owner, and admin if allowed)
+* Add an expense with a **name**, amount, date, type and note. Tick **🔁 Repeats every month** for rent, internet etc. – it then appears as a due every month until stopped (*Every month* list → *Stop after this month*).
+* **This month** / **Every month** / **Remaining dues** (everything unpaid from any month).
+* New entries are *Due*; only the owner marks them **Paid**. The admin can edit/delete his own unpaid entries.
 
 ## Rules
 

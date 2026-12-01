@@ -103,7 +103,7 @@ const ADMIN_PERMS = {
   attendance: 'Edit / reset attendance days',
   settings: 'Change settings',
   export: 'Download CSV report',
-  expenses: 'Add office expenses (no salaries shown)',
+  expenses: 'See & add office expenses and dues',
 };
 const ADMIN_PERM_DEFAULTS = { ...Object.fromEntries(Object.keys(ADMIN_PERMS).map((k) => [k, true])), expenses: false };
 const isManager = (u) => u && (u.role === 'admin' || u.role === 'owner');
@@ -125,9 +125,14 @@ function migrate(state) {
   if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
   if (!Array.isArray(state.reports)) state.reports = [];            // work reported by staff, waiting for admin
   if (!Array.isArray(state.expenses)) state.expenses = [];          // office expenses
-  for (const e of state.expenses) { if (!e.status) e.status = 'paid'; if (!e.addedBy) e.addedBy = 'sidd'; }
+  for (const e of state.expenses) { if (!e.status) e.status = 'paid'; if (!e.addedBy) e.addedBy = 'sidd'; if (!e.name) e.name = e.note || e.category || 'Expense'; }
+  if (!Array.isArray(state.recurring)) state.recurring = [];            // monthly repeating expenses
+  if (!state.recurringPaid || typeof state.recurringPaid !== 'object') state.recurringPaid = {}; // "rid|YYYY-MM" -> paid time
   // what the owner allows the admin to do
   state.settings.adminPerms = { ...ADMIN_PERM_DEFAULTS, ...(state.settings.adminPerms || {}) };
+  // One-time: projects & profit become owner-only by default; admin may add office expenses
+  if (!state.ownerRework1) { state.settings.adminPerms.projects = false; state.settings.adminPerms.expenses = true; state.ownerRework1 = true; }
+  for (const p of state.projects) { if (p.incomePerUnit === undefined) p.incomePerUnit = 0; if (p.monthlyIncome === undefined) p.monthlyIncome = 0; }
   // Owner account (created once; the owner can change the password later)
   if (!state.ownerCreated) {
     if (!state.users.some((u) => u.username === 'sidd')) state.users.push({ username: 'sidd', name: 'Sidd', role: 'owner', ...hashPassword('00920092'), salary: 0, active: true });
@@ -813,19 +818,44 @@ function nextShift(u, now = Date.now()) {
   }
   return null;
 }
-const expenseOut = (e) => ({ ...e, addedByName: findUser(e.addedBy)?.name || e.addedBy });
-/** Month totals (paid / unpaid) and everything still owed by the company (any month). Optionally only one person's. */
-function expenseSummary(month, username = null) {
-  const r2 = (n) => Math.round(n * 100) / 100;
-  const mine = db.expenses.filter((e) => !username || e.addedBy === username);
-  const inMonth = mine.filter((e) => e.date.startsWith(month));
-  const owed = mine.filter((e) => e.status === 'unpaid');
+/* ---------------- Office expenses ----------------
+ * One-off entries live in db.expenses. Monthly repeating ones are templates in db.recurring; each month
+ * up to now they appear as an entry (id "rec-<template>-<YYYY-MM>") that is unpaid until marked paid. */
+const r2 = (n) => Math.round(n * 100) / 100;
+const monthsBetween = (a, b) => { const out = []; let [y, m] = a.split('-').map(Number); const [y2, m2] = b.split('-').map(Number); while (y < y2 || (y === y2 && m <= m2)) { out.push(`${y}-${pad(m)}`); m++; if (m > 12) { m = 1; y++; } } return out; };
+function allExpenses(now = Date.now()) {
+  const cur = todayStr(now).slice(0, 7);
+  const list = db.expenses.map((e) => ({ ...e, recurring: false }));
+  for (const t of db.recurring) {
+    const last = t.endMonth && t.endMonth < cur ? t.endMonth : cur;
+    for (const mo of monthsBetween(t.startMonth, last)) {
+      const paidAt = db.recurringPaid[`${t.id}|${mo}`] || null;
+      list.push({ id: `rec-${t.id}-${mo}`, rid: t.id, recurring: true, name: t.name, category: t.category, amount: t.amount, date: `${mo}-${pad(Math.min(t.day || 1, daysInMonth(mo)))}`, note: 'Every month', status: paidAt ? 'paid' : 'unpaid', paidAt, addedBy: t.addedBy, at: t.at });
+    }
+  }
+  return list.map((e) => ({ ...e, addedByName: findUser(e.addedBy)?.name || e.addedBy }));
+}
+function expenseSummary(month, now = Date.now()) {
+  const all = allExpenses(now);
+  const inMonth = all.filter((e) => e.date.startsWith(month));
+  const dues = all.filter((e) => e.status === 'unpaid');
+  const olderDues = dues.filter((e) => e.date.slice(0, 7) < month);
   return {
     monthTotal: r2(inMonth.reduce((x, e) => x + e.amount, 0)),
     monthPaid: r2(inMonth.filter((e) => e.status === 'paid').reduce((x, e) => x + e.amount, 0)),
-    owedTotal: r2(owed.reduce((x, e) => x + e.amount, 0)), owedCount: owed.length,
+    monthUnpaid: r2(inMonth.filter((e) => e.status === 'unpaid').reduce((x, e) => x + e.amount, 0)),
+    duesTotal: r2(dues.reduce((x, e) => x + e.amount, 0)), duesCount: dues.length,
+    olderDuesTotal: r2(olderDues.reduce((x, e) => x + e.amount, 0)),
   };
 }
+/** Project income for a month (owner only): credited work x income per unit + fixed monthly income. */
+function projectRevenue(pr, month) {
+  let units = 0;
+  for (const u of projectMembers(pr.id)) units += workForMonth(u, month).find((w) => w.projectId === pr.id)?.done || 0;
+  if (pr.includeAdmin) units += adminMonthDone(pr.id, month);
+  return { units: r2(units), revenue: r2(units * (pr.incomePerUnit || 0) + (pr.monthlyIncome || 0)) };
+}
+
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
 function projectChart(pr, month, now = Date.now()) {
   const today = todayStr(now);
@@ -1203,46 +1233,83 @@ async function api(req, res, url, body) {
   }
 
   /* ---------------- office expenses: owner, and admin if the owner allows it ---------------- */
-  if (p === '/api/expenses' || p.startsWith('/api/expenses/')) {
+  if (p === '/api/expenses' || p.startsWith('/api/expenses/') || p.startsWith('/api/recurring/')) {
     const owner = me.role === 'owner';
-    if (!owner && !(me.role === 'admin' && db.settings.adminPerms.expenses)) throw new HttpError(403, 'The owner has not allowed you to add office expenses');
+    if (!owner && !(me.role === 'admin' && db.settings.adminPerms.expenses)) throw new HttpError(403, 'The owner has not allowed you to manage office expenses');
     const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
     if (!isMonth(month)) bad('Bad month');
     const clean = (b, e = {}) => {
-      const date = b.date ?? e.date; if (!isDate(date)) bad('Pick a date');
+      const name = String(b.name ?? e.name ?? '').trim().slice(0, 60); if (!name) bad('Enter a name for the expense');
       const amount = Number(b.amount ?? e.amount); if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount');
-      return { date, amount: Math.round(amount * 100) / 100, category: String(b.category ?? e.category ?? 'Other').trim().slice(0, 40) || 'Other', note: String(b.note ?? e.note ?? '').trim().slice(0, 200) };
+      return { name, amount: r2(amount), category: String(b.category ?? e.category ?? 'Other').trim().slice(0, 40) || 'Other', note: String(b.note ?? e.note ?? '').trim().slice(0, 200) };
     };
+    const canEdit = (addedBy, unpaid) => owner || (addedBy === me.username && unpaid);
     if (p === '/api/expenses' && m === 'GET') {
-      const list = db.expenses.filter((e) => (owner || e.addedBy === me.username) && (e.date.startsWith(month) || e.status === 'unpaid')).sort((a, b) => b.date.localeCompare(a.date) || b.at - a.at);
-      return send(res, 200, { month, expenses: list.map(expenseOut), ...expenseSummary(month, owner ? null : me.username) });
+      const all = allExpenses(now).sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0));
+      return send(res, 200, {
+        month, expenses: all.filter((e) => e.date.startsWith(month)), dues: all.filter((e) => e.status === 'unpaid').sort((a, b) => a.date.localeCompare(b.date)),
+        recurring: db.recurring.map((t) => ({ ...t, addedByName: findUser(t.addedBy)?.name || t.addedBy, active: !t.endMonth || t.endMonth >= todayStr(now).slice(0, 7) })),
+        ...expenseSummary(month, now),
+      });
     }
     if (p === '/api/expenses' && m === 'POST') {
-      const e = { id: crypto.randomBytes(6).toString('hex'), ...clean(body), status: owner && body.status === 'paid' ? 'paid' : 'unpaid', addedBy: me.username, at: now };
+      const c = clean(body);
+      if (!isDate(body.date)) bad('Pick a date');
+      if (body.recurring) {
+        const t = { id: crypto.randomBytes(5).toString('hex'), ...c, startMonth: body.date.slice(0, 7), day: Number(body.date.slice(8)), endMonth: null, addedBy: me.username, at: now };
+        db.recurring.push(t);
+        if (owner && body.status === 'paid') db.recurringPaid[`${t.id}|${t.startMonth}`] = now;
+        await saveDb();
+        return send(res, 200, t);
+      }
+      const e = { id: crypto.randomBytes(6).toString('hex'), ...c, date: body.date, status: owner && body.status === 'paid' ? 'paid' : 'unpaid', addedBy: me.username, at: now };
       if (e.status === 'paid') e.paidAt = now;
       db.expenses.push(e);
       await saveDb();
-      return send(res, 200, expenseOut(e));
+      return send(res, 200, e);
+    }
+    // monthly repeating templates: change amount/name, or stop
+    const rt = p.match(/^\/api\/recurring\/([a-f0-9]+)$/);
+    if (rt) {
+      const t = db.recurring.find((x) => x.id === rt[1]);
+      if (!t) throw new HttpError(404, 'Not found');
+      if (!canEdit(t.addedBy, true)) bad('You can only change monthly expenses you added');
+      if (m === 'PUT') { Object.assign(t, clean(body, t)); await saveDb(); return send(res, 200, t); }
+      if (m === 'DELETE') {
+        // stop from next month; months already passed stay (paid or due)
+        const cur = todayStr(now).slice(0, 7);
+        if (t.startMonth > cur) db.recurring.splice(db.recurring.indexOf(t), 1); else t.endMonth = cur;
+        await saveDb();
+        return send(res, 200, { ok: true });
+      }
+    }
+    const rm = p.match(/^\/api\/expenses\/rec-([a-f0-9]+)-(\d{4}-\d{2})$/);
+    if (rm && m === 'PUT') {
+      if (!owner) throw new HttpError(403, 'Only the owner marks expenses as paid');
+      const k = `${rm[1]}|${rm[2]}`;
+      if (body.status === 'paid') db.recurringPaid[k] = now; else delete db.recurringPaid[k];
+      await saveDb();
+      return send(res, 200, { ok: true });
     }
     const em = p.match(/^\/api\/expenses\/([a-f0-9]+)$/);
     const e = em && db.expenses.find((x) => x.id === em[1]);
     if (!e) throw new HttpError(404, 'Not found');
-    const mineUnpaid = e.addedBy === me.username && e.status === 'unpaid';
     if (m === 'PUT') {
       if (body.status !== undefined) {
         if (!owner) throw new HttpError(403, 'Only the owner marks expenses as paid');
         e.status = body.status === 'paid' ? 'paid' : 'unpaid';
         e.paidAt = e.status === 'paid' ? now : null;
       }
-      if (body.amount !== undefined || body.date !== undefined || body.category !== undefined || body.note !== undefined) {
-        if (!owner && !mineUnpaid) bad('You can only change your own unpaid expenses');
-        Object.assign(e, clean(body, e));
+      if (['name', 'amount', 'date', 'category', 'note'].some((k) => body[k] !== undefined)) {
+        if (!canEdit(e.addedBy, e.status === 'unpaid')) bad('You can only change your own unpaid expenses');
+        if (body.date !== undefined && !isDate(body.date)) bad('Pick a date');
+        Object.assign(e, clean(body, e), body.date ? { date: body.date } : {});
       }
       await saveDb();
-      return send(res, 200, expenseOut(e));
+      return send(res, 200, e);
     }
     if (m === 'DELETE') {
-      if (!owner && !mineUnpaid) bad('You can only delete your own unpaid expenses');
+      if (!canEdit(e.addedBy, e.status === 'unpaid')) bad('You can only delete your own unpaid expenses');
       db.expenses.splice(db.expenses.indexOf(e), 1);
       await saveDb();
       return send(res, 200, { ok: true });
@@ -1270,17 +1337,41 @@ async function api(req, res, url, body) {
         for (const [k, s2] of Object.entries(db.sessions)) if (s2.username === a.username) delete db.sessions[k];
       }
       if (body.active !== undefined) a.active = !!body.active;
+      if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); a.salary = v; }
       await saveDb();
-      return send(res, 200, publicUser(a));
+      return send(res, 200, { ...publicUser(a), salary: a.salary });
     }
     if (p === '/api/owner/costs' && m === 'GET') {
-      const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { name: u.name, salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
-      const expenses = db.expenses.filter((e) => e.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date) || b.at - a.at);
-      const payroll = Math.round(staff.reduce((x, s2) => x + s2.net, 0) * 100) / 100;
-      const exp = Math.round(expenses.reduce((x, e) => x + e.amount, 0) * 100) / 100;
+      const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
+      for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: Number(a.salary) || 0, deduction: 0, net: Number(a.salary) || 0 });
+      const expenses = allExpenses(now).filter((e) => e.date.startsWith(month));
+      const payroll = r2(staff.reduce((x, s2) => x + s2.net, 0));
       const byCat = {};
-      for (const e of expenses) byCat[e.category] = Math.round(((byCat[e.category] || 0) + e.amount) * 100) / 100;
-      return send(res, 200, { month, staff, payroll, expenses: expenses.map(expenseOut), expenseTotal: exp, byCategory: byCat, total: Math.round((payroll + exp) * 100) / 100, ...expenseSummary(month) });
+      for (const e of expenses) byCat[e.category] = r2((byCat[e.category] || 0) + e.amount);
+      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, incomePerUnit: pr.incomePerUnit || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
+      return send(res, 200, { month, staff, payroll, byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0)), ...expenseSummary(month, now) });
+    }
+    if (p === '/api/owner/project-income' && m === 'PUT') {
+      const pr = projectById(body.projectId);
+      if (!pr) bad('Unknown project');
+      for (const k of ['incomePerUnit', 'monthlyIncome']) if (body[k] !== undefined) { const v = Number(body[k] || 0); if (!(v >= 0) || v > 1e9) bad('Bad amount'); pr[k] = v; }
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/owner/people' && m === 'GET') {
+      return send(res, 200, db.users.filter((u) => u.role !== 'owner').map((u) => ({ ...publicUser(u), salary: u.salary })));
+    }
+    if (p === '/api/owner/role' && m === 'PUT') {
+      // make a staff member the admin, or an admin back into staff
+      const u = findUser(body.username);
+      if (!u || u.role === 'owner') bad('Unknown person');
+      if (!['admin', 'user'].includes(body.role)) bad('Role must be admin or staff');
+      if (u.role === 'admin' && body.role === 'user' && db.users.filter((x) => x.role === 'admin').length === 1 && !body.force) bad('This is the only admin. Make someone else admin first, or confirm.');
+      u.role = body.role;
+      if (u.role === 'user') { scheduleOf(u); if (!Array.isArray(u.projects)) u.projects = []; }
+      for (const [k, s2] of Object.entries(db.sessions)) if (s2.username === u.username) delete db.sessions[k]; // log them in again with the new role
+      await saveDb();
+      return send(res, 200, publicUser(u));
     }
     throw new HttpError(404, 'Not found');
   }
@@ -1427,8 +1518,9 @@ async function api(req, res, url, body) {
           const w = workForMonth(u, month).find((x) => x.projectId === pr.id);
           return { username: u.username, name: u.name, dailyTarget: a.dailyTarget, monthlyTarget: a.monthlyTarget, days: a.days || null, schedule: scheduleOf(u).map((d) => d.on), monthDone: w.done, monthTarget: w.target };
         });
+        const { incomePerUnit, monthlyIncome, ...prPublic } = pr; void incomePerUnit; void monthlyIncome; // income is owner-only
         return {
-          ...pr, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
+          ...prPublic, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
           adminMonthDone: adminMonthDone(pr.id, month),
           monthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, month) : 0),
           monthTarget: pr.teamMonthlyTarget ?? round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
@@ -1752,7 +1844,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

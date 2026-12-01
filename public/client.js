@@ -147,6 +147,11 @@ function setMe(r) {
   S.perms = r.perms || {};
   S.tab = isMgr() ? 'dashboard' : 'today';
 }
+function adminTabs() {
+  const t = ADMIN_TABS.filter(([k]) => k !== 'projects' || can('projects')); // projects are owner-only unless allowed
+  if (can('expenses')) t.splice(t.length - 1, 0, ['expenses', '💸', 'Expenses']);
+  return t;
+}
 const isMgr = () => S.me && (S.me.role === 'admin' || S.me.role === 'owner');
 const isOwner = () => S.me && S.me.role === 'owner';
 const can = (perm) => isOwner() || !!(S.perms && S.perms[perm]);
@@ -188,12 +193,12 @@ async function logout() {
 
 /* ---------------- shell ---------------- */
 const USER_TABS = [['today', '⏱', 'Today'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
-const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['expenses', '💸', 'Expenses'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
   document.title = 'Atlas Geo Attendance';
-  const tabs = isOwner() ? OWNER_TABS : S.me.role === 'admin' ? (can('expenses') ? [...ADMIN_TABS.slice(0, -1), ['expenses', '💸', 'Expenses'], ADMIN_TABS[ADMIN_TABS.length - 1]] : ADMIN_TABS) : USER_TABS;
+  const tabs = isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS;
   $app.innerHTML = `
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
@@ -1581,31 +1586,83 @@ function resetDay(u, date) {
   });
 }
 
-/* ---------------- Office expenses (shared by owner and admin) ---------------- */
-function expenseList(list, owner) {
-  if (!list.length) return '<p class="small muted">No expenses yet.</p>';
-  return `<ul class="list" style="margin-top:.6rem">${list.map((e) => {
-    const mine = e.addedBy === S.me.username && e.status === 'unpaid';
-    return `<li>
-      <div class="row between"><span><b>${money(e.amount)}</b> · ${esc(e.category)}</span>${e.status === 'paid' ? pill('approved', 'Paid ✓') : pill('pending', 'Unpaid – company owes')}</div>
-      <div class="small muted">${esc(fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · added by ${esc(e.addedByName)}${e.note ? ' · ' + esc(e.note) : ''}${e.paidAt ? ' · paid ' + esc(new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(e.paidAt)) : ''}</div>
-      <div class="row" style="gap:.3rem;margin-top:.3rem">
-        ${owner ? `<button class="${e.status === 'paid' ? 'ghost' : 'ok'} sm" data-paid="${e.id}" data-to="${e.status === 'paid' ? 'unpaid' : 'paid'}">${e.status === 'paid' ? 'Mark unpaid' : '✓ Mark paid'}</button>` : ''}
-        ${owner || mine ? `<button class="ghost sm" data-editexp="${e.id}">Edit</button><button class="ghost sm" style="color:var(--bad)" data-delexp="${e.id}">Delete</button>` : ''}
-      </div></li>`;
-  }).join('')}</ul>`;
+/* ---------------- Office expenses (owner, and admin if allowed) ---------------- */
+const EXP_CATS = ['Rent', 'Electricity', 'Internet', 'Software', 'Equipment', 'Office supplies', 'Food & tea', 'Transport', 'Maintenance', 'Other'];
+function expenseRow(e) {
+  const owner = isOwner();
+  const mine = e.addedBy === S.me.username && e.status === 'unpaid';
+  return `<li>
+    <div class="row between"><span><b>${money(e.amount)}</b> · ${esc(e.name)}${e.recurring ? ' <span class="pill off">🔁 monthly</span>' : ''}</span>${e.status === 'paid' ? pill('approved', 'Paid ✓') : pill('pending', 'Due')}</div>
+    <div class="small muted">${esc(fmtDate(e.date, { day: 'numeric', month: 'short', year: 'numeric' }))} · ${esc(e.category)} · added by ${esc(e.addedByName)}${e.note && !e.recurring ? ' · ' + esc(e.note) : ''}${e.paidAt ? ' · paid ' + esc(new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(e.paidAt)) : ''}</div>
+    <div class="row" style="gap:.3rem;margin-top:.3rem">
+      ${owner ? `<button class="${e.status === 'paid' ? 'ghost' : 'ok'} sm" data-paid="${e.id}" data-to="${e.status === 'paid' ? 'unpaid' : 'paid'}">${e.status === 'paid' ? 'Mark unpaid' : '✓ Mark paid'}</button>` : ''}
+      ${!e.recurring && (owner || mine) ? `<button class="ghost sm" data-editexp="${e.id}">Edit</button><button class="ghost sm" style="color:var(--bad)" data-delexp="${e.id}">Delete</button>` : ''}
+    </div></li>`;
 }
-function bindExpenseList(v, owner) {
-  v.querySelectorAll('[data-paid]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/expenses/' + b.dataset.paid, { method: 'PUT', body: { status: b.dataset.to } }); toast(b.dataset.to === 'paid' ? 'Marked as paid' : 'Marked as unpaid'); renderView(); }));
+async function expensesView(v) {
+  S.expTab = S.expTab || 'month';
+  const ex = await api('/api/expenses?month=' + S.month);
+  const sub = [['month', 'This month'], ['monthly', `Every month (${ex.recurring.filter((t) => t.active).length})`], ['dues', `Remaining dues (${ex.duesCount})`]];
+  v.innerHTML = `
+    <div class="card"><div class="row between"><h2 style="margin:0">💸 Office expenses</h2>${monthPicker('e')}</div>
+      <div class="grid stats" style="margin-top:.7rem">
+        <div class="stat"><div class="v money">${money(ex.monthTotal)}</div><div class="l">Total this month</div></div>
+        <div class="stat ok"><div class="v money">${money(ex.monthPaid)}</div><div class="l">Paid</div></div>
+        <div class="stat ${ex.duesTotal ? 'warn' : ''}"><div class="v money">${money(ex.duesTotal)}</div><div class="l">Remaining dues (all months)</div></div>
+      </div>
+      ${isOwner() ? '' : '<p class="small muted" style="margin-bottom:0">The owner marks expenses as paid when the company pays them.</p>'}
+    </div>
+    <div class="card"><h2>➕ Add expense</h2>
+      <form id="expForm"><div class="fields">
+        <div class="full"><label>Name</label><input name="name" maxlength="60" placeholder="e.g. Office rent, Fiber internet, Printer ink" required></div>
+        <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" inputmode="numeric" required></div>
+        <div><label>Date</label><input type="date" name="date" value="${esc(S.month === S.today.slice(0, 7) ? S.today : S.month + '-01')}" required></div>
+        <div class="full"><label>Type</label><input name="category" list="expCats" placeholder="e.g. Rent"><datalist id="expCats">${EXP_CATS.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
+        <div class="full"><label>Note</label><input name="note" maxlength="200" placeholder="Optional"></div>
+        <div class="full"><label class="inline-check"><input type="checkbox" name="recurring"> 🔁 Repeats every month (e.g. rent, internet) — added as a due each month</label></div>
+        ${isOwner() ? '<div class="full"><label class="inline-check"><input type="checkbox" name="paid"> Already paid</label></div>' : ''}
+      </div><div class="error" id="expErr"></div><button class="block" style="margin-top:.6rem">Add expense</button></form>
+    </div>
+    <div class="card">
+      <div class="chips proj-pick">${sub.map(([k, l]) => `<button type="button" class="chip-btn ${S.expTab === k ? 'on' : ''}" data-exptab="${k}">${esc(l)}</button>`).join('')}</div>
+      ${S.expTab === 'month' ? (ex.expenses.length ? `<ul class="list" style="margin-top:.5rem">${ex.expenses.map(expenseRow).join('')}</ul>` : '<p class="small muted">No expenses this month.</p>')
+        : S.expTab === 'dues' ? (ex.dues.length ? `<div class="notice warn small" style="margin-top:.6rem">Still to be paid by the company: <b>${money(ex.duesTotal)}</b> (${ex.duesCount})</div><ul class="list">${ex.dues.map(expenseRow).join('')}</ul>` : '<p class="small muted">Nothing due. 🎉</p>')
+        : (ex.recurring.length ? `<ul class="list" style="margin-top:.5rem">${ex.recurring.map((t) => `<li>
+            <div class="row between"><span><b>${money(t.amount)}</b> · ${esc(t.name)}</span>${t.active ? pill('present', 'active') : pill('off', 'stopped')}</div>
+            <div class="small muted">${esc(t.category)} · from ${esc(fmtMonth(t.startMonth))}${t.endMonth ? ' to ' + esc(fmtMonth(t.endMonth)) : ''} · added by ${esc(t.addedByName)}</div>
+            ${t.active && (isOwner() || t.addedBy === S.me.username) ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="ghost sm" data-editrec="${t.id}">Change amount</button><button class="ghost sm" style="color:var(--bad)" data-stoprec="${t.id}">Stop after this month</button></div>` : ''}
+          </li>`).join('')}</ul>` : '<p class="small muted">No monthly expenses yet. Tick “Repeats every month” when adding one.</p>')}
+    </div>`;
+  bindMonthPicker(v, renderView);
+  v.querySelectorAll('[data-exptab]').forEach((b) => b.onclick = () => { S.expTab = b.dataset.exptab; renderView(); });
+  const ef = v.querySelector('#expForm');
+  ef.onsubmit = (e) => { e.preventDefault(); withBtn(ef.querySelector('button'), async () => {
+    const x = formData(ef);
+    try { await api('/api/expenses', { method: 'POST', body: { ...x, recurring: !!x.recurring, status: x.paid ? 'paid' : 'unpaid' } }); toast(x.recurring ? 'Monthly expense added' : 'Expense added'); renderView(); }
+    catch (err) { v.querySelector('#expErr').textContent = err.message; }
+  }); };
+  v.querySelectorAll('[data-paid]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/expenses/' + b.dataset.paid, { method: 'PUT', body: { status: b.dataset.to } }); toast(b.dataset.to === 'paid' ? 'Marked as paid' : 'Marked as due'); renderView(); }));
   v.querySelectorAll('[data-delexp]').forEach((b) => b.onclick = () => { if (confirm('Delete this expense?')) withBtn(b, async () => { await api('/api/expenses/' + b.dataset.delexp, { method: 'DELETE' }); toast('Deleted'); renderView(); }); });
-  v.querySelectorAll('[data-editexp]').forEach((b) => b.onclick = async () => {
-    const all = (await api('/api/expenses?month=' + S.month)).expenses; const e = all.find((x) => x.id === b.dataset.editexp);
-    if (!e) return;
+  v.querySelectorAll('[data-stoprec]').forEach((b) => b.onclick = () => { if (confirm('Stop this monthly expense after this month? Past months stay as they are.')) withBtn(b, async () => { await api('/api/recurring/' + b.dataset.stoprec, { method: 'DELETE' }); toast('Stopped'); renderView(); }); });
+  v.querySelectorAll('[data-editrec]').forEach((b) => b.onclick = () => {
+    const t = ex.recurring.find((x) => x.id === b.dataset.editrec);
+    openModal(`<h2>${esc(t.name)}</h2><form id="ref"><label>Amount every month (Rs)</label><input type="number" name="amount" min="1" value="${t.amount}" required>
+      <label>Name</label><input name="name" value="${esc(t.name)}" required>
+      <div class="row" style="margin-top:.6rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save</button></div></form>
+      <p class="small muted">Applies to every month of this expense that is shown, including past months.</p>`, (m) => {
+      m.querySelector('#cx').onclick = closeModal;
+      const f = m.querySelector('#ref');
+      f.onsubmit = (ev) => { ev.preventDefault(); withBtn(f.querySelector('button:last-child'), async () => { await api('/api/recurring/' + t.id, { method: 'PUT', body: formData(f) }); closeModal(); toast('Saved'); renderView(); }); };
+    });
+  });
+  v.querySelectorAll('[data-editexp]').forEach((b) => b.onclick = () => {
+    const e = ex.expenses.concat(ex.dues).find((x) => x.id === b.dataset.editexp);
     openModal(`<h2>Edit expense</h2><form id="eef"><div class="fields">
-      <div><label>Date</label><input type="date" name="date" value="${esc(e.date)}" required></div>
+      <div class="full"><label>Name</label><input name="name" value="${esc(e.name)}" required></div>
       <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" value="${e.amount}" required></div>
-      <div class="full"><label>Type</label><input name="category" list="expCats" value="${esc(e.category)}" required></div>
-      <div class="full"><label>Note</label><input name="note" value="${esc(e.note)}" maxlength="200"></div></div>
+      <div><label>Date</label><input type="date" name="date" value="${esc(e.date)}" required></div>
+      <div class="full"><label>Type</label><input name="category" list="expCats" value="${esc(e.category)}"></div>
+      <div class="full"><label>Note</label><input name="note" value="${esc(e.note || '')}" maxlength="200"></div></div>
       <div class="row" style="margin-top:.6rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save</button></div></form>`, (m) => {
       m.querySelector('#cx').onclick = closeModal;
       const f = m.querySelector('#eef');
@@ -1613,94 +1670,86 @@ function bindExpenseList(v, owner) {
     });
   });
 }
-async function expensesView(v) {
-  const ex = await api('/api/expenses?month=' + S.month);
-  const owed = ex.expenses.filter((e) => e.status === 'unpaid');
-  const rest = ex.expenses.filter((e) => e.status === 'paid');
-  v.innerHTML = `
-    <div class="card"><div class="row between"><h2 style="margin:0">💸 Office expenses</h2>${monthPicker('e')}</div>
-      <div class="grid stats" style="margin-top:.7rem">
-        <div class="stat"><div class="v money">${money(ex.monthTotal)}</div><div class="l">You spent this month</div></div>
-        <div class="stat ok"><div class="v money">${money(ex.monthPaid)}</div><div class="l">Paid back by company</div></div>
-        <div class="stat ${ex.owedTotal ? 'warn' : ''}"><div class="v money">${money(ex.owedTotal)}</div><div class="l">Still owed to you (${ex.owedCount})</div></div>
-      </div>
-      <p class="small muted" style="margin-bottom:0">Record what you spent for the office. The owner marks each one as paid when the company pays it. Salaries are not shown here.</p>
-    </div>
-    <div class="card"><h2>➕ Add expense</h2>
-      <form id="expForm"><div class="fields">
-        <div><label>Date</label><input type="date" name="date" value="${esc(S.month === S.today.slice(0, 7) ? S.today : S.month + '-01')}" required></div>
-        <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" inputmode="numeric" required></div>
-        <div class="full"><label>Type</label><input name="category" list="expCats" placeholder="e.g. Internet" required><datalist id="expCats">${EXP_CATS.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
-        <div class="full"><label>Note</label><input name="note" maxlength="200" placeholder="What was it for?"></div>
-      </div><div class="error" id="expErr"></div><button class="block" style="margin-top:.6rem">Add expense</button></form>
-    </div>
-    <div class="card"><h2>My expenses</h2>${expenseList(owed.concat(rest), false)}</div>`;
-  bindMonthPicker(v, renderView);
-  const ef = v.querySelector('#expForm');
-  ef.onsubmit = (e) => { e.preventDefault(); withBtn(ef.querySelector('button'), async () => {
-    try { await api('/api/expenses', { method: 'POST', body: formData(ef) }); toast('Expense added — waiting for payment'); renderView(); }
-    catch (err) { v.querySelector('#expErr').textContent = err.message; }
-  }); };
-  bindExpenseList(v, false);
-}
 
 /* =================================================================== */
 /* OWNER (Sidd)                                                         */
 /* =================================================================== */
-const EXP_CATS = ['Rent', 'Electricity', 'Internet', 'Software', 'Equipment', 'Office supplies', 'Food & tea', 'Transport', 'Maintenance', 'Other'];
 async function ownerView(v) {
-  const [pm, c, ex] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/expenses?month=' + S.month)]);
-  c.owedList = ex.expenses.filter((e) => e.status === 'unpaid'); // unpaid from any month first
-  const adm = pm.admins[0];
+  const [pm, c, people] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people')]);
+  let f0 = { sal: true, exp: true, dues: false };
+  try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter') || '{}') }; } catch {}
+  const admins = people.filter((p) => p.role === 'admin');
   v.innerHTML = `
     <div class="card">
-      <div class="row between"><h2 style="margin:0">💰 Office costs</h2>${monthPicker('o')}</div>
-      <div class="hero-row" style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:.7rem">
-        <div><div style="font-size:2rem;font-weight:800">${money(c.total)}</div><div class="small muted">total cost this month</div></div>
+      <div class="row between"><h2 style="margin:0">💰 Costs &amp; profit</h2>${monthPicker('o')}</div>
+      <div class="cost-filter">
+        <label class="inline-check"><input type="checkbox" data-f="sal" ${f0.sal ? 'checked' : ''}> Salaries <b>${money(c.payroll)}</b></label>
+        <label class="inline-check"><input type="checkbox" data-f="exp" ${f0.exp ? 'checked' : ''}> Office expenses this month <b>${money(c.monthTotal)}</b> <span class="muted">(${money(c.monthPaid)} paid)</span></label>
+        <label class="inline-check"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}> Remaining dues from earlier months <b>${money(c.olderDuesTotal)}</b></label>
       </div>
-      <div class="grid stats" style="margin-top:.6rem">
-        <div class="stat"><div class="v money">${money(c.payroll)}</div><div class="l">Salaries (net, after cuts)</div></div>
-        <div class="stat"><div class="v money">${money(c.expenseTotal)}</div><div class="l">Office expenses (${money(c.monthPaid)} paid)</div></div>
+      <div class="grid stats" style="margin-top:.7rem">
+        <div class="stat"><div class="v money" id="costTotal"></div><div class="l">Total cost (ticked)</div></div>
+        <div class="stat info"><div class="v money">${money(c.revenue)}</div><div class="l">Project income</div></div>
+        <div class="stat" id="profitBox"><div class="v money" id="profit"></div><div class="l">Profit</div></div>
+        <div class="stat ${c.duesTotal ? 'warn' : ''}"><div class="v money">${money(c.duesTotal)}</div><div class="l">All dues (${c.duesCount})</div></div>
       </div>
-      ${c.owedCount ? `<div class="notice warn" style="margin-top:.6rem">💸 <b>${money(c.owedTotal)}</b> still to be paid by the company (${c.owedCount} expense${c.owedCount > 1 ? 's' : ''}) — see below.</div>` : ''}
       <h3 style="margin-top:1rem">Salaries</h3>
-      <table class="calc"><tbody>${c.staff.map((x) => `<tr><td>${esc(x.name)}</td><td class="small muted">${money(x.salary)}${x.deduction ? ` − ${money(x.deduction)}` : ''}</td><td class="money"><b>${money(x.net)}</b></td></tr>`).join('')}</tbody></table>
-      ${Object.keys(c.byCategory).length ? `<h3 style="margin-top:1rem">Expenses by type</h3><table class="calc"><tbody>${Object.entries(c.byCategory).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<tr><td>${esc(k)}</td><td class="money"><b>${money(a)}</b></td></tr>`).join('')}</tbody></table>` : ''}
+      <table class="calc"><tbody>${c.staff.map((x) => `<tr><td>${esc(x.name)}${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</td><td class="small muted">${money(x.salary)}${x.deduction ? ` − ${money(x.deduction)}` : ''}</td><td class="money"><b>${money(x.net)}</b></td></tr>`).join('')}</tbody></table>
+      ${Object.keys(c.byCategory).length ? `<h3 style="margin-top:1rem">Office expenses by type</h3><table class="calc"><tbody>${Object.entries(c.byCategory).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<tr><td>${esc(k)}</td><td class="money"><b>${money(a)}</b></td></tr>`).join('')}</tbody></table>` : ''}
+      <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
     </div>
-    <div class="card"><h2>➕ Office expenses</h2>
-      <form id="expForm"><div class="fields">
-        <div><label>Date</label><input type="date" name="date" value="${esc(S.month === S.today.slice(0, 7) ? S.today : S.month + '-01')}" required></div>
-        <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" inputmode="numeric" required></div>
-        <div class="full"><label>Type</label><input name="category" list="expCats" placeholder="e.g. Rent" required><datalist id="expCats">${EXP_CATS.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
-        <div class="full"><label>Note</label><input name="note" maxlength="200" placeholder="Optional"></div>
-        <div class="full"><label class="inline-check"><input type="checkbox" name="paid" checked> Already paid by the company</label></div>
-      </div><div class="error" id="expErr"></div><button class="block" style="margin-top:.6rem">Add expense</button></form>
-      ${expenseList(c.owedList.concat(c.expenses.filter((e) => e.status === 'paid')), true)}
+    <div class="card"><h2>📁 Project income (only you see this)</h2>
+      <p class="small muted" style="margin-top:0">Income = completed ${esc(c.projects[0]?.unit || 'units')} × rate + fixed monthly amount.</p>
+      ${c.projects.map((p) => `<form class="proj-inc" data-pid="${esc(p.id)}">
+        <div class="row between"><b>${esc(p.name)}</b><span class="small">${num(p.units)} ${esc(p.unit)} → <b>${money(p.revenue)}</b></span></div>
+        <div class="fields"><div><label>Rs per ${esc(p.unit.replace(/s$/, ''))}</label><input type="number" name="incomePerUnit" min="0" step="0.01" value="${p.incomePerUnit || ''}" placeholder="0"></div>
+        <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div></div>
+        <button class="secondary sm" style="margin-top:.4rem">Save</button></form>`).join('') || '<p class="muted">No projects yet.</p>'}
     </div>
-    <div class="card"><h2>🛡 What the admin can do</h2>
-      <p class="small muted" style="margin-top:0">Untick anything the admin should not be able to do. Changes apply straight away. You can always do everything.</p>
-      <div class="perm-list">${Object.entries(pm.labels).map(([k, label]) => `<label class="perm"><input type="checkbox" data-perm="${k}" ${pm.perms[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
+    <div class="card"><h2>👥 People &amp; admin</h2>
+      <p class="small muted" style="margin-top:0">Choose who is the admin. Staff salaries are set in Staff → Manage; admin salary here.</p>
+      <ul class="list">${people.map((p) => `<li class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">@${esc(p.username)}</span><br><span class="pill ${p.role === 'admin' ? 'in' : 'off'}">${p.role === 'admin' ? 'admin' : 'staff'}</span></span>
+        <button class="${p.role === 'admin' ? 'ghost' : 'secondary'} sm" data-role="${esc(p.username)}" data-to="${p.role === 'admin' ? 'user' : 'admin'}">${p.role === 'admin' ? 'Make staff' : 'Make admin'}</button></li>`).join('')}</ul>
     </div>
-    ${adm ? `<div class="card"><h2>👤 Admin account</h2>
+    ${admins.map((adm) => `<div class="card"><h2>👤 Admin: ${esc(adm.name)}</h2>
       <div class="row between"><span>@${esc(adm.username)} · ${adm.active ? '<span class="pill present">active</span>' : '<span class="pill absent">blocked</span>'}</span>
-        <button class="secondary sm" id="admToggle">${adm.active ? 'Block login' : 'Allow login'}</button></div>
-      <form id="admPw" style="margin-top:.6rem"><label>Set a new admin password</label><input name="password" minlength="6" autocomplete="new-password" required>
-        <button class="block" style="margin-top:.5rem">Change admin password</button></form></div>` : ''}`;
+        <button class="secondary sm" data-admtoggle="${esc(adm.username)}" data-active="${adm.active ? 1 : 0}">${adm.active ? 'Block login' : 'Allow login'}</button></div>
+      <form class="adm-form" data-u="${esc(adm.username)}" style="margin-top:.6rem"><div class="fields">
+        <div><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" value="${adm.salary || 0}"></div>
+        <div><label>New password</label><input name="password" minlength="6" autocomplete="new-password" placeholder="leave empty to keep"></div></div>
+        <button class="block" style="margin-top:.5rem">Save admin</button></form></div>`).join('')}
+    <div class="card"><h2>🛡 What the admin can do</h2>
+      <p class="small muted" style="margin-top:0">Untick anything the admin should not do. Projects and profit are yours only unless you tick “projects”. You can always do everything.</p>
+      <div class="perm-list">${Object.entries(pm.labels).map(([k, label]) => `<label class="perm"><input type="checkbox" data-perm="${k}" ${pm.perms[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
+    </div>`;
   bindMonthPicker(v, renderView);
-  const ef = v.querySelector('#expForm');
-  ef.onsubmit = (e) => { e.preventDefault(); withBtn(ef.querySelector('button'), async () => {
-    const x = formData(ef);
-    try { await api('/api/expenses', { method: 'POST', body: { ...x, status: x.paid ? 'paid' : 'unpaid' } }); toast('Expense added'); renderView(); }
-    catch (err) { v.querySelector('#expErr').textContent = err.message; }
-  }); };
-  bindExpenseList(v, true);
+  const recalc = () => {
+    const f = {}; v.querySelectorAll('[data-f]').forEach((x) => { f[x.dataset.f] = x.checked; });
+    try { localStorage.setItem('ownerCostFilter', JSON.stringify(f)); } catch {}
+    const total = (f.sal ? c.payroll : 0) + (f.exp ? c.monthTotal : 0) + (f.dues ? c.olderDuesTotal : 0);
+    const profit = c.revenue - total;
+    v.querySelector('#costTotal').textContent = money(total);
+    v.querySelector('#profit').textContent = (profit < 0 ? '−' : '') + money(Math.abs(profit));
+    v.querySelector('#profitBox').className = 'stat ' + (profit >= 0 ? 'ok' : 'bad');
+  };
+  v.querySelectorAll('[data-f]').forEach((x) => x.onchange = recalc); recalc();
+  v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
+  v.querySelectorAll('.proj-inc').forEach((f) => f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, incomePerUnit: Number(x.incomePerUnit || 0), monthlyIncome: Number(x.monthlyIncome || 0) } }); toast('Income saved'); renderView(); }); });
+  v.querySelectorAll('[data-role]').forEach((b) => b.onclick = () => {
+    const toAdmin = b.dataset.to === 'admin'; const who = people.find((p) => p.username === b.dataset.role);
+    if (!confirm(toAdmin ? `Make ${who.name} an admin? They will log in again and get the admin screens.` : `Make ${who.name} staff again? They lose admin access.`)) return;
+    withBtn(b, async () => {
+      try { await api('/api/owner/role', { method: 'PUT', body: { username: who.username, role: b.dataset.to } }); }
+      catch (e) { if (!/only admin/i.test(e.message) || !confirm(e.message + '\n\nContinue anyway?')) throw e; await api('/api/owner/role', { method: 'PUT', body: { username: who.username, role: b.dataset.to, force: true } }); }
+      toast(toAdmin ? `${who.name} is now an admin` : `${who.name} is staff again`); renderView();
+    });
+  });
+  v.querySelectorAll('[data-admtoggle]').forEach((b) => b.onclick = () => withBtn(b, async () => { const on = b.dataset.active === '1'; await api('/api/owner/admin', { method: 'PUT', body: { username: b.dataset.admtoggle, active: !on } }); toast(on ? 'Login blocked' : 'Login allowed'); renderView(); }));
+  v.querySelectorAll('.adm-form').forEach((f) => f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/admin', { method: 'PUT', body: { username: f.dataset.u, salary: Number(x.salary || 0), ...(x.password ? { password: x.password } : {}) } }); toast(x.password ? 'Saved — admin must log in again' : 'Saved'); renderView(); }); });
   v.querySelectorAll('[data-perm]').forEach((c2) => c2.onchange = async () => {
     try { await api('/api/owner/perms', { method: 'PUT', body: { [c2.dataset.perm]: c2.checked } }); toast(c2.checked ? 'Admin allowed' : 'Admin not allowed'); }
     catch (e) { toast(e.message, true); c2.checked = !c2.checked; }
   });
-  v.querySelector('#admToggle')?.addEventListener('click', (e) => withBtn(e.target, async () => { await api('/api/owner/admin', { method: 'PUT', body: { username: adm.username, active: !adm.active } }); toast(adm.active ? 'Admin login blocked' : 'Admin login allowed'); renderView(); }));
-  const ap = v.querySelector('#admPw');
-  if (ap) ap.onsubmit = (e) => { e.preventDefault(); withBtn(ap.querySelector('button'), async () => { await api('/api/owner/admin', { method: 'PUT', body: { username: adm.username, password: formData(ap).password } }); ap.reset(); toast('Admin password changed — admin must log in again'); }); };
 }
 
 async function adminSettings(v) {
