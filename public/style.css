@@ -505,3 +505,4 @@ body[data-tab="chat"] .chat-head-bubble { display: none; }
 .msg .t .rbtn:hover, .msg .t .rbtn:focus-visible { opacity: 1; }
 .msg .t .edited { font-style: italic; }
 .update-pill { position: fixed; top: calc(.6rem + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 80; border-radius: 999px; box-shadow: 0 6px 18px #0004; }
+.card.g-radio { padding: .55rem .8rem; border-top: 0; margin-bottom: .6rem; }

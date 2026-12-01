@@ -77,22 +77,22 @@ const app = require('../server.js');
   assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'x' })).status, 403);
   assert.equal((await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'Markups crew', members: ['usman', 'gull', 'hamza'] })).status, 200);
   assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.groups.length, 2, 'hamza added');
-  // group radio: member sets it, owner locks it, staff blocked while locked, unlock, http links refused
+  // company radio (one for everyone): anyone sets it, owner/admin lock it, staff blocked while locked
   const st = { id: 's1', name: 'FM 100', url: 'https://stream.test/fm100', logo: 'javascript:x', city: 'Lahore' };
-  const r1 = await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: st });
+  const r1 = await call('usman', 'PUT', '/api/radio', { station: st });
   assert.equal(r1.status, 200); assert.equal(r1.d.station.byName, 'Usman'); assert.equal(r1.d.station.logo, '', 'unsafe logo dropped');
-  assert.equal((await call('admin', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: st })).status, 404, 'admin not in group');
-  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { locked: true })).status, 403, 'staff cannot lock');
-  assert.equal((await call('sidd', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { locked: true })).d.locked, true);
-  const blocked = await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, name: 'Other' } });
-  assert.equal(blocked.status, 403); assert.match(blocked.d.error, /locked by Sidd/);
-  assert.equal((await call('sidd', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, name: 'Radio Pakistan' } })).d.station.byName, 'Sidd');
-  await call('sidd', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { locked: false });
-  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, url: 'http://plain.test/x' } })).status, 400, 'http refused');
-  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, name: 'City FM' } })).status, 200, 'unlocked again');
-  const grm = await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`);
-  assert.equal(grm.d.radio.station.name, 'City FM'); assert.equal(grm.d.radio.station.byName, 'Gull'); assert.equal(grm.d.radio.locked, false);
-  assert.ok(grm.d.messages.some((x) => x.text === '🔒 locked the group radio'), 'radio changes are posted in the chat');
+  assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.radio.station.name, 'FM 100', 'everyone sees the same radio');
+  assert.equal((await call('gull', 'PUT', '/api/radio', { locked: true })).status, 403, 'staff cannot lock');
+  assert.equal((await call('admin', 'PUT', '/api/radio', { locked: true })).d.locked, true, 'admin can lock');
+  const blocked = await call('gull', 'PUT', '/api/radio', { station: { ...st, name: 'Other' } });
+  assert.equal(blocked.status, 403); assert.match(blocked.d.error, /locked by/);
+  assert.equal((await call('sidd', 'PUT', '/api/radio', { station: { ...st, name: 'Radio Pakistan' } })).d.station.byName, 'Sidd');
+  await call('sidd', 'PUT', '/api/radio', { locked: false });
+  assert.equal((await call('gull', 'PUT', '/api/radio', { station: { ...st, url: 'http://plain.test/x' } })).status, 400, 'http refused');
+  const ch = await call('gull', 'PUT', '/api/radio', { station: { ...st, name: 'City FM' } });
+  assert.equal(ch.d.station.byName, 'Gull'); assert.equal(ch.d.station.changed, true);
+  assert.equal((await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d.radio.station.name, 'City FM');
+  assert.equal((await call('usman', 'PUT', '/api/radio', { station: null })).d.station, null, 'turned off');
   // reply to a message: quoted copy is kept, the replied person gets it as a mention
   const orig = (await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Is the Rosor file ready?' })).d;
   const rep = await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Yes, uploaded', replyTo: orig.id });

@@ -1191,8 +1191,9 @@ const chatStore = {
   },
 };
 const canSeeGroup = (g, me) => me.role === 'owner' || g.members.includes(me.username);
-const groupRadio = (g) => ({ station: g.radio ? { ...g.radio, byName: displayName(g.radio.by).split(' (')[0] } : null, locked: !!g.radioLocked,
-  lockedByName: g.radioLocked && g.radioLockedBy ? displayName(g.radioLockedBy).split(' (')[0] : null });
+/** One company radio for everyone: who set it, and whether owner/admin locked it. */
+const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
+  lockedByName: db.radioLocked && db.radioLockedBy ? displayName(db.radioLockedBy) : null });
 const canManageGroup = (g, me) => me.role === 'owner' || g.createdBy === me.username;
 const displayName = (un) => { const u = findUser(un); return u ? u.name : un; }; // just the name (no "(Owner)" / "(Admin)")
 function cleanPhoto(v) {
@@ -1373,6 +1374,30 @@ async function api(req, res, url, body) {
     return send(res, 200, { ok: true });
   }
 
+  /* ---------------- company radio (one for everyone) ---------------- */
+  if (p === '/api/radio' && m === 'GET') return send(res, 200, companyRadio());
+  if (p === '/api/radio' && m === 'PUT') {
+    const mgr = isManager(me);
+    if (body.locked !== undefined) {
+      if (!mgr) throw new HttpError(403, 'Only the owner or admin can lock the radio');
+      db.radioLocked = !!body.locked; db.radioLockedBy = me.username;
+    }
+    if (body.station !== undefined) {
+      if (db.radioLocked && !mgr) throw new HttpError(403, `The radio is locked by ${displayName(db.radioLockedBy)}`);
+      if (body.station === null) db.radio = null;
+      else {
+        const st = body.station || {};
+        const url = String(st.url || '');
+        if (!/^https:\/\/[^\s"'<>]{4,500}$/.test(url)) bad('This station has no secure link');
+        const name = String(st.name || '').trim().slice(0, 80); if (!name) bad('Station needs a name');
+        const logo = /^https:\/\/[^\s"'<>]{4,500}$/.test(String(st.logo || '')) ? String(st.logo) : '';
+        db.radio = { id: String(st.id || '').slice(0, 64), name, url, logo, city: String(st.city || '').slice(0, 60), by: me.username, at: now, changed: !!db.radio };
+      }
+    }
+    await saveDb();
+    return send(res, 200, companyRadio());
+  }
+
   /* ---------------- group chat ---------------- */
   if (p === '/api/chat/people' && m === 'GET') {
     return send(res, 200, db.users.filter((u) => u.active !== false).map((u) => ({ username: u.username, name: u.name, role: u.role === 'user' ? 'staff' : u.role })));
@@ -1386,7 +1411,7 @@ async function api(req, res, url, body) {
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));
-    return send(res, 200, { groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0), mentionedTotal: out.reduce((a, g) => a + g.mentioned, 0) });
+    return send(res, 200, { radio: companyRadio(), groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0), mentionedTotal: out.reduce((a, g) => a + g.mentioned, 0) });
   }
   if (p === '/api/chat/groups' && m === 'POST') {
     const name = String(body.name || '').trim().slice(0, 50);
@@ -1416,7 +1441,7 @@ async function api(req, res, url, body) {
     await saveDb();
     return send(res, 200, { id: o.id, text, editedAt: now });
   }
-  const cg = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)(\/messages|\/read|\/radio)?$/);
+  const cg = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)(\/messages|\/read)?$/);
   if (cg) {
     const g = db.chatGroups.find((x) => x.id === cg[1]);
     if (!g || !canSeeGroup(g, me)) throw new HttpError(404, 'Group not found');
@@ -1439,38 +1464,6 @@ async function api(req, res, url, body) {
       await saveDb();
       return send(res, 200, { ok: true });
     }
-    // group radio: one shared station per group. Any member may change it unless the owner/admin locked it.
-    if (cg[2] === '/radio' && m === 'PUT') {
-      if (!g.members.includes(me.username) && me.role !== 'owner') throw new HttpError(403, 'Only group members can use the group radio');
-      const mgr = isManager(me);
-      let note = '';
-      if (body.locked !== undefined) {
-        if (!mgr) throw new HttpError(403, 'Only the owner or admin can lock the group radio');
-        g.radioLocked = !!body.locked; g.radioLockedBy = me.username;
-        note = g.radioLocked ? '🔒 locked the group radio' : '🔓 unlocked the group radio';
-      }
-      if (body.station !== undefined) {
-        if (g.radioLocked && !mgr) throw new HttpError(403, `The group radio is locked by ${displayName(g.radioLockedBy).split(' (')[0]}`);
-        if (body.station === null) { if (!g.radio) bad('The group radio is already off'); g.radio = null; note = '📻 turned the group radio off'; }
-        else {
-          const st = body.station || {};
-          const url = String(st.url || '');
-          if (!/^https:\/\/[^\s"'<>]{4,500}$/.test(url)) bad('This station has no secure link');
-          const name = String(st.name || '').trim().slice(0, 80); if (!name) bad('Station needs a name');
-          const logo = /^https:\/\/[^\s"'<>]{4,500}$/.test(String(st.logo || '')) ? String(st.logo) : '';
-          const changed = !!g.radio;
-          g.radio = { id: String(st.id || '').slice(0, 64), name, url, logo, city: String(st.city || '').slice(0, 60), by: me.username, at: now, changed };
-          note = changed ? `📻 changed the group radio to ${name} – tap Listen to hear it` : `📻 started the group radio: ${name} – tap Listen to hear it`;
-        }
-      }
-      if (note) {
-        const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text: note, image: null, imageType: null, at: now, mentions: [] };
-        await chatStore.insert(msg);
-        g.lastAt = now; g.lastText = note; g.lastAuthor = me.username;
-      }
-      await saveDb();
-      return send(res, 200, groupRadio(g));
-    }
     if (cg[2] === '/read' && m === 'POST') {
       db.chatRead[`${me.username}|${g.id}`] = Math.max(db.chatRead[`${me.username}|${g.id}`] || 0, Number(body.at) || now);
       await chatPatch(g.id, null, `${me.username}|${g.id}`, db.chatRead[`${me.username}|${g.id}`]);
@@ -1481,7 +1474,7 @@ async function api(req, res, url, body) {
       const list = await chatStore.list(g.id, after);
       // when each member last read this group -> "seen" ticks and "seen by" lists
       const reads = g.members.map((u) => ({ username: u, name: displayName(u), at: db.chatRead[`${u}|${g.id}`] || 0 }));
-      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), reads, serverTime: now, radio: groupRadio(g) });
+      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), reads, serverTime: now, radio: companyRadio() });
     }
     if (cg[2] === '/messages' && m === 'POST') {
       const text = String(body.text || '').trim().slice(0, 2000);
