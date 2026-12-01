@@ -285,9 +285,9 @@ function getPool() {
   if (!pgPool) {
     const { Pool } = require('pg');
     const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
-    // never wait forever: give up on a connection after 10s; the database ends stuck queries/transactions itself
-    pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000,
-      options: '-c statement_timeout=20000 -c lock_timeout=10000 -c idle_in_transaction_session_timeout=15000' });
+    // never wait forever: give up on a connection after 10s and on a query after 20s.
+    // (No startup "options": Neon's connection pooler refuses them. Timeouts are set inside each transaction instead.)
+    pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000, query_timeout: 20000 });
     pgPool.on('error', (e) => console.error('Postgres idle client error:', e.message)); // e.g. Neon closing idle connections
     tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())')
       .then(() => pgPool.query(`CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
@@ -305,7 +305,11 @@ async function withDb(write, fn) {
   const client = await pool.connect();
   const store = { state: null, client, inTx: false };
   try {
-    if (write) { await client.query('BEGIN'); store.inTx = true; }
+    if (write) {
+      await client.query('BEGIN'); store.inTx = true;
+      // the database itself ends a stuck write so a frozen request can never lock everyone out
+      await client.query("SET LOCAL lock_timeout = '10s'; SET LOCAL statement_timeout = '20s'; SET LOCAL idle_in_transaction_session_timeout = '15s'");
+    }
     let r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
     if (!r.rows.length) {
       await client.query('INSERT INTO app_state (id, data) VALUES (1, $1) ON CONFLICT (id) DO NOTHING', [JSON.stringify(migrate(seed()))]);
@@ -1238,7 +1242,7 @@ async function api(req, res, url, body) {
   const now = Date.now();
 
   if (p === '/api/health' && m === 'GET') {
-    return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file', users: db.users.length, time: new Date(now).toISOString() });
+    return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file', users: db.users.length, time: new Date(now).toISOString(), version: 'fix-pooler' });
   }
   if (p === '/api/login' && m === 'POST') {
     const ip = req.socket.remoteAddress;
@@ -2271,7 +2275,11 @@ async function handle(req, res) {
     } else serveStatic(req, res, url.pathname);
   } catch (e) {
     if (!(e instanceof HttpError)) console.error(e);
-    if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : (e.message?.includes('DATABASE_URL') ? e.message : 'Server error') });
+    if (!res.headersSent) {
+      // /api/health shows the real database problem so it can be fixed; other pages show a short message
+      if (url.pathname === '/api/health') return send(res, 500, { ok: false, version: 'fix-pooler', problem: String(e.message || e).slice(0, 300), code: e.code || null });
+      send(res, e.status || 500, { error: e.status ? e.message : (e.message?.includes('DATABASE_URL') ? e.message : 'Server error – please try again in a minute') });
+    }
   }
 }
 function createServer() { return http.createServer(handle); }
