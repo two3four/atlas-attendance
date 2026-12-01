@@ -1408,15 +1408,16 @@ async function api(req, res, url, body) {
       }
       if (body.station !== undefined) {
         if (g.radioLocked && !mgr) throw new HttpError(403, `The group radio is locked by ${displayName(g.radioLockedBy).split(' (')[0]}`);
-        if (body.station === null) { g.radio = null; note = '📻 turned the group radio off'; }
+        if (body.station === null) { if (!g.radio) bad('The group radio is already off'); g.radio = null; note = '📻 turned the group radio off'; }
         else {
           const st = body.station || {};
           const url = String(st.url || '');
           if (!/^https:\/\/[^\s"'<>]{4,500}$/.test(url)) bad('This station has no secure link');
           const name = String(st.name || '').trim().slice(0, 80); if (!name) bad('Station needs a name');
           const logo = /^https:\/\/[^\s"'<>]{4,500}$/.test(String(st.logo || '')) ? String(st.logo) : '';
-          g.radio = { id: String(st.id || '').slice(0, 64), name, url, logo, city: String(st.city || '').slice(0, 60), by: me.username, at: now };
-          note = `📻 set the group radio to ${name}`;
+          const changed = !!g.radio;
+          g.radio = { id: String(st.id || '').slice(0, 64), name, url, logo, city: String(st.city || '').slice(0, 60), by: me.username, at: now, changed };
+          note = changed ? `📻 changed the group radio to ${name} – tap Listen to hear it` : `📻 started the group radio: ${name} – tap Listen to hear it`;
         }
       }
       if (note) {

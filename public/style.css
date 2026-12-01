@@ -487,3 +487,4 @@ body[data-tab="chat"] .chat-head-bubble { display: none; }
 .chat-panel .cp-mid small { color: var(--muted); font-size: .78rem; }
 .chat-panel .badge { position: static; }
 @media (prefers-reduced-motion: reduce) { .chat-head-bubble, .chat-head-bubble.mention, .chat-head-bubble.bump { animation: none; transition: none; } }
+.g-radio button.sm { padding-left: .55rem; padding-right: .55rem; flex: none; }
