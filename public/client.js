@@ -198,7 +198,7 @@ const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leav
 
 function renderShell() {
   document.title = 'Atlas Geo Attendance';
-  const tabs = isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS;
+  const tabs = isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS.filter(([k]) => !(S.me.noAttendance && k === 'leave'));
   $app.innerHTML = `
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
@@ -587,6 +587,7 @@ async function userToday(v) {
     <div class="card clock">
       <div class="time" id="clock">--:--</div>
       <div class="date" id="clockDate"></div>
+      ${S.me.noAttendance ? `<div class="notice ok" style="margin-top:.8rem">✅ Attendance rules don't apply to you — no punch in/out or leave needed.</div>` : `
       <div class="small muted" style="margin-top:.35rem">${d.isOffDay && !d.holiday ? 'Off day in your schedule' : `Shift: <b>${shiftText({ start: d.shiftStart, end: d.shiftEnd })}</b>`}</div>
       <div class="countdown" id="countdown"></div>
       ${warn ? `<div style="margin-top:.8rem;text-align:left">${warn}</div>` : ''}
@@ -595,7 +596,7 @@ async function userToday(v) {
         <div><div class="small muted">Punch in</div><div class="v">${fmtTime(rec.in || d.open?.in)}</div></div>
         <div><div class="small muted">Punch out</div><div class="v">${fmtTime(rec.out)}</div></div>
         <div><div class="small muted">Worked</div><div class="v" id="worked">${rec.in && rec.out ? dur(Math.round((rec.out - rec.in) / 60000)) : '—'}</div></div>
-      </div>
+      </div>`}
     </div>
     ${d.work && d.work.length ? `<div class="card"><div class="row between"><h2 style="margin:0">🎯 My targets</h2><span class="small muted">live</span></div>
       ${d.work.map((w) => `<div class="my-work">
@@ -621,18 +622,18 @@ async function userToday(v) {
           <span>${pill(r.status === 'accepted' ? 'approved' : r.status, r.status === 'accepted' ? 'verified ✓' : r.status)}${r.status === 'pending' ? ` <button type="button" class="ghost sm" data-cancelrep="${r.id}">Cancel</button>` : ''}</span></li>`).join('')}</ul>` : ''}
       </form>
       <p class="small muted" style="margin-bottom:0">Completed ${esc(d.work[0].unit)} are updated by the admin. If you take leave, that day's target is shared over your other working days this month.</p></div>` : ''}
-    <div class="card">
+    ${S.me.noAttendance ? '' : `<div class="card">
       <div class="row between"><h2>This month</h2><span class="muted small">${esc(fmtMonth(mon.month))}</span></div>
       ${statsBlock(t)}
       <p class="small muted" style="margin-bottom:0">After ${t.lateLimit} late arrivals, every further late counts as a half day. ${t.paidLeavesAllowed} leave days per month are allowed; extra leave days count as absent.</p>
-    </div>`;
+    </div>`}`;
   const tick = () => {
     const n = now();
     document.getElementById('clock').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: tz(), hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }).format(n).toUpperCase();
     document.getElementById('clockDate').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: tz(), weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(n);
-    document.getElementById('countdown').innerHTML = shiftCountdown(d, n);
+    const cdEl = document.getElementById('countdown'); if (cdEl) cdEl.innerHTML = shiftCountdown(d, n);
     const openIn = d.open?.in;
-    if (openIn) document.getElementById('worked').textContent = dur(Math.round((n - openIn) / 60000));
+    if (openIn && document.getElementById('worked')) document.getElementById('worked').textContent = dur(Math.round((n - openIn) / 60000));
   };
   tick(); S.clockTimer = setInterval(tick, 1000);
   const rf = document.getElementById('repForm');
@@ -796,6 +797,7 @@ function unlockSalaries() {
 /* =================================================================== */
 /** Admin dashboard: today's shift with "starts in" / "started" / next shift. */
 function staffShiftLine(s) {
+  if (s.user.noAttendance) return 'No attendance rules';
   const t = s.today; const n = now();
   const nx = t.next ? ` · next ${nextText(t.next)} (in ${span(t.next.start - n)})` : '';
   if (t.onLeave) return `On leave today${nx}`;
@@ -840,7 +842,7 @@ async function adminDashboard(v) {
         <div class="head"><div class="avatar">${esc(initials(s.user.name))}</div>
           <div style="flex:1;min-width:0"><b>${esc(s.user.name)}</b>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}<div class="small muted">${isCur ? staffShiftLine(s) : esc(scheduleSummary(s.user.schedule))}</div></div>
           <button class="secondary sm" data-open="${esc(s.user.username)}">Open</button></div>
-        ${isCur ? `<div style="margin-top:.6rem">${today}</div>` : ''}
+        ${isCur && !s.user.noAttendance ? `<div style="margin-top:.6rem">${today}</div>` : ''}
         <div class="kv">
           <div><b>${t.present}</b><span>Present</span></div>
           <div><b>${t.lates}</b><span>Lates</span></div>
@@ -945,6 +947,7 @@ async function adminStaffDetail(v) {
           <div class="small muted">Untick a day to make it an off day. If the end time is earlier than the start (e.g. 10:00 PM – 2:00 AM), the shift ends the next day.</div></div>
         <div><label>Monthly salary (Rs)</label>${r.moneyVisible ? `<input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}">` : `<button type="button" class="secondary block" data-unlock>🔒 Show</button>`}</div>
         <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
+        <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="rules" ${u.noAttendance ? '' : 'checked'}> Attendance rules apply (punch in/out, late, absent, leave limits, salary cuts, reminders)</label></div>
         <div class="full"><label>Projects, project days &amp; targets</label>
           ${projects.length ? `<div class="sched">${projects.map((p) => { const a = asg(p.id); return `
             <div class="proj-row ${a ? '' : 'off'}" data-pid="${esc(p.id)}">
@@ -1001,7 +1004,7 @@ async function adminStaffDetail(v) {
     const projectsBody = [...f.querySelectorAll('.proj-row')].filter((row) => row.querySelector('[data-k=on]').checked).map((row) => ({
       projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null, days: readDays(row),
     }));
-    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody };
+    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules };
     if (r.moneyVisible) body.salary = Number(d.salary || 0);
     if (d.password) body.password = d.password;
     await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });

@@ -273,3 +273,4 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .two-in span { display: block; font-size: .68rem; color: var(--muted); text-align: center; text-transform: uppercase; letter-spacing: .03em; }
 .two-in input { text-align: center; font-weight: 700; padding: .5rem .25rem; }
 .prod-row { grid-template-columns: 1fr 8.8rem; }
+.pill.free { background: var(--bg); color: var(--muted); }

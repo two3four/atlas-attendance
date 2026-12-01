@@ -164,6 +164,10 @@ function migrate(state) {
       state.expenses.push({ id: crypto.randomBytes(6).toString('hex'), name: 'Previous overdue', category: 'Overdue', amount: 82510, date: prevEnd, note: 'Dues carried over from before the portal', status: 'unpaid', addedBy: 'sidd', at: Date.now() });
     state.dataDec2026 = true;
   }
+  if (!state.exemptZubairRaheel) {
+    for (const un of ['zubair', 'raheel']) { const u = state.users.find((x) => x.username === un); if (u) u.noAttendance = true; }
+    state.exemptZubairRaheel = true;
+  }
   // Owner account (created once; the owner can change the password later)
   if (!state.ownerCreated) {
     if (!state.users.some((u) => u.username === 'sidd')) state.users.push({ username: 'sidd', name: 'Sidd', role: 'owner', ...hashPassword('00920092'), salary: 0, active: true });
@@ -319,7 +323,7 @@ async function saveDb() {
 }
 const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
 const publicUser = (u) => ({
-  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active,
+  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
 });
@@ -447,7 +451,7 @@ function openRecord(u, now = Date.now()) {
 const STATUS_LABEL = {
   present: 'Present', late: 'Late', late_half: 'Late (half day)', halfday: 'Half day',
   absent: 'Absent', leave_paid: 'Leave (paid)', leave_unpaid: 'Leave (counted absent)',
-  off: 'Off day', worked_off: 'Worked on off day', pending: 'Not punched yet', upcoming: 'Upcoming',
+  off: 'Off day', worked_off: 'Worked on off day', free: 'No attendance rules', pending: 'Not punched yet', upcoming: 'Upcoming',
 };
 
 /* ------------------------------------------------------------------ */
@@ -642,7 +646,7 @@ function lateAlerts(now = Date.now()) {
   const after = (db.settings.alertAfterMinutes ?? 30) * 60000;
   const out = [];
   for (const u of db.users) {
-    if (u.role !== 'user' || !u.active) continue;
+    if (u.role !== 'user' || !u.active || noRules(u)) continue;
     const date = shiftDateFor(u, now);
     if (date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date)) continue;
     const rec = db.attendance[recKey(u.username, date)];
@@ -685,7 +689,7 @@ const OUT_ALERT_MIN = 60;
 function punchOutAlerts(now = Date.now()) {
   const out = [];
   for (const u of db.users) {
-    if (u.role !== 'user' || !u.active) continue;
+    if (u.role !== 'user' || !u.active || noRules(u)) continue;
     for (const [k, r] of Object.entries(db.attendance)) {
       const [name, date] = k.split('|');
       if (name !== u.username || !r.in || r.out) continue;
@@ -737,6 +741,15 @@ function computeMonth(u, month, now = Date.now()) {
     const off = isOffDay(u, date);
     const approved = leave && leave.status === 'approved';
     let status;
+    if (noRules(u)) {
+      // attendance rules don't apply: nothing is late, absent or cut
+      day.lateMinutes = 0;
+      status = rec?.in ? 'present' : off ? 'off' : 'free';
+      if (status === 'present') t.present++; else if (status === 'off') t.offDays++;
+      day.status = status;
+      days.push(day);
+      continue;
+    }
     switch (rec?.override) {
       case 'present': status = 'present'; day.lateMinutes = 0; break;
       case 'halfday': status = 'halfday'; break;
@@ -942,7 +955,7 @@ function startingSoon(now = Date.now()) {
   if (!within) return [];
   const out = [];
   for (const u of db.users) {
-    if (u.role !== 'user' || !u.active) continue;
+    if (u.role !== 'user' || !u.active || noRules(u)) continue;
     const dates = new Set([shiftDateFor(u, now)]);
     const nx = nextShift(u, now); if (nx) dates.add(nx.date);
     for (const date of dates) {
@@ -959,7 +972,9 @@ function startingSoon(now = Date.now()) {
   return out;
 }
 /** Staff member is not to be disturbed that day: off day, holiday, approved leave, not started yet. */
-const quietDay = (u, date) => date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
+/** Attendance rules (punch in/out, late, absent, leave limits, salary cuts) switched off for this person? */
+const noRules = (u) => !!u?.noAttendance;
+const quietDay = (u, date) => noRules(u) || date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
 
 /** Timed notifications. Called every few minutes by an outside timer (see Settings → Notifications). */
 async function runNotifications(now = Date.now()) {
@@ -1494,6 +1509,7 @@ async function api(req, res, url, body) {
         if (body.salary !== undefined && !moneyVisible) throw new HttpError(403, 'Enter your password to show salaries before changing a salary');
         if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); u.salary = v; }
         if (body.active !== undefined) u.active = !!body.active;
+        if (body.noAttendance !== undefined) u.noAttendance = !!body.noAttendance;
         if (body.projects !== undefined) u.projects = validAssignments(body.projects);
         if (body.password) {
           if (String(body.password).length < 6) bad('Password must be at least 6 characters');

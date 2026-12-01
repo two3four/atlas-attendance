@@ -439,6 +439,24 @@ const app = require('../server.js');
     assert.equal((await call('raheel', 'POST', '/api/login', { username: 'Raheel', password: 'raheel@0092' })).status, 200);
   }
 
+  // Attendance rules off for Zubair & Raheel: no late/absent/cuts, no alerts
+  {
+    const z = app.db.users.find((u) => u.username === 'zubair');
+    assert.equal(z.noAttendance, true);
+    z.salary = 30000; z.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '18:00' }));
+    const tz2 = app.db.settings.timezone; const T = (d, t) => app.zonedToUtc(d, t, tz2);
+    app.db.attendance['zubair|' + today] = { in: T(today, '11:30'), out: T(today, '13:00') };
+    const r = app.computeMonth(z, today.slice(0, 7), T(today, '23:00'));
+    assert.equal(r.totals.lates, 0); assert.equal(r.totals.absents, 0); assert.equal(r.totals.deduction, 0); assert.equal(r.totals.netSalary, 30000);
+    delete app.db.attendance['zubair|' + today];
+    assert.ok(!app.lateAlerts(T(today, '10:00')).some((x) => x.username === 'zubair'));
+    assert.ok(!app.startingSoon(T(today, '08:55')).some((x) => x.username === 'zubair'));
+    // toggle back on via staff page
+    assert.equal((await call('admin', 'PUT', '/api/admin/users/zubair', { noAttendance: false })).status, 200);
+    assert.ok(app.lateAlerts(T(today, '10:00')).some((x) => x.username === 'zubair'));
+    await call('admin', 'PUT', '/api/admin/users/zubair', { noAttendance: true });
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));
