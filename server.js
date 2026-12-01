@@ -102,7 +102,10 @@ function migrate(state) {
     for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [{ projectId: 'markups', dailyTarget: null, monthlyTarget: null }];
   }
   state.projectsInit = true;
-  for (const p of state.projects) if (p.includeAdmin === undefined) p.includeAdmin = true;
+  for (const p of state.projects) {
+    if (p.includeAdmin === undefined) p.includeAdmin = true;
+    if (!p.targetMode) { p.targetMode = 'day'; p.ratePerHour = p.ratePerHour || 0; }
+  }
   // One-time change requested by the company: Markups team target 350 -> 300
   if (!state.markupsTarget300) {
     const mk = state.projects.find((p) => p.id === 'markups');
@@ -253,7 +256,14 @@ function validAssignments(list) {
       if (v === null || v === undefined || v === '') return null;
       const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e6) bad(`Bad ${label}`); return n;
     };
-    return { projectId: a.projectId, dailyTarget: num(a.dailyTarget, 'daily target'), monthlyTarget: num(a.monthlyTarget, 'monthly target') };
+    // days: which weekdays (0=Sun..6=Sat) the person works on this project; null = every day of their schedule
+    let days = null;
+    if (Array.isArray(a.days)) {
+      if (a.days.length !== 7) bad('Project days must have 7 entries');
+      days = a.days.map(Boolean);
+      if (days.every(Boolean)) days = null;
+    }
+    return { projectId: a.projectId, dailyTarget: num(a.dailyTarget, 'daily target'), monthlyTarget: num(a.monthlyTarget, 'monthly target'), days };
   });
 }
 /** Replace a project's members. Each entry: "username" or { username, dailyTarget, monthlyTarget }. */
@@ -264,7 +274,7 @@ function setProjectMembers(pid, members) {
     const e = typeof m === 'string' ? { username: m } : m;
     const u = findUser(e.username);
     if (!u || u.role !== 'user') bad('Unknown staff member');
-    want.set(u.username, validAssignments([{ projectId: pid, dailyTarget: e.dailyTarget, monthlyTarget: e.monthlyTarget }])[0]);
+    want.set(u.username, validAssignments([{ projectId: pid, dailyTarget: e.dailyTarget, monthlyTarget: e.monthlyTarget, days: e.days }])[0]);
   }
   for (const u of db.users.filter((x) => x.role === 'user')) {
     u.projects = (u.projects || []).filter((a) => a.projectId !== pid);
@@ -275,12 +285,15 @@ function validProject(b) {
   const name = String(b.name || '').trim();
   if (!name || name.length > 60) bad('Project name is required (max 60 characters)');
   const unit = String(b.unit || 'markups').trim().slice(0, 30) || 'markups';
-  const t = Number(b.teamDailyTarget);
+  const targetMode = b.targetMode === 'hour' ? 'hour' : 'day';
+  const rate = Number(b.ratePerHour || 0);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1e5) bad('Bad target per hour');
+  const t = Number(b.teamDailyTarget || 0);
   if (!Number.isFinite(t) || t < 0 || t > 1e6) bad('Bad team daily target');
   let mt = b.teamMonthlyTarget;
   if (mt === '' || mt === undefined || mt === null) mt = null;
   else { mt = Number(mt); if (!Number.isFinite(mt) || mt < 0 || mt > 1e8) bad('Bad team monthly target'); }
-  return { name, unit, teamDailyTarget: t, teamMonthlyTarget: mt, includeAdmin: b.includeAdmin === undefined ? true : !!b.includeAdmin };
+  return { name, unit, targetMode, ratePerHour: rate, teamDailyTarget: t, teamMonthlyTarget: mt, includeAdmin: b.includeAdmin === undefined ? true : !!b.includeAdmin };
 }
 const daySched = (u, date) => scheduleOf(u)[weekday(date)];
 const overnight = (d) => toMin(d.end) <= toMin(d.start); // e.g. 22:00 -> 02:00
@@ -362,24 +375,39 @@ function autoDailyTarget(pid) {
 }
 const onApprovedLeave = (u, date) => db.leaves.some((l) => l.username === u.username && l.date === date && l.status === 'approved');
 /** The person's normal per-day target (before leave catch-up). */
-const baseDailyTarget = (a) => (a.dailyTarget != null ? a.dailyTarget : autoDailyTarget(a.projectId));
-/** Scheduled working days in a month (holidays excluded) and those not on approved leave. */
-function monthWorkDays(u, month) {
-  let work = 0, available = 0;
+/** The person's normal target for one date (before leave catch-up):
+ *  custom daily target, or per-hour rate x that day's shift hours, or the team share. */
+function baseTargetOn(u, a, date) {
+  if (a.dailyTarget != null) return a.dailyTarget;
+  const p = projectById(a.projectId);
+  if (p?.targetMode === 'hour') return round1((p.ratePerHour || 0) * shiftMinutes(daySched(u, date)) / 60);
+  return autoDailyTarget(a.projectId);
+}
+/** Does the person work on this project on that date? (their schedule + the project's days) */
+const worksOnProject = (u, a, date) => !isOffDay(u, date) && (!a.days || a.days[weekday(date)]);
+/** Sum of normal targets over the month's project days: all of them, and those not on approved leave. */
+function monthWorkDays(u, month, a) {
+  let work = 0, available = 0, workWeight = 0, availWeight = 0;
   for (let i = 1; i <= daysInMonth(month); i++) {
     const date = `${month}-${pad(i)}`;
-    if (isOffDay(u, date)) continue;
-    work++;
-    if (!onApprovedLeave(u, date)) available++;
+    if (!worksOnProject(u, a, date)) continue;
+    const w = baseTargetOn(u, a, date);
+    work++; workWeight += w;
+    if (!onApprovedLeave(u, date)) { available++; availWeight += w; }
   }
-  return { work, available };
+  return { work, available, workWeight, availWeight };
 }
-/** Target for one day. Off days, holidays and approved leave are 0; the monthly target is
- *  spread over the remaining working days, so leave days are made up on the other days. */
+/** Target for one day. Off days, holidays, non-project days and approved leave are 0; the monthly
+ *  target is spread over the remaining days (in proportion to each day's normal target), so leave
+ *  days are made up on the other days. */
 function dailyTargetFor(u, a, date) {
-  if (isOffDay(u, date) || onApprovedLeave(u, date)) return 0;
-  const { available } = monthWorkDays(u, date.slice(0, 7));
-  return available ? round1(monthlyTargetFor(u, a, date.slice(0, 7)) / available) : 0;
+  if (!worksOnProject(u, a, date) || onApprovedLeave(u, date)) return 0;
+  const month = date.slice(0, 7);
+  const { available, availWeight } = monthWorkDays(u, month, a);
+  if (!available) return 0;
+  const monthly = monthlyTargetFor(u, a, month);
+  const base = baseTargetOn(u, a, date);
+  return round1(availWeight ? (monthly * base) / availWeight : monthly / available);
 }
 /** Share of the project's fixed monthly target for people without a custom monthly target. */
 function autoMonthlyShare(pid) {
@@ -397,7 +425,7 @@ function monthlyTargetFor(u, a, month) {
   const share = autoMonthlyShare(a.projectId);
   if (share != null) return share;
   // leave days still count here, so the month's total does not drop when leave is taken
-  return round1(baseDailyTarget(a) * monthWorkDays(u, month).work);
+  return round1(monthWorkDays(u, month, a).workWeight);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
 /** Markups the admin recorded for themselves on a project. */
@@ -809,7 +837,7 @@ async function api(req, res, url, body) {
         const members = projectMembers(pr.id).map((u) => {
           const a = u.projects.find((x) => x.projectId === pr.id);
           const w = workForMonth(u, month).find((x) => x.projectId === pr.id);
-          return { username: u.username, name: u.name, dailyTarget: a.dailyTarget, monthlyTarget: a.monthlyTarget, monthDone: w.done, monthTarget: w.target };
+          return { username: u.username, name: u.name, dailyTarget: a.dailyTarget, monthlyTarget: a.monthlyTarget, days: a.days || null, schedule: scheduleOf(u).map((d) => d.on), monthDone: w.done, monthTarget: w.target };
         });
         return {
           ...pr, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
@@ -856,9 +884,9 @@ async function api(req, res, url, body) {
           const a = u.projects.find((x) => x.projectId === pr.id);
           const mw = workForMonth(u, mo).find((w) => w.projectId === pr.id);
           return {
-            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseDailyTarget(a), custom: a.dailyTarget != null,
-            leaveDays: monthWorkDays(u, mo).work - monthWorkDays(u, mo).available,
-            done: db.work[workKey(u.username, pr.id, date)] ?? null, offDay: isOffDay(u, date), onLeave: onApprovedLeave(u, date),
+            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), custom: a.dailyTarget != null,
+            leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
+            done: db.work[workKey(u.username, pr.id, date)] ?? null, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,
           };
         });

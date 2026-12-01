@@ -195,3 +195,12 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .inline-check { display: inline-flex; align-items: center; gap: .35rem; margin: .2rem 0; font-weight: 500; }
 .inline-check input { width: auto; }
 .admin-row { background: var(--brand-soft); border-radius: 10px; padding: .65rem .6rem; border-bottom: 0; margin-top: .4rem; }
+.proj-row .full-row { grid-column: 1 / -1; }
+.proj-row.off .full-row { display: none; }
+.chips { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .2rem; }
+.chip { display: inline-flex; align-items: center; margin: 0; font-weight: 600; font-size: .8rem; position: relative; }
+.chip input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.chip { padding: .35rem .55rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--muted); cursor: pointer; }
+.chip:has(input:checked) { background: var(--brand); border-color: var(--brand); color: #fff; }
+.chip.na { opacity: .35; text-decoration: line-through; cursor: not-allowed; }
+.chip:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 1px; }

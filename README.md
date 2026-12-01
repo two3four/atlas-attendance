@@ -63,12 +63,16 @@ Usernames are not case-sensitive.
 
 All the numbers above (leaves per month, late limit, grace minutes, weekly off days, holidays, time zone) can be changed by the admin in **Settings**.
 
-## Projects & markups
+## Projects & daily work
 * Admin → **Projects** tab: all projects with team **daily** and **monthly** targets, members with their own targets and progress, and a grid to assign people to projects.
 * Admin → **Markups** tab: daily entry screen where the admin types how many markups each person completed (default project **Markups**, team target **300/day**).
 * The admin can enter their **own markups** per project; a per-project switch decides whether they count in the team total.
 * **📤 Share daily report** (Markups tab) makes an image of each person's markups and the team total to post in the group chat (or share as text).
-* Each person's normal daily target = (team target − custom targets) ÷ people on auto. Off days and holidays have no target.
+* A project counts any **unit** (markups, tasks, hours, pages…) and has a **target type**:
+  * *Team target per day* – shared: (team target − custom targets) ÷ people on auto.
+  * *Per person, per hour* – rate × that day's shift hours (e.g. 12 tasks/h × 8 h = 96).
+* **Project days:** for each person, choose which weekdays they work on each project (e.g. Saturday only on one project). Other days have no target on that project.
+* Off days and holidays have no target.
 * **Leave catch-up:** approved leave days have target 0 but the monthly target stays the same; it is spread over the person's other working days
   (daily target = monthly target ÷ working days not on leave).
   Monthly target = project's team monthly target shared the same way, or (if not set) the sum of the person's daily targets for the month. Admin can override daily and/or monthly target per person (Staff → Manage).

@@ -181,7 +181,7 @@ async function logout() {
 
 /* ---------------- shell ---------------- */
 const USER_TABS = [['today', '⏱', 'Today'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
-const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Markups'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
   document.title = 'Atlas Geo Attendance';
@@ -537,16 +537,17 @@ async function adminStaffDetail(v) {
           <div class="small muted">Untick a day to make it an off day. If the end time is earlier than the start (e.g. 10:00 PM – 2:00 AM), the shift ends the next day.</div></div>
         <div><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}"></div>
         <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
-        <div class="full"><label>Projects &amp; ${esc(projects[0]?.unit || 'markups')} targets</label>
+        <div class="full"><label>Projects, project days &amp; targets</label>
           ${projects.length ? `<div class="sched">${projects.map((p) => { const a = asg(p.id); return `
             <div class="proj-row ${a ? '' : 'off'}" data-pid="${esc(p.id)}">
               <label class="sched-day"><input type="checkbox" data-k="on" ${a ? 'checked' : ''}> ${esc(p.name)}</label>
-              <span class="small muted" style="text-align:right">team ${num(p.teamDailyTarget)}/day</span>
-              <div><span class="small muted">Daily target</span><input type="number" min="0" step="0.5" inputmode="decimal" data-k="daily" value="${a?.dailyTarget ?? ''}" placeholder="auto ${num(p.autoDailyTarget)}"></div>
+              <span class="small muted" style="text-align:right">${esc(targetRule(p))}</span>
+              <div class="full-row"><span class="small muted">Works on this project on</span>${dayChips(a?.days, u.schedule.map((d) => d.on))}</div>
+              <div><span class="small muted">Daily target (${esc(p.unit)})</span><input type="number" min="0" step="0.5" inputmode="decimal" data-k="daily" value="${a?.dailyTarget ?? ''}" placeholder="${p.targetMode === 'hour' ? 'auto: rate × hours' : 'auto ' + num(p.autoDailyTarget)}"></div>
               <div><span class="small muted">Monthly target</span><input type="number" min="0" step="1" inputmode="decimal" data-k="monthly" value="${a?.monthlyTarget ?? ''}" placeholder="auto"></div>
             </div>`; }).join('')}</div>
-            <div class="small muted">Leave a target empty for <b>auto</b>: (team daily target − custom targets) ÷ people on auto; monthly = daily × working days. Leave days are made up on the other working days.</div>`
-          : '<div class="small muted">No projects yet. Add one in the Markups tab.</div>'}</div>
+            <div class="small muted">Untick a day (e.g. Sat) to keep that day off this project. Empty target = <b>auto</b> (team share, or rate per hour × shift hours); monthly = sum of the days. Leave days are made up on the other days.</div>`
+          : '<div class="small muted">No projects yet. Add one in the Projects tab.</div>'}</div>
         <div class="full"><label>Reset password (leave empty to keep)</label><input name="password" minlength="6" autocomplete="new-password" placeholder="New password"></div>
       </div>
       <div class="small muted" style="margin-top:.4rem">Per-day rate = salary ÷ 30 = <b>${money(r.perDay)}</b>.</div>
@@ -566,7 +567,7 @@ async function adminStaffDetail(v) {
       ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}
     </div>
     <div class="card"><h2>Daily log</h2>${dayRows(r.days, { admin: true })}</div>
-    <div class="card"><h2>Remove profile</h2><p class="small muted">Deletes ${esc(u.name)}'s login, attendance, leaves and ${esc(projects[0]?.unit || 'markups')} records permanently. To only block login, set Account to Disabled instead.</p>
+    <div class="card"><h2>Remove profile</h2><p class="small muted">Deletes ${esc(u.name)}'s login, attendance, leaves and project work records permanently. To only block login, set Account to Disabled instead.</p>
       <button class="danger block" id="delUser">Delete ${esc(u.name)}'s profile</button></div>`;
   bindMonthPicker(v, renderView);
   v.querySelectorAll('.proj-row [data-k=on]').forEach((c) => c.onchange = () => c.closest('.proj-row').classList.toggle('off', !c.checked));
@@ -588,7 +589,7 @@ async function adminStaffDetail(v) {
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('#saveProf'), async () => {
     const d = formData(f);
     const projectsBody = [...f.querySelectorAll('.proj-row')].filter((row) => row.querySelector('[data-k=on]').checked).map((row) => ({
-      projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null,
+      projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null, days: readDays(row),
     }));
     const body = { name: d.name, schedule: readSchedule(f), salary: Number(d.salary || 0), active: d.active === '1', projects: projectsBody };
     if (d.password) body.password = d.password;
@@ -640,7 +641,7 @@ async function adminMarkups(v) {
   const [r, projects] = await Promise.all([api('/api/admin/production?date=' + S.markDate), api('/api/admin/projects')]);
   v.innerHTML = `
     <div class="card">
-      <div class="row between"><h2>Daily ${esc(projects[0]?.unit || 'markups')}</h2>
+      <div class="row between"><h2>Daily work entry</h2>
         <div class="row" style="gap:.4rem">
           <button class="secondary sm" data-dd="-1" aria-label="Previous day">‹</button>
           <input type="date" id="mdate" value="${esc(S.markDate)}" max="${esc(r.today)}" style="width:auto;padding:.4rem .5rem">
@@ -653,17 +654,17 @@ async function adminMarkups(v) {
     <form class="card prod" data-pid="${esc(p.id)}">
       <div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
       ${progress(p.teamDone, p.teamTarget)}
-      <div class="small muted" style="margin:.3rem 0 .2rem">Team target ${num(p.teamDailyTarget)}/day · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}</div>
+      <div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}</div>
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
           <div style="min-width:0"><b>${esc(m.name)}</b>
-            <div class="small muted">${m.offDay ? 'Off day' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
+            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
           <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.done ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)} done">
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       <div class="prod-row admin-row">
-        <div style="min-width:0"><b>👤 Admin (own ${esc(p.unit)})</b>
+        <div style="min-width:0"><b>👤 Admin (own work)</b>
           <label class="small inline-check"><input type="checkbox" data-incl="${esc(p.id)}" ${p.includeAdmin ? 'checked' : ''}> Count in team total</label>
           <div class="small muted">Month so far ${num(p.adminMonthDone)}</div></div>
         <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
@@ -685,18 +686,29 @@ async function adminMarkups(v) {
   v.querySelector('#goProj').onclick = () => { S.tab = 'projects'; renderShell(); };
   v.querySelectorAll('[data-incl]').forEach((c) => c.onchange = async () => {
     c.disabled = true;
-    try { await api('/api/admin/projects/' + c.dataset.incl, { method: 'PUT', body: { includeAdmin: c.checked } }); toast(c.checked ? 'Admin markups now count in team total' : 'Admin markups not counted in team total'); renderView(); }
+    try { await api('/api/admin/projects/' + c.dataset.incl, { method: 'PUT', body: { includeAdmin: c.checked } }); toast(c.checked ? "Admin's work now counts in team total" : "Admin's work not counted in team total"); renderView(); }
     catch (e) { toast(e.message, true); c.checked = !c.checked; c.disabled = false; }
   });
   v.querySelector('#shareRep')?.addEventListener('click', () => shareReport(r));
 }
 
+const targetRule = (p) => (p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `team ${num(p.teamDailyTarget)} ${p.unit}/day`);
+/** Mon..Sun toggles for the days a person works on a project. Days off in their schedule are greyed out. */
+function dayChips(days, schedOn) {
+  return `<div class="chips">${ORDER.map((i) => { const off = schedOn && !schedOn[i]; return `<label class="chip ${off ? 'na' : ''}" title="${off ? 'Off day in schedule' : ''}"><input type="checkbox" data-day="${i}" ${off ? 'disabled' : ''} ${!off && (!days || days[i]) ? 'checked' : ''}>${WD[i].slice(0, 2)}</label>`; }).join('')}</div>`;
+}
+function readDays(row) {
+  const days = [true, true, true, true, true, true, true];
+  row.querySelectorAll('[data-day]').forEach((c) => { if (!c.disabled) days[Number(c.dataset.day)] = c.checked; });
+  return days;
+}
+
 /* ---------------- Daily report (image + text for group chat) ---------------- */
 function reportText(r) {
-  const lines = [`*${S.settings.companyName} – Daily ${r.projects[0]?.unit || 'markups'}*`, `📅 ${fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`];
+  const lines = [`*${S.settings.companyName} – Daily work report*`, `📅 ${fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`];
   for (const p of r.projects) {
-    lines.push('', `*${p.name}* (team target ${num(p.teamTarget)})`);
-    for (const m of p.members) lines.push(`• ${m.name}: ${m.offDay ? 'off' : m.onLeave ? 'leave' : `${num(m.done || 0)} / ${num(m.target)} (${pctText(m.done || 0, m.target)})`}`);
+    lines.push('', `*${p.name}* (team target ${num(p.teamTarget)} ${p.unit})`);
+    for (const m of p.members.filter((x) => !x.notOnProject)) lines.push(`• ${m.name}: ${m.offDay ? 'off' : m.onLeave ? 'leave' : `${num(m.done || 0)} / ${num(m.target)} (${pctText(m.done || 0, m.target)})`}`);
     if (p.adminDone) lines.push(`• Admin: ${num(p.adminDone)}${p.includeAdmin ? '' : ' (not in team total)'}`);
     lines.push(`*Total: ${num(p.teamDone)} / ${num(p.teamTarget)} (${pctText(p.teamDone, p.teamTarget)})*`, `Month so far: ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}`);
   }
@@ -704,7 +716,7 @@ function reportText(r) {
 }
 function reportCanvas(r) {
   const W = 1080, pad = 56, rowH = 74;
-  const rowsPer = (p) => p.members.length + (p.adminDone ? 1 : 0);
+  const rowsPer = (p) => p.members.filter((m) => !m.notOnProject).length + (p.adminDone ? 1 : 0);
   const H = 230 + r.projects.reduce((h, p) => h + 175 + rowsPer(p) * rowH + 40, 0) + 40;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
@@ -715,7 +727,7 @@ function reportCanvas(r) {
   rr(0, 0, W, 190, 0, '#0f6b5c');
   g.fillStyle = '#fff'; g.font = font(800, 52); g.fillText(S.settings.companyName, pad, 92);
   g.font = font(500, 34); g.fillStyle = '#d5ece7';
-  g.fillText(`Daily ${r.projects[0]?.unit || 'markups'} · ${fmtDate(r.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`, pad, 146);
+  g.fillText(`Daily work report · ${fmtDate(r.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`, pad, 146);
   let y = 230;
   for (const p of r.projects) {
     const cardH = 175 + rowsPer(p) * rowH;
@@ -726,7 +738,7 @@ function reportCanvas(r) {
     rr(pad + 8, y + 52, W - 2 * pad - 16, 16, 8, '#e6ebe9');
     rr(pad + 8, y + 52, (W - 2 * pad - 16) * Math.min(1, p.teamTarget ? p.teamDone / p.teamTarget : 0), 16, 8, colour(p.teamDone, p.teamTarget));
     g.font = font(500, 26); g.fillStyle = '#5f6d6a';
-    g.fillText(`Team target ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}`, pad + 8, y + 104);
+    g.fillText(`Team target ${num(p.teamTarget)} ${p.unit} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}`, pad + 8, y + 104);
     let ry = y + 172;
     const row = (name, val, sub, done, target, muted) => {
       g.fillStyle = muted ? '#5f6d6a' : '#17211f'; g.font = font(700, 32); g.fillText(name, pad + 8, ry);
@@ -735,7 +747,7 @@ function reportCanvas(r) {
       if (target) { rr(pad + 8, ry + 18, 360, 10, 5, '#e6ebe9'); rr(pad + 8, ry + 18, 360 * Math.min(1, done / target), 10, 5, colour(done, target)); }
       ry += rowH;
     };
-    for (const m of p.members) {
+    for (const m of p.members.filter((x) => !x.notOnProject)) {
       if (m.offDay || m.onLeave) row(m.name, m.offDay ? 'Off day' : 'On leave', '', 0, 0, true);
       else row(m.name, `${num(m.done || 0)} / ${num(m.target)}`, pctText(m.done || 0, m.target), m.done || 0, m.target);
     }
@@ -748,9 +760,9 @@ function reportCanvas(r) {
 function shareReport(r) {
   const canvas = reportCanvas(r);
   const text = reportText(r);
-  const fname = `markups-${r.date}.png`;
+  const fname = `daily-work-${r.date}.png`;
   openModal(`<h2>Daily report</h2>
-    <img src="${canvas.toDataURL('image/png')}" alt="Daily markups report" style="width:100%;border-radius:12px;border:1px solid var(--line)">
+    <img src="${canvas.toDataURL('image/png')}" alt="Daily work report" style="width:100%;border-radius:12px;border:1px solid var(--line)">
     <div class="grid" style="margin-top:.8rem">
       <button id="rShare">📤 Share image (WhatsApp, etc.)</button>
       <button class="secondary" id="rText">💬 Share as text</button>
@@ -763,7 +775,7 @@ function shareReport(r) {
     m.querySelector('#rShare').onclick = () => canvas.toBlob(async (blob) => {
       const file = new File([blob], fname, { type: 'image/png' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: 'Daily markups' }); } catch { /* cancelled */ }
+        try { await navigator.share({ files: [file], title: 'Daily work report' }); } catch { /* cancelled */ }
       } else { download(); toast('Image downloaded — attach it in your group chat'); }
     }, 'image/png');
     m.querySelector('#rText').onclick = async () => {
@@ -786,14 +798,14 @@ async function adminProjects(v) {
     ${projects.map((p) => `
     <div class="card">
       <div class="row between"><div><h2 style="margin:0">${esc(p.name)} ${p.active ? '' : '<span class="pill off">Paused</span>'}</h2>
-        <div class="small muted">Daily target <b>${num(p.teamDailyTarget)}</b> · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b> ${esc(p.unit)}</div></div>
+        <div class="small muted">${p.targetMode === 'hour' ? `Target <b>${num(p.ratePerHour)} ${esc(p.unit)}/hour</b> per person` : `Daily target <b>${num(p.teamDailyTarget)}</b> ${esc(p.unit)}`} · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b></div></div>
         <button class="secondary sm" data-proj="${esc(p.id)}">Edit</button></div>
       <div class="small muted" style="margin-top:.3rem">Admin's own ${esc(p.unit)} this month: ${num(p.adminMonthDone)} · ${p.includeAdmin ? 'counted in team total' : 'not counted in team total'}</div>
       <div class="row between small" style="margin-top:.6rem"><span>${esc(fmtMonth(S.month))} progress</span><span><b>${num(p.monthDone)}</b> / ${num(p.monthTarget)} · ${pctText(p.monthDone, p.monthTarget)}</span></div>
       ${progress(p.monthDone, p.monthTarget)}
       ${p.members.length ? `<div class="table-wrap" style="margin-top:.6rem"><table>
-        <thead><tr><th>Member</th><th>Daily</th><th>Monthly</th><th>Done</th></tr></thead>
-        <tbody>${p.members.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td>${tgt(m.dailyTarget, p.autoDailyTarget)}</td><td>${tgt(m.monthlyTarget, m.monthTarget)}</td><td>${num(m.monthDone)} <span class="muted">${pctText(m.monthDone, m.monthTarget)}</span></td></tr>`).join('')}</tbody></table></div>`
+        <thead><tr><th>Member</th><th>Days</th><th>Daily</th><th>Monthly</th><th>Done</th></tr></thead>
+        <tbody>${p.members.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td class="small">${esc(ORDER.filter((i) => m.schedule[i] && (!m.days || m.days[i])).map((i) => WD[i].slice(0, 2)).join(' '))}</td><td>${p.targetMode === 'hour' && m.dailyTarget == null ? `${num(p.ratePerHour)}/h <span class="muted">(auto)</span>` : tgt(m.dailyTarget, p.autoDailyTarget)}</td><td>${tgt(m.monthlyTarget, m.monthTarget)}</td><td>${num(m.monthDone)} <span class="muted">${pctText(m.monthDone, m.monthTarget)}</span></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted small">No members yet — tap Edit or use the grid below.</p>'}
     </div>`).join('') || '<div class="card"><p class="muted">No projects yet.</p></div>'}
     ${projects.length && staff.length ? `<div class="card"><h2>Who works on which project</h2>
@@ -805,7 +817,7 @@ async function adminProjects(v) {
   v.querySelectorAll('[data-proj]').forEach((b) => b.onclick = () => projectModal(projects.find((p) => p.id === b.dataset.proj), staff));
   v.querySelectorAll('[data-a-user]').forEach((c) => c.onchange = async () => {
     const p = projects.find((x) => x.id === c.dataset.aProj);
-    const others = p.members.filter((m) => m.username !== c.dataset.aUser).map((m) => ({ username: m.username, dailyTarget: m.dailyTarget, monthlyTarget: m.monthlyTarget }));
+    const others = p.members.filter((m) => m.username !== c.dataset.aUser).map((m) => ({ username: m.username, dailyTarget: m.dailyTarget, monthlyTarget: m.monthlyTarget, days: m.days }));
     const members = c.checked ? [...others, { username: c.dataset.aUser }] : others;
     c.disabled = true;
     try { await api('/api/admin/projects/' + p.id, { method: 'PUT', body: { members } }); toast(c.checked ? 'Assigned' : 'Removed'); renderView(); }
@@ -819,31 +831,40 @@ function projectModal(p, staff) {
     <h2>${p ? 'Edit project' : 'New project'}</h2>
     <form id="pf"><div class="fields">
       <div class="full"><label>Project name</label><input name="name" value="${esc(p?.name || '')}" required maxlength="60"></div>
-      <div><label>Team daily target</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 300}" required></div>
+      <div><label>What is counted (unit)</label><input name="unit" list="unitList" value="${esc(p?.unit || 'markups')}" maxlength="30" required>
+        <datalist id="unitList"><option value="markups"><option value="tasks"><option value="hours"><option value="pages"><option value="maps"><option value="features"><option value="files"></datalist></div>
+      <div><label>Target type</label><select name="targetMode" id="tmode">
+        <option value="day" ${p?.targetMode !== 'hour' ? 'selected' : ''}>Team target per day (shared)</option>
+        <option value="hour" ${p?.targetMode === 'hour' ? 'selected' : ''}>Per person, per hour</option></select></div>
+      <div class="tm-day"><label>Team daily target</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 300}"></div>
+      <div class="tm-hour"><label>Target per hour (each person)</label><input type="number" name="ratePerHour" min="0" step="0.1" inputmode="decimal" value="${p?.ratePerHour || ''}" placeholder="e.g. 12"></div>
       <div><label>Team monthly target</label><input type="number" name="teamMonthlyTarget" min="0" step="1" inputmode="numeric" value="${p?.teamMonthlyTarget ?? ''}" placeholder="auto"></div>
-      <div><label>Unit</label><input name="unit" value="${esc(p?.unit || 'markups')}" maxlength="30"></div>
+      <div class="full small muted tm-hour">Each person's daily target = target per hour × their shift hours that day (e.g. 12 × 8h = 96).</div>
       <div><label>Status</label><select name="active"><option value="1" ${!p || p.active ? 'selected' : ''}>Active</option><option value="0" ${p && !p.active ? 'selected' : ''}>Paused</option></select></div>
-      <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="includeAdmin" ${!p || p.includeAdmin ? 'checked' : ''}> Count admin's own ${esc(p?.unit || 'markups')} in the team total</label></div>
+      <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="includeAdmin" ${!p || p.includeAdmin ? 'checked' : ''}> Count admin's own work in the team total</label></div>
       <div class="full"><label>Members &amp; their targets</label>
         <div class="sched">${staff.map((u) => { const m = mem(u); const on = p ? !!m : true; return `
           <div class="proj-row ${on ? '' : 'off'}" data-u="${esc(u.username)}">
             <label class="sched-day"><input type="checkbox" data-k="on" ${on ? 'checked' : ''}> ${esc(u.name)}</label><span></span>
+            <div class="full-row"><span class="small muted">Project days</span>${dayChips(m?.days, (u.schedule || []).map((d) => d.on))}</div>
             <div><span class="small muted">Daily</span><input type="number" min="0" step="0.5" inputmode="decimal" data-k="daily" value="${m?.dailyTarget ?? ''}" placeholder="auto"></div>
             <div><span class="small muted">Monthly</span><input type="number" min="0" step="1" inputmode="decimal" data-k="monthly" value="${m?.monthlyTarget ?? ''}" placeholder="auto"></div>
           </div>`; }).join('')}</div>
-        <div class="small muted">Empty = <b>auto</b>: the team target minus any custom targets, shared equally. Empty team monthly target = each person's daily target × their working days. Leave days have no target; their share is added to the person's other working days so the month still adds up.</div></div>
+        <div class="small muted">Untick a project day (e.g. Sat) if the person works that day on another project. Empty = <b>auto</b>: team target minus custom targets, shared equally (or rate × hours). Empty team monthly target = sum of everyone's days. Leave days are made up on the person's other days.</div></div>
     </div><div class="error" id="pErr"></div>
     <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1" id="psave">Save</button></div>
     ${p ? '<button type="button" class="danger block" id="pdel" style="margin-top:.6rem">Delete project</button>' : ''}</form>`, (m) => {
     m.querySelector('#cx').onclick = closeModal;
     m.querySelectorAll('.proj-row [data-k=on]').forEach((c) => c.onchange = () => c.closest('.proj-row').classList.toggle('off', !c.checked));
     const f = m.querySelector('#pf');
+    const syncMode = () => { const hour = f.querySelector('#tmode').value === 'hour'; f.querySelectorAll('.tm-hour').forEach((x) => x.classList.toggle('hidden', !hour)); f.querySelectorAll('.tm-day').forEach((x) => x.classList.toggle('hidden', hour)); };
+    f.querySelector('#tmode').onchange = syncMode; syncMode();
     f.onsubmit = (e) => { e.preventDefault(); withBtn(m.querySelector('#psave'), async () => {
       const d = formData(f);
       const members = [...f.querySelectorAll('.proj-row')].filter((r) => r.querySelector('[data-k=on]').checked).map((r) => ({
-        username: r.dataset.u, dailyTarget: r.querySelector('[data-k=daily]').value || null, monthlyTarget: r.querySelector('[data-k=monthly]').value || null,
+        username: r.dataset.u, dailyTarget: r.querySelector('[data-k=daily]').value || null, monthlyTarget: r.querySelector('[data-k=monthly]').value || null, days: readDays(r),
       }));
-      const body = { name: d.name, unit: d.unit, teamDailyTarget: Number(d.teamDailyTarget), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), active: d.active === '1', includeAdmin: !!d.includeAdmin, members };
+      const body = { name: d.name, unit: d.unit, targetMode: d.targetMode, ratePerHour: Number(d.ratePerHour || 0), teamDailyTarget: Number(d.teamDailyTarget || 0), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), active: d.active === '1', includeAdmin: !!d.includeAdmin, members };
       try {
         if (p) await api('/api/admin/projects/' + p.id, { method: 'PUT', body });
         else await api('/api/admin/projects', { method: 'POST', body });

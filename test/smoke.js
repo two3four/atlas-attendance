@@ -157,6 +157,29 @@ const app = require('../server.js');
   assert.equal(dg.autoMonthlyShare, 300, '(1000 - 400) / 2');
   assert.equal(dg.members.find((x) => x.username === 'usman').monthTarget, 400);
   assert.equal(dg.monthTarget, 1000);
+  let pd0;
+  // Per-hour project: 12 tasks/hour; usman 9-18 = 9h -> 108 per day
+  const hp = await call('admin', 'POST', '/api/admin/projects', { name: 'QA', unit: 'tasks', targetMode: 'hour', ratePerHour: 12, members: ['usman'] });
+  assert.equal(hp.status, 200);
+  pd0 = await call('admin', 'GET', '/api/admin/production?date=2026-12-07');
+  const qa = pd0.d.projects.find((x) => x.id === hp.d.id).members.find((x) => x.username === 'usman');
+  assert.equal(qa.base, 108, 'rate x shift hours');
+  assert.equal(qa.monthTarget, 108 * 31, 'month total keeps the leave day');
+  assert.equal(qa.target, 111.6, 'leave on 20 Dec is made up: 3348 / 30');
+  await call('admin', 'DELETE', '/api/admin/projects/' + hp.d.id);
+  // Project days: hamza works Saturday only on Digitizing, not on Markups
+  const sat = [false, false, false, false, false, false, true];
+  const hz = (await call('admin', 'GET', '/api/admin/users/hamza/month?month=2026-12')).d.user;
+  await call('admin', 'PUT', '/api/admin/users/hamza', { schedule: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1, start: '09:00', end: '18:00' })),
+    projects: [{ projectId: 'markups', days: [false, true, true, true, true, true, false] }, { projectId: np.d.id, days: sat }] });
+  let pd = await call('admin', 'GET', '/api/admin/production?date=2026-12-05'); // Saturday
+  const hzMk = pd.d.projects.find((x) => x.id === 'markups').members.find((x) => x.username === 'hamza');
+  assert.equal(hzMk.target, 0); assert.equal(hzMk.notOnProject, true);
+  assert.ok(pd.d.projects.find((x) => x.id === np.d.id).members.find((x) => x.username === 'hamza').target > 0);
+  pd = await call('admin', 'GET', '/api/admin/production?date=2026-12-07'); // Monday
+  assert.ok(pd.d.projects.find((x) => x.id === 'markups').members.find((x) => x.username === 'hamza').target > 0);
+  assert.equal(pd.d.projects.find((x) => x.id === np.d.id).members.find((x) => x.username === 'hamza').target, 0);
+  void hz;
   assert.equal((await call('admin', 'DELETE', '/api/admin/projects/' + np.d.id)).status, 200);
   // add + delete a profile
   assert.equal((await call('admin', 'POST', '/api/admin/users', { username: 'temp', name: 'Temp', password: 'temp@0092' })).status, 200);
