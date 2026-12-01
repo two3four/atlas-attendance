@@ -691,9 +691,14 @@ async function handle(req, res) {
 }
 function createServer() { return http.createServer(handle); }
 
+// Export the request handler itself (Vercel's Node preset can use it directly),
+// with helpers attached for tests and api/index.js.
+module.exports = handle;
+Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts });
+Object.defineProperty(handle, 'db', { get: () => cur() });
+
 if (require.main === module) {
-  loadDb().then(() => createServer().listen(PORT, () => console.log(`Attendance portal running on http://localhost:${PORT}  (time zone: ${db.settings.timezone}, storage: ${DATABASE_URL ? 'Postgres' : DB_FILE})`)))
-    .catch((e) => { console.error('Failed to load database:', e.message); process.exit(1); });
-} else {
-  module.exports = { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, get db() { return cur(); } };
+  const listen = () => createServer().listen(PORT, () => console.log(`Attendance portal running on port ${PORT} (storage: ${SERVERLESS ? 'Postgres per request' : DATABASE_URL ? 'Postgres' : DB_FILE})`));
+  if (SERVERLESS) listen(); // data is loaded from Postgres on every request
+  else loadDb().then(listen).catch((e) => { console.error('Failed to load database:', e.message); process.exit(1); });
 }
