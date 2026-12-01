@@ -1715,12 +1715,12 @@ async function ownerView(v) {
       <h3 style="margin-top:1rem">Salaries</h3>
       ${c.figures?.salaries != null ? `<div class="notice small">Using the salaries total typed in “Figures for this month” (${money(c.payroll)}).</div>` : ''}
       <div class="pick-list">${c.staff.map((x) => `<label class="pick ${c.figures?.salaries != null ? 'dim' : ''}"><input type="checkbox" data-sal="${esc(x.username)}" ${excl.sal.includes(x.username) ? '' : 'checked'} ${c.figures?.salaries != null ? 'disabled' : ''}>
-        <span><b>${esc(x.name)}</b>${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}<br><span class="small muted">${x.deduction ? `${money(x.salary)} − ${money(x.deduction)} · ` : ''}paid ${money(x.paid)} · due ${money(x.due)}</span></span>
-        <b class="money">${money(x.net)}</b></label>`).join('')}</div>
+        <span><b>${esc(x.name)}</b>${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}${x.monthOnly ? ' <span class="pill pending">this month only</span>' : ''}<br><span class="small muted">${x.deduction ? `${money(x.salary)} − ${money(x.deduction)} · ` : ''}paid ${money(x.paid)} · due ${money(x.due)}</span></span>
+        <b class="money">${money(x.net)}</b><button type="button" class="ghost sm" data-editsal="${esc(x.username)}" aria-label="Edit ${esc(x.name)}'s salary for this month">✏️</button></label>`).join('')}</div>
       ${Object.keys(c.byCategory).length || c.extraExpenses ? `<h3 style="margin-top:1rem">Office expenses by type</h3>
       <div class="pick-list">${Object.entries(c.byCategory).sort((a, b) => b[1].total - a[1].total).map(([k, a]) => `<label class="pick"><input type="checkbox" data-cat="${esc(k)}" ${excl.cat.includes(k) ? '' : 'checked'}>
-        <span><b>${esc(k)}</b><br><span class="small muted">paid ${money(a.paid)} · due ${money(a.due)}</span></span><b class="money">${money(a.total)}</b></label>`).join('')}
-        ${c.extraExpenses ? `<label class="pick"><input type="checkbox" data-cat="__extra" ${excl.cat.includes('__extra') ? '' : 'checked'}><span><b>Extra (figures for this month)</b><br><span class="small muted">counted as paid</span></span><b class="money">${money(c.extraExpenses)}</b></label>` : ''}</div>` : ''}
+        <span><b>${esc(k)}</b><br><span class="small muted">paid ${money(a.paid)} · due ${money(a.due)}</span></span><b class="money">${money(a.total)}</b><span></span></label>`).join('')}
+        ${c.extraExpenses ? `<label class="pick"><input type="checkbox" data-cat="__extra" ${excl.cat.includes('__extra') ? '' : 'checked'}><span><b>Extra (figures for this month)</b><br><span class="small muted">counted as paid</span></span><b class="money">${money(c.extraExpenses)}</b><span></span></label>` : ''}</div>` : ''}
       <details class="month-fig" ${Object.keys(c.figures || {}).length ? 'open' : ''}>
         <summary>✏️ Figures for ${esc(fmtMonth(S.month))} <span class="small muted">(old months, or anything not entered day by day)</span></summary>
         <form id="mfForm">
@@ -1798,6 +1798,21 @@ async function ownerView(v) {
     v.querySelector('#profitBox').className = 'stat ' + (profit >= 0 ? 'ok' : 'bad');
   };
   v.querySelectorAll('[data-f], [data-sal], [data-cat]').forEach((x) => x.onchange = recalc); recalc();
+  v.querySelectorAll('[data-editsal]').forEach((b) => b.onclick = (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    const x = c.staff.find((y) => y.username === b.dataset.editsal);
+    const normal = people.find((y) => y.username === x.username)?.salary ?? x.salary;
+    openModal(`<h2>${esc(x.name)} · ${esc(fmtMonth(S.month))}</h2>
+      <p class="small muted">Salary for <b>this month only</b> (e.g. it was different before). Normal salary: ${money(normal)}. Late/absent cuts are worked out on this amount.</p>
+      <form id="msf"><label>Salary for ${esc(fmtMonth(S.month))} (Rs)</label><input type="number" name="amount" min="0" step="1" value="${x.salary}" required>
+        <div class="row" style="margin-top:.6rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save for this month</button></div>
+        ${x.monthOnly ? '<button type="button" class="ghost block" id="msReset" style="margin-top:.4rem">Use normal salary</button>' : ''}</form>`, (m) => {
+      m.querySelector('#cx').onclick = closeModal;
+      const f = m.querySelector('#msf');
+      f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:not([type=button])'), async () => { await api('/api/owner/month-salary', { method: 'PUT', body: { username: x.username, month: S.month, amount: Number(formData(f).amount) } }); closeModal(); toast('Salary for this month saved'); renderView(); }); };
+      m.querySelector('#msReset')?.addEventListener('click', (e) => withBtn(e.target, async () => { await api('/api/owner/month-salary', { method: 'PUT', body: { username: x.username, month: S.month, amount: null } }); closeModal(); toast('Back to normal salary'); renderView(); }));
+    });
+  });
   v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
   const mf = v.querySelector('#mfForm');
   mf.onsubmit = (e) => { e.preventDefault(); withBtn(mf.querySelector('button'), async () => {

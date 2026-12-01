@@ -164,6 +164,7 @@ function migrate(state) {
       state.expenses.push({ id: crypto.randomBytes(6).toString('hex'), name: 'Previous overdue', category: 'Overdue', amount: 82510, date: prevEnd, note: 'Dues carried over from before the portal', status: 'unpaid', addedBy: 'sidd', at: Date.now() });
     state.dataDec2026 = true;
   }
+  if (!state.salaryMonth || typeof state.salaryMonth !== 'object') state.salaryMonth = {}; // "username|YYYY-MM" -> salary for that month only
   if (!state.monthFigures || typeof state.monthFigures !== 'object') state.monthFigures = {}; // owner's whole-month figures (old months)
   if (!state.salaryPays || typeof state.salaryPays !== 'object') state.salaryPays = {}; // "username|YYYY-MM" -> [payment parts]
   if (!state.raheelSplit2026 && process.env.SKIP_COMPANY_DATA !== '1') {
@@ -723,11 +724,14 @@ function punchOutAlerts(now = Date.now()) {
   return out;
 }
 
+/** Salary for a month: the owner's amount for that month if set (earlier months were different), else the normal salary. */
+const salaryFor = (u, month) => { const v = db.salaryMonth?.[`${u.username}|${month}`]; return v != null ? Number(v) : Number(u.salary) || 0; };
+
 /** Compute every day of a month for a user + totals. */
 function computeMonth(u, month, now = Date.now()) {
   const s = db.settings;
   const today = todayStr(now);
-  const perDay = (Number(u.salary) || 0) / 30;
+  const perDay = salaryFor(u, month) / 30;
   const leaves = db.leaves.filter((l) => l.username === u.username && l.date.startsWith(month));
   const days = [];
   const t = {
@@ -807,7 +811,7 @@ function computeMonth(u, month, now = Date.now()) {
     day.status = status;
     days.push(day);
   }
-  const salary = Number(u.salary) || 0;
+  const salary = salaryFor(u, month);
   const deduction = days.reduce((a, d) => a + d.deduction, 0);
   return {
     month,
@@ -942,7 +946,7 @@ function assertEditable(me, date, now = Date.now()) {
 function salaryPayments(month, now = Date.now()) {
   const people = db.users.filter((u) => u.role === 'user' || u.role === 'admin');
   return people.map((u) => {
-    const net = u.role === 'user' ? computeMonth(u, month, now).totals.netSalary : Number(u.salary) || 0;
+    const net = u.role === 'user' ? computeMonth(u, month, now).totals.netSalary : salaryFor(u, month);
     const parts = (db.salaryPays[`${u.username}|${month}`] || []).slice();
     const paid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
     const planned = r2(parts.reduce((a, x) => a + x.amount, 0));
@@ -1441,7 +1445,8 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/owner/costs' && m === 'GET') {
       const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
-      for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: Number(a.salary) || 0, deduction: 0, net: Number(a.salary) || 0 });
+      for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: salaryFor(a, month), deduction: 0, net: salaryFor(a, month) });
+      for (const st of staff) st.monthOnly = db.salaryMonth[`${st.username}|${month}`] != null;
       const expenses = allExpenses(now).filter((e) => e.date.startsWith(month));
       const mfig = db.monthFigures[month] || {};
       const payrollCalc = r2(staff.reduce((x, s2) => x + s2.net, 0));
@@ -1496,6 +1501,16 @@ async function api(req, res, url, body) {
         return send(res, 200, part);
       }
       if (m === 'DELETE') { list.splice(list.indexOf(part), 1); await saveDb(); return send(res, 200, { ok: true }); }
+    }
+    if (p === '/api/owner/month-salary' && m === 'PUT') {
+      const u = findUser(body.username);
+      if (!u || u.role === 'owner') bad('Unknown person');
+      if (!isMonth(body.month)) bad('Bad month');
+      const k = `${u.username}|${body.month}`;
+      if (body.amount === null || body.amount === '' || body.amount === undefined) delete db.salaryMonth[k];
+      else { const v = Number(body.amount); if (!Number.isFinite(v) || v < 0 || v > 1e8) bad('Bad salary'); db.salaryMonth[k] = r2(v); }
+      await saveDb();
+      return send(res, 200, { ok: true });
     }
     if (p === '/api/owner/month-figures' && m === 'PUT') {
       if (!isMonth(body.month)) bad('Bad month');

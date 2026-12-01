@@ -491,6 +491,19 @@ const app = require('../server.js');
     assert.equal((await call('sidd', 'GET', '/api/owner/costs?month=2026-09')).d.figures.salaries, undefined, 'cleared');
   }
 
+  // Salary for one month only (earlier months were different)
+  {
+    const u = app.db.users.find((x) => x.username === 'gull'); u.salary = 18000;
+    assert.equal((await call('sidd', 'PUT', '/api/owner/month-salary', { username: 'gull', month: '2026-10', amount: 15000 })).status, 200);
+    const c10 = (await call('sidd', 'GET', '/api/owner/costs?month=2026-10')).d.staff.find((x) => x.username === 'gull');
+    assert.equal(c10.net, 15000); assert.equal(c10.monthOnly, true);
+    const c12 = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.staff.find((x) => x.username === 'gull');
+    assert.equal(c12.salary, 18000, 'other months keep the normal salary');
+    assert.equal((await call('admin', 'PUT', '/api/owner/month-salary', { username: 'gull', month: '2026-10', amount: 1 })).status, 403);
+    await call('sidd', 'PUT', '/api/owner/month-salary', { username: 'gull', month: '2026-10', amount: null });
+    assert.equal((await call('sidd', 'GET', '/api/owner/costs?month=2026-10')).d.staff.find((x) => x.username === 'gull').net, 18000);
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

@@ -288,7 +288,7 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .cost-filter .cf input { width: 1.1rem; height: 1.1rem; }
 .cost-filter .cf b { font-variant-numeric: tabular-nums; }
 .pick-list { display: grid; }
-.pick { display: grid; grid-template-columns: auto 1fr auto; gap: .6rem; align-items: center; margin: 0; font-weight: 500; padding: .5rem .1rem; border-bottom: 1px solid var(--line); cursor: pointer; }
+.pick { display: grid; grid-template-columns: auto 1fr auto auto; gap: .6rem; align-items: center; margin: 0; font-weight: 500; padding: .5rem .1rem; border-bottom: 1px solid var(--line); cursor: pointer; }
 .pick input { width: 1.15rem; height: 1.15rem; }
 .pick:has(input:not(:checked)) > span, .pick:has(input:not(:checked)) > .money { opacity: .45; text-decoration: line-through; }
 .pick.dim { opacity: .5; cursor: default; }
