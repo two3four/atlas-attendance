@@ -672,6 +672,8 @@ async function handle(req, res) {
   // Vercel rewrite passes the original path as ?__p=...
   const fwd = url.searchParams.get('__p');
   if (fwd !== null) { url.pathname = '/api/' + fwd; url.searchParams.delete('__p'); }
+  const st = url.searchParams.get('__s'); // Vercel fallback for page files
+  if (st !== null) { url.pathname = '/' + st.replace(/^\/+/, ''); url.searchParams.delete('__s'); }
   try {
     if (url.pathname.startsWith('/api/')) {
       if (req.method !== 'GET' && req.headers.origin) {
