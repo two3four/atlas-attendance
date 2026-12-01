@@ -2082,7 +2082,7 @@ async function chatList(v) {
       ${r.groups.length ? `<ul class="list chat-list">${r.groups.map((g) => `<li data-g="${esc(g.id)}">
         ${groupDp(g)}
         <div class="cl-mid"><div class="row between"><b>${esc(g.name)}</b><span class="small muted">${g.lastAt ? chatTime(g.lastAt) : ''}</span></div>
-          <div class="row between"><span class="small muted cl-last">${g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || '')}</span>${g.unread ? `<span class="badge">${g.unread}</span>` : ''}</div>
+          <div class="row between"><span class="small muted cl-last">${g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || '')}</span><span class="row" style="gap:.25rem;flex:none">${g.mentioned ? '<span class="badge at" title="You were mentioned">@</span>' : ''}${g.unread ? `<span class="badge">${g.unread}</span>` : ''}</span></div>
           ${!g.member ? '<span class="small" style="color:var(--muted)">👁 you are not in this group (owner view)</span>' : ''}</div></li>`).join('')}</ul>`
         : '<p class="muted">No groups yet. Tap <b>+ New group</b> to start one.</p>'}
       <p class="small muted" style="margin-bottom:0">Messages and pictures are also saved on this phone. Pictures stay on the server for 30 days.</p>
@@ -2141,6 +2141,7 @@ async function chatRoom(v) {
       <button type="button" class="emo-btn" id="emoBtn" aria-label="Emojis">😊</button>
       <div class="comp-mid"><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
       <div class="emo-panel hidden" id="emoPanel"></div>
+      <div class="mention-pop hidden" id="menPop" role="listbox" aria-label="Mention someone"></div>
       <button type="button" class="mic" id="micBtn" aria-label="Record voice note">🎤</button>
       <button class="send" id="sendBtn" aria-label="Send">➤</button>
       <div class="rec-bar hidden" id="recBar"><span class="rec-dot"></span><b id="recTime">0:00</b><span class="small muted" style="flex:1">Recording… (max 2 min)</span>
@@ -2153,11 +2154,15 @@ async function chatRoom(v) {
   const seen = new Set(msgs.map((x) => x.id));
   let reads = [];
   const updateTicks = () => box.querySelectorAll('[data-tick]').forEach((el) => { const m0 = msgs.find((x) => x.id === el.dataset.tick); if (m0) el.innerHTML = tickFor(m0, reads).html; });
-  const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''}" data-id="${x.id}">
+  const memberList = g.memberNames.filter((x) => x.username !== S.me.username).map((x) => ({ username: x.username, name: x.name.split(' (')[0] }));
+  const allNames = g.memberNames.map((x) => x.name.split(' (')[0]).sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const mentionRe = new RegExp(`@(everyone|${allNames.join('|')})(?![\\w])`, 'g');
+  const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
+  const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}">
       ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
       ${x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
-      ${x.text ? `<div class="txt">${esc(x.text).replace(/\n/g, '<br>')}</div>` : ''}
+      ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
       <div class="t">${chatTime(x.at)}${x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
@@ -2208,6 +2213,32 @@ async function chatRoom(v) {
     v.querySelector('#attPrev').innerHTML = `<div class="att-prev"><img src="${pending}" alt=""><button type="button" class="ghost sm" id="attX">✕</button></div>`;
     v.querySelector('#attX').onclick = () => { pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = ''; };
   };
+  // ---- @mentions: type @ to pick a member (or everyone)
+  const menPop = v.querySelector('#menPop');
+  const picked = new Map(); // shown name -> username ('all' for everyone)
+  const mentionQuery = () => { const upto = txt.value.slice(0, txt.selectionStart ?? txt.value.length); const mq = /(^|\s)@([^\s@]*)$/.exec(upto); return mq ? mq[2] : null; };
+  const showMentions = () => {
+    const q = mentionQuery();
+    if (q === null) { menPop.classList.add('hidden'); return; }
+    const opts = [{ username: 'all', name: 'everyone', sub: 'whole group' }, ...memberList].filter((x) => x.name.toLowerCase().startsWith(q.toLowerCase()));
+    if (!opts.length) { menPop.classList.add('hidden'); return; }
+    menPop.innerHTML = opts.map((x) => `<button type="button" data-men="${esc(x.username)}" data-name="${esc(x.name)}"><span class="dp dp-i" style="width:30px;height:30px;font-size:.75rem">${x.username === 'all' ? '👥' : esc(initials(x.name))}</span><b>${esc(x.name)}</b>${x.sub ? `<span class="small muted">${x.sub}</span>` : ''}</button>`).join('');
+    menPop.classList.remove('hidden');
+    menPop.querySelectorAll('[data-men]').forEach((b) => b.onclick = () => {
+      const pos = txt.selectionStart ?? txt.value.length; const upto = txt.value.slice(0, pos);
+      const start = upto.lastIndexOf('@');
+      const ins = '@' + b.dataset.name + ' ';
+      txt.value = txt.value.slice(0, start) + ins + txt.value.slice(pos);
+      const np = start + ins.length; txt.focus(); txt.setSelectionRange(np, np);
+      picked.set(b.dataset.name, b.dataset.men);
+      menPop.classList.add('hidden'); txt.dispatchEvent(new Event('input'));
+    });
+  };
+  txt.addEventListener('input', showMentions);
+  txt.addEventListener('click', showMentions);
+  txt.addEventListener('blur', () => setTimeout(() => menPop.classList.add('hidden'), 200));
+  const mentionsIn = (text) => [...picked.entries()].filter(([name]) => new RegExp(`@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`).test(text)).map(([, un]) => un);
+
   // ---- emoji panel
   const emoPanel = v.querySelector('#emoPanel');
   let emoTab = recentEmojis().length ? 'recent' : '😀';
@@ -2267,7 +2298,8 @@ async function chatRoom(v) {
     if (!text && !pending) return;
     emoPanel.classList.add('hidden');
     withBtn(v.querySelector('#sendBtn'), async () => {
-      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text, image: pending } });
+      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text, image: pending, mentions: mentionsIn(text) } });
+      picked.clear(); menPop.classList.add('hidden');
       if (pending) { const bl = await (await fetch(pending)).blob(); chatDB.putImg(m2.id, bl); }
       txt.value = ''; txt.style.height = 'auto'; pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = '';
       if (!seen.has(m2.id)) { seen.add(m2.id); msgs.push(m2); chatDB.putMsgs([m2]); box.dataset.painted = ''; paint(); }

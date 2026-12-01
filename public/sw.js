@@ -11,7 +11,8 @@ self.addEventListener('push', (e) => {
     badge: '/icon.svg',
     tag: d.tag || undefined,
     renotify: !!d.tag,
-    vibrate: [150, 80, 150],
+    vibrate: d.important ? [250, 100, 250, 100, 250] : [150, 80, 150],
+    requireInteraction: !!d.important, // @mentions stay on screen until tapped
     data: { url: d.url || '/' },
   }));
 });

@@ -129,6 +129,7 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 * Everyone (owner, admin, staff) can create groups with several people: **group name, group picture**, text messages, **pictures/screenshots** (camera or gallery; pictures are shrunk before sending) and **🎤 voice notes** (up to 2 minutes, ~250 KB/min).
 * The owner can make a **staff-only group** without himself and can see/manage every group; others see only groups they are in. The creator (or the owner) can rename, change the picture, add/remove members or delete the group.
 * **😊 Emoji panel** (recent, smileys, hands, work/map, office) plus the phone's own emoji keyboard.
+* **@mentions:** type `@` to pick a member (or `@everyone`). Mentioned people get a separate notification (*“📣 Usman mentioned you in …”*) that stays until tapped; mentions are highlighted and the chat list shows an **@** marker until read.
 * **Seen ticks** on your messages: ✓ sent, ✓✓ seen by some, blue ✓✓ seen by everyone. Tap your message for *Message info* – who has seen it (with time) and who hasn't.
 * New messages appear within a few seconds while a chat is open; unread counts show on the Chat tab and members get a phone notification.
 * Messages go through the server (Postgres table `chat_messages`, or `data/chat.json` without a database). **Each phone also keeps its own copy** of messages and pictures (IndexedDB). Pictures and voice notes are removed from the server after **30 days**; phones that downloaded them keep them.

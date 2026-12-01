@@ -56,6 +56,15 @@ const app = require('../server.js');
   // read clears unread
   await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/read`, {});
   assert.equal((await call('gull', 'GET', '/api/chat/groups')).d.unreadTotal, 0);
+  // @mentions: gull mentioned -> counted as mention for gull only; non-members ignored
+  const mm = await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: '@Gull please check block B', mentions: ['gull', 'hamza'] });
+  assert.deepEqual(mm.d.mentions, ['gull'], 'hamza is not in this group yet');
+  let gm = (await call('gull', 'GET', '/api/chat/groups')).d;
+  assert.equal(gm.mentionedTotal, 1); assert.equal(gm.groups.find((x) => x.id === g1.d.id).mentioned, 1);
+  const allm = await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: '@everyone meeting at 5', mentions: ['all'] });
+  assert.deepEqual(allm.d.mentions, ['usman']);
+  await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/read`, {});
+  assert.equal((await call('gull', 'GET', '/api/chat/groups')).d.mentionedTotal, 0, 'reading clears mentions');
   // seen by: gull read the group above; hamza not a member yet; usman sees reads
   const rd = (await call('usman', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d;
   const gullRead = rd.reads.find((x) => x.username === 'gull');

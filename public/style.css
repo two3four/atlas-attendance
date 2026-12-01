@@ -404,3 +404,12 @@ body.in-chat main { padding-bottom: 7rem; }
 .emo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: .1rem; padding: .4rem; overflow-y: auto; }
 .emo-grid button { background: none; font-size: 1.55rem; padding: .3rem 0; border-radius: 8px; color: inherit; }
 .emo-grid button:hover, .emo-grid button:focus-visible { background: var(--bg); }
+/* chat @mentions */
+.msg .mention { color: var(--brand); background: rgba(15,107,92,.1); border-radius: 4px; padding: 0 .15rem; }
+.msg.mentioned { box-shadow: inset 3px 0 0 #f2a600, var(--shadow); background: #fff8e6; }
+.badge.at { background: #f2a600; color: #3a2a00; }
+.mention-pop { position: absolute; left: .6rem; right: .6rem; bottom: 100%; margin-bottom: .3rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); max-height: 230px; overflow-y: auto; padding: .25rem; }
+.mention-pop button { display: flex; align-items: center; gap: .55rem; width: 100%; background: none; color: inherit; padding: .45rem .5rem; border-radius: 8px; text-align: left; font-weight: 500; }
+.mention-pop button:hover, .mention-pop button:focus-visible { background: var(--bg); }
+.mention-pop .small { margin-left: auto; }
+.mention-pop button { justify-content: flex-start; }

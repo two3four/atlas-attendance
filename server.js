@@ -293,6 +293,7 @@ function getPool() {
       .then(() => pgPool.query(`CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
         image BYTEA, image_type TEXT, has_image BOOLEAN NOT NULL DEFAULT false, image_purged BOOLEAN NOT NULL DEFAULT false, created_at BIGINT NOT NULL)`))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'))
+      .then(() => pgPool.query("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mentions TEXT NOT NULL DEFAULT ''"))
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
   return pgPool;
@@ -1089,7 +1090,7 @@ function chatFile() {
   return chatMem;
 }
 const chatFileSave = () => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CHAT_FILE, JSON.stringify(chatMem)); };
-const msgOut = (r) => ({ id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image && !String(r.image_type || '').startsWith('audio/'), hasAudio: String(r.image_type || '').startsWith('audio/'), mediaType: r.image_type || null, imagePurged: !!r.image_purged, at: Number(r.created_at) });
+const msgOut = (r) => ({ mentions: String(r.mentions || '').split(',').filter(Boolean), id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image && !String(r.image_type || '').startsWith('audio/'), hasAudio: String(r.image_type || '').startsWith('audio/'), mediaType: r.image_type || null, imagePurged: !!r.image_purged, at: Number(r.created_at) });
 /** Run a chat query on this request's own database connection when there is one (never a second one). */
 async function chatQuery(sql, params) {
   const st = als.getStore();
@@ -1100,18 +1101,18 @@ async function chatQuery(sql, params) {
 const chatStore = {
   async insert(m) {
     if (DATABASE_URL) {
-      await chatQuery('INSERT INTO chat_messages (id, group_id, author, body, image, image_type, has_image, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-        [m.id, m.groupId, m.author, m.text, m.image || null, m.imageType || null, !!m.image, m.at]);
+      await chatQuery('INSERT INTO chat_messages (id, group_id, author, body, image, image_type, has_image, created_at, mentions) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [m.id, m.groupId, m.author, m.text, m.image || null, m.imageType || null, !!m.image, m.at, (m.mentions || []).join(',')]);
     } else {
-      chatFile().push({ id: m.id, group_id: m.groupId, author: m.author, body: m.text, image: m.image ? m.image.toString('base64') : null, image_type: m.imageType || null, has_image: !!m.image, image_purged: false, created_at: m.at });
+      chatFile().push({ id: m.id, group_id: m.groupId, author: m.author, body: m.text, image: m.image ? m.image.toString('base64') : null, image_type: m.imageType || null, has_image: !!m.image, image_purged: false, created_at: m.at, mentions: (m.mentions || []).join(',') });
       chatFileSave();
     }
   },
   async list(gid, after = 0, limit = 200) {
     if (DATABASE_URL) {
       const r = after
-        ? await chatQuery('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
-        : await chatQuery('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
+        ? await chatQuery('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at, mentions FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
+        : await chatQuery('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at, mentions FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
       return r.rows.map(msgOut);
     }
     const all = chatFile().filter((x) => x.group_id === gid && x.created_at > after).sort((a, b) => a.created_at - b.created_at);
@@ -1131,6 +1132,13 @@ const chatStore = {
       return r.rows[0].n;
     }
     return chatFile().filter((x) => x.group_id === gid && x.created_at > since && x.author !== me).length;
+  },
+  async unreadMentions(gid, since, me) {
+    if (DATABASE_URL) {
+      const r = await chatQuery("SELECT count(*)::int AS n FROM chat_messages WHERE group_id = $1 AND created_at > $2 AND author <> $3 AND (',' || mentions || ',') LIKE $4", [gid, since, me, `%,${me},%`]);
+      return r.rows[0].n;
+    }
+    return chatFile().filter((x) => x.group_id === gid && x.created_at > since && x.author !== me && String(x.mentions || '').split(',').includes(me)).length;
   },
   async purgeImages(before) {
     if (DATABASE_URL) {
@@ -1322,11 +1330,12 @@ async function api(req, res, url, body) {
     const out = [];
     for (const g of db.chatGroups.filter((x) => canSeeGroup(x, me))) {
       const read = db.chatRead[`${me.username}|${g.id}`] || 0;
-      out.push({ ...g, member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread: g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0,
+      const unread = g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0;
+      out.push({ ...g, member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));
-    return send(res, 200, { groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0) });
+    return send(res, 200, { groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0), mentionedTotal: out.reduce((a, g) => a + g.mentioned, 0) });
   }
   if (p === '/api/chat/groups' && m === 'POST') {
     const name = String(body.name || '').trim().slice(0, 50);
@@ -1391,15 +1400,20 @@ async function api(req, res, url, body) {
         if (image.length > 2.5e6) bad('Voice note is too long');
       }
       if (!text && !image) bad('Type a message or add a picture');
-      const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image, imageType, at: now };
+      // @mentions: members only; "all" = everyone in the group
+      let mentions = [...new Set((Array.isArray(body.mentions) ? body.mentions : []).map(String))];
+      if (mentions.includes('all')) mentions = g.members.slice();
+      mentions = mentions.filter((u) => g.members.includes(u) && u !== me.username);
+      const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image, imageType, at: now, mentions };
       await chatStore.insert(msg);
       const mediaLabel = imageType && imageType.startsWith('audio/') ? '🎤 Voice note' : '📷 Photo';
       g.lastAt = now; g.lastText = text || mediaLabel; g.lastAuthor = me.username;
       db.chatRead[`${me.username}|${g.id}`] = now;
-      await pushTo(g.members.filter((u) => u !== me.username), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
+      if (mentions.length) await pushTo(mentions, { title: `📣 ${me.name} mentioned you in ${g.name}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
+      await pushTo(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
       if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
       await saveDb();
-      return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now }), authorName: displayName(me.username), mine: true });
+      return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(',') }), authorName: displayName(me.username), mine: true });
     }
   }
   const ci = p.match(/^\/api\/chat\/img\/([a-f0-9]+)$/);
