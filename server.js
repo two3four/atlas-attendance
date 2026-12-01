@@ -98,10 +98,17 @@ function migrate(state) {
   if (!Array.isArray(state.projects)) state.projects = [];
   if (!state.work || typeof state.work !== 'object') state.work = {};
   if (!state.projects.length && !state.projectsInit) {
-    state.projects.push({ id: 'markups', name: 'Markups', unit: 'markups', teamDailyTarget: 350, active: true });
+    state.projects.push({ id: 'markups', name: 'Markups', unit: 'markups', teamDailyTarget: 300, active: true, includeAdmin: true });
     for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [{ projectId: 'markups', dailyTarget: null, monthlyTarget: null }];
   }
   state.projectsInit = true;
+  for (const p of state.projects) if (p.includeAdmin === undefined) p.includeAdmin = true;
+  // One-time change requested by the company: Markups team target 350 -> 300
+  if (!state.markupsTarget300) {
+    const mk = state.projects.find((p) => p.id === 'markups');
+    if (mk && mk.teamDailyTarget === 350) mk.teamDailyTarget = 300;
+    state.markupsTarget300 = true;
+  }
   for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [];
   return state;
 }
@@ -273,7 +280,7 @@ function validProject(b) {
   let mt = b.teamMonthlyTarget;
   if (mt === '' || mt === undefined || mt === null) mt = null;
   else { mt = Number(mt); if (!Number.isFinite(mt) || mt < 0 || mt > 1e8) bad('Bad team monthly target'); }
-  return { name, unit, teamDailyTarget: t, teamMonthlyTarget: mt };
+  return { name, unit, teamDailyTarget: t, teamMonthlyTarget: mt, includeAdmin: b.includeAdmin === undefined ? true : !!b.includeAdmin };
 }
 const daySched = (u, date) => scheduleOf(u)[weekday(date)];
 const overnight = (d) => toMin(d.end) <= toMin(d.start); // e.g. 22:00 -> 02:00
@@ -393,6 +400,14 @@ function monthlyTargetFor(u, a, month) {
   return round1(baseDailyTarget(a) * monthWorkDays(u, month).work);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
+/** Markups the admin recorded for themselves on a project. */
+const ADMIN_KEY = 'admin';
+const adminDone = (pid, date) => db.work[workKey(ADMIN_KEY, pid, date)] ?? null;
+function adminMonthDone(pid, month) {
+  let sum = 0;
+  for (let i = 1; i <= daysInMonth(month); i++) sum += db.work[workKey(ADMIN_KEY, pid, `${month}-${pad(i)}`)] || 0;
+  return sum;
+}
 function workForDay(u, date) {
   return userAssignments(u).map((a) => {
     const p = projectById(a.projectId);
@@ -798,7 +813,8 @@ async function api(req, res, url, body) {
         });
         return {
           ...pr, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
-          monthDone: members.reduce((x, m2) => x + m2.monthDone, 0),
+          adminMonthDone: adminMonthDone(pr.id, month),
+          monthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, month) : 0),
           monthTarget: pr.teamMonthlyTarget ?? round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
         };
       }));
@@ -847,10 +863,12 @@ async function api(req, res, url, body) {
           };
         });
         return {
-          id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members,
+          id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members, includeAdmin: pr.includeAdmin,
+          adminDone: adminDone(pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
+          staffDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
-          teamDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
-          teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0),
+          teamDone: members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0),
+          teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
           teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
         };
       });
@@ -860,8 +878,8 @@ async function api(req, res, url, body) {
       if (!isDate(body.date)) bad('Bad date');
       if (!Array.isArray(body.entries)) bad('No entries');
       for (const e of body.entries) {
-        const u = findUser(e.username);
-        if (!u || u.role !== 'user' || !projectById(e.projectId)) bad('Unknown user or project');
+        const u = e.username === ADMIN_KEY ? { username: ADMIN_KEY, name: 'Admin' } : findUser(e.username);
+        if (!u || (u.username !== ADMIN_KEY && u.role !== 'user') || !projectById(e.projectId)) bad('Unknown user or project');
         const k = workKey(u.username, e.projectId, body.date);
         if (e.done === null || e.done === '' || e.done === undefined) { delete db.work[k]; continue; }
         const v = Number(e.done);
@@ -945,6 +963,7 @@ async function api(req, res, url, body) {
         rows.push([u.name, u.username, month, t.salary, r.perDay, t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, t.deduction, t.netSalary,
           ...prj.flatMap((x) => { const w = r.work.find((y) => y.projectId === x.id); return w ? [w.done, w.target] : ['', '']; })]);
       }
+      rows.push(['Admin (own markups)', 'admin', month, '', '', '', '', '', '', '', '', '', '', '', '', ...prj.flatMap((x) => [adminMonthDone(x.id, month), x.includeAdmin ? 'counted in team' : 'not counted'])]);
       const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
       return send(res, 200, csv, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${month}.csv"` });
     }

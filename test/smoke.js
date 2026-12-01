@@ -101,28 +101,36 @@ const app = require('../server.js');
 
   // ----- Projects & markups -----
   let pr = await call('admin', 'GET', '/api/admin/projects');
-  assert.equal(pr.d[0].name, 'Markups'); assert.equal(pr.d[0].teamDailyTarget, 350);
-  assert.equal(pr.d[0].members.length, 4); assert.equal(pr.d[0].autoDailyTarget, 87.5, '350 / 4 users');
+  assert.equal(pr.d[0].name, 'Markups'); assert.equal(pr.d[0].teamDailyTarget, 300);
+  assert.equal(pr.d[0].members.length, 4); assert.equal(pr.d[0].autoDailyTarget, 75, '300 / 4 users');
   // usman works every day so the checks below don't depend on today's weekday
   await call('admin', 'PUT', '/api/admin/users/usman', { schedule: [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '18:00' })) });
   let prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
   const mk = prod.d.projects[0];
-  assert.equal(mk.members.find((x) => x.username === 'usman').target, 87.5);
+  assert.equal(mk.members.find((x) => x.username === 'usman').target, 75);
   assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] })).status, 200);
   prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
   assert.equal(prod.d.projects[0].teamDone, 170);
+  // admin's own markups: counted in team total only when the project allows it
+  assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'admin', projectId: 'markups', done: 30 }] })).status, 200);
+  prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
+  assert.equal(prod.d.projects[0].adminDone, 30); assert.equal(prod.d.projects[0].teamDone, 200);
+  await call('admin', 'PUT', '/api/admin/projects/markups', { includeAdmin: false });
+  prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
+  assert.equal(prod.d.projects[0].teamDone, 170); assert.equal(prod.d.projects[0].adminDone, 30);
+  await call('admin', 'PUT', '/api/admin/projects/markups', { includeAdmin: true });
   // custom daily target for gull -> others unchanged (still team/4)
   assert.equal((await call('admin', 'PUT', '/api/admin/users/gull', { projects: [{ projectId: 'markups', dailyTarget: 100, monthlyTarget: 2000 }] })).status, 200);
   pr = await call('admin', 'GET', '/api/admin/projects');
-  assert.equal(pr.d[0].autoDailyTarget, 83.3, '(350 - 100 custom) / 3 others');
+  assert.equal(pr.d[0].autoDailyTarget, 66.7, '(300 - 100 custom) / 3 others');
   const gm = await call('admin', 'GET', '/api/admin/users/gull/month?month=2026-12');
   assert.equal(gm.d.work[0].target, 2000); assert.equal(gm.d.work[0].done, 80);
   // user sees their own markups
   const um = await call('usman', 'GET', '/api/user/month?month=2026-12');
   assert.equal(um.d.work[0].done, 90);
   assert.equal(um.d.days.find((d) => d.date === today).work[0].done, 90);
-  // usman monthly auto target = 83.3 x 31 working days in December
-  assert.equal(um.d.work[0].target, Math.round(83.3 * 31 * 10) / 10);
+  // usman monthly auto target = 66.7 x 31 working days in December
+  assert.equal(um.d.work[0].target, Math.round(66.7 * 31 * 10) / 10);
   // Leave catch-up: approve 1 leave day for usman -> month total unchanged, other days go up
   const monthBefore = um.d.work[0].target;
   const lv = await call('usman', 'POST', '/api/user/leaves', { date: '2026-12-20', reason: 'Wedding' });

@@ -647,6 +647,7 @@ async function adminMarkups(v) {
           <button class="secondary sm" data-dd="1" aria-label="Next day" ${S.markDate >= r.today ? 'disabled' : ''}>›</button>
         </div></div>
       <div class="small muted">Enter how many each person completed on <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>, then tap Save.</div>
+      ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
     ${r.projects.length ? r.projects.map((p) => `
     <form class="card prod" data-pid="${esc(p.id)}">
@@ -661,7 +662,13 @@ async function adminMarkups(v) {
           </div>
           <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.done ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)} done">
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
-      ${p.members.length ? '<button class="block" style="margin-top:.7rem">Save</button>' : ''}
+      <div class="prod-row admin-row">
+        <div style="min-width:0"><b>👤 Admin (own ${esc(p.unit)})</b>
+          <label class="small inline-check"><input type="checkbox" data-incl="${esc(p.id)}" ${p.includeAdmin ? 'checked' : ''}> Count in team total</label>
+          <div class="small muted">Month so far ${num(p.adminMonthDone)}</div></div>
+        <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
+      </div>
+      <button class="block" style="margin-top:.7rem">Save</button>
     </form>`).join('') : '<div class="card"><p class="muted">No active projects. Add one below.</p></div>'}
     <div class="card row between"><span class="small muted">Add projects, set targets and assign people in the Projects tab.</span><button class="secondary sm" id="goProj">Projects →</button></div>
 `;
@@ -676,6 +683,95 @@ async function adminMarkups(v) {
     });
   });
   v.querySelector('#goProj').onclick = () => { S.tab = 'projects'; renderShell(); };
+  v.querySelectorAll('[data-incl]').forEach((c) => c.onchange = async () => {
+    c.disabled = true;
+    try { await api('/api/admin/projects/' + c.dataset.incl, { method: 'PUT', body: { includeAdmin: c.checked } }); toast(c.checked ? 'Admin markups now count in team total' : 'Admin markups not counted in team total'); renderView(); }
+    catch (e) { toast(e.message, true); c.checked = !c.checked; c.disabled = false; }
+  });
+  v.querySelector('#shareRep')?.addEventListener('click', () => shareReport(r));
+}
+
+/* ---------------- Daily report (image + text for group chat) ---------------- */
+function reportText(r) {
+  const lines = [`*${S.settings.companyName} – Daily ${r.projects[0]?.unit || 'markups'}*`, `📅 ${fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`];
+  for (const p of r.projects) {
+    lines.push('', `*${p.name}* (team target ${num(p.teamTarget)})`);
+    for (const m of p.members) lines.push(`• ${m.name}: ${m.offDay ? 'off' : m.onLeave ? 'leave' : `${num(m.done || 0)} / ${num(m.target)} (${pctText(m.done || 0, m.target)})`}`);
+    if (p.adminDone) lines.push(`• Admin: ${num(p.adminDone)}${p.includeAdmin ? '' : ' (not in team total)'}`);
+    lines.push(`*Total: ${num(p.teamDone)} / ${num(p.teamTarget)} (${pctText(p.teamDone, p.teamTarget)})*`, `Month so far: ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}`);
+  }
+  return lines.join('\n');
+}
+function reportCanvas(r) {
+  const W = 1080, pad = 56, rowH = 74;
+  const rowsPer = (p) => p.members.length + (p.adminDone ? 1 : 0);
+  const H = 230 + r.projects.reduce((h, p) => h + 175 + rowsPer(p) * rowH + 40, 0) + 40;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const font = (w, sz) => `${w} ${sz}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+  const rr = (x, y, w, h, rad, fill) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, Math.min(rad, h / 2)); else g.rect(x, y, w, h); g.fillStyle = fill; g.fill(); };
+  const colour = (d, t) => (!t ? '#0f6b5c' : d / t >= 1 ? '#1f8a4c' : d / t >= 0.75 ? '#d99a1e' : '#c0392b');
+  g.fillStyle = '#f4f6f5'; g.fillRect(0, 0, W, H);
+  rr(0, 0, W, 190, 0, '#0f6b5c');
+  g.fillStyle = '#fff'; g.font = font(800, 52); g.fillText(S.settings.companyName, pad, 92);
+  g.font = font(500, 34); g.fillStyle = '#d5ece7';
+  g.fillText(`Daily ${r.projects[0]?.unit || 'markups'} · ${fmtDate(r.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`, pad, 146);
+  let y = 230;
+  for (const p of r.projects) {
+    const cardH = 175 + rowsPer(p) * rowH;
+    rr(pad - 16, y - 20, W - 2 * (pad - 16), cardH, 24, '#ffffff');
+    g.fillStyle = '#17211f'; g.font = font(800, 40); g.fillText(p.name, pad + 8, y + 32);
+    g.textAlign = 'right'; g.font = font(700, 34); g.fillStyle = colour(p.teamDone, p.teamTarget);
+    g.fillText(`${num(p.teamDone)} / ${num(p.teamTarget)}  ${pctText(p.teamDone, p.teamTarget)}`, W - pad - 8, y + 32); g.textAlign = 'left';
+    rr(pad + 8, y + 52, W - 2 * pad - 16, 16, 8, '#e6ebe9');
+    rr(pad + 8, y + 52, (W - 2 * pad - 16) * Math.min(1, p.teamTarget ? p.teamDone / p.teamTarget : 0), 16, 8, colour(p.teamDone, p.teamTarget));
+    g.font = font(500, 26); g.fillStyle = '#5f6d6a';
+    g.fillText(`Team target ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}`, pad + 8, y + 104);
+    let ry = y + 172;
+    const row = (name, val, sub, done, target, muted) => {
+      g.fillStyle = muted ? '#5f6d6a' : '#17211f'; g.font = font(700, 32); g.fillText(name, pad + 8, ry);
+      g.textAlign = 'right'; g.font = font(700, 32); g.fillText(val, W - pad - 8, ry);
+      g.font = font(500, 24); g.fillStyle = '#5f6d6a'; g.fillText(sub, W - pad - 8, ry + 30); g.textAlign = 'left';
+      if (target) { rr(pad + 8, ry + 18, 360, 10, 5, '#e6ebe9'); rr(pad + 8, ry + 18, 360 * Math.min(1, done / target), 10, 5, colour(done, target)); }
+      ry += rowH;
+    };
+    for (const m of p.members) {
+      if (m.offDay || m.onLeave) row(m.name, m.offDay ? 'Off day' : 'On leave', '', 0, 0, true);
+      else row(m.name, `${num(m.done || 0)} / ${num(m.target)}`, pctText(m.done || 0, m.target), m.done || 0, m.target);
+    }
+    if (p.adminDone) row('Admin', num(p.adminDone), p.includeAdmin ? 'counted in team total' : 'not in team total', 0, 0, true);
+    y += cardH + 40;
+  }
+  g.font = font(500, 22); g.fillStyle = '#8a9693'; g.fillText('Generated by the attendance portal', pad, H - 22);
+  return c;
+}
+function shareReport(r) {
+  const canvas = reportCanvas(r);
+  const text = reportText(r);
+  const fname = `markups-${r.date}.png`;
+  openModal(`<h2>Daily report</h2>
+    <img src="${canvas.toDataURL('image/png')}" alt="Daily markups report" style="width:100%;border-radius:12px;border:1px solid var(--line)">
+    <div class="grid" style="margin-top:.8rem">
+      <button id="rShare">📤 Share image (WhatsApp, etc.)</button>
+      <button class="secondary" id="rText">💬 Share as text</button>
+      <button class="secondary" id="rDl">⬇ Download image</button>
+      <button class="ghost" id="cx">Close</button>
+    </div>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    const download = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = fname; a.click(); };
+    m.querySelector('#rDl').onclick = download;
+    m.querySelector('#rShare').onclick = () => canvas.toBlob(async (blob) => {
+      const file = new File([blob], fname, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: 'Daily markups' }); } catch { /* cancelled */ }
+      } else { download(); toast('Image downloaded — attach it in your group chat'); }
+    }, 'image/png');
+    m.querySelector('#rText').onclick = async () => {
+      if (navigator.share) { try { await navigator.share({ text }); return; } catch { /* fall through to copy */ } }
+      try { await navigator.clipboard.writeText(text); toast('Report copied — paste it in your group chat'); }
+      catch { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank'); }
+    };
+  });
 }
 
 /* ---------------- Projects tab ---------------- */
@@ -692,6 +788,7 @@ async function adminProjects(v) {
       <div class="row between"><div><h2 style="margin:0">${esc(p.name)} ${p.active ? '' : '<span class="pill off">Paused</span>'}</h2>
         <div class="small muted">Daily target <b>${num(p.teamDailyTarget)}</b> · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b> ${esc(p.unit)}</div></div>
         <button class="secondary sm" data-proj="${esc(p.id)}">Edit</button></div>
+      <div class="small muted" style="margin-top:.3rem">Admin's own ${esc(p.unit)} this month: ${num(p.adminMonthDone)} · ${p.includeAdmin ? 'counted in team total' : 'not counted in team total'}</div>
       <div class="row between small" style="margin-top:.6rem"><span>${esc(fmtMonth(S.month))} progress</span><span><b>${num(p.monthDone)}</b> / ${num(p.monthTarget)} · ${pctText(p.monthDone, p.monthTarget)}</span></div>
       ${progress(p.monthDone, p.monthTarget)}
       ${p.members.length ? `<div class="table-wrap" style="margin-top:.6rem"><table>
@@ -722,10 +819,11 @@ function projectModal(p, staff) {
     <h2>${p ? 'Edit project' : 'New project'}</h2>
     <form id="pf"><div class="fields">
       <div class="full"><label>Project name</label><input name="name" value="${esc(p?.name || '')}" required maxlength="60"></div>
-      <div><label>Team daily target</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 350}" required></div>
+      <div><label>Team daily target</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 300}" required></div>
       <div><label>Team monthly target</label><input type="number" name="teamMonthlyTarget" min="0" step="1" inputmode="numeric" value="${p?.teamMonthlyTarget ?? ''}" placeholder="auto"></div>
       <div><label>Unit</label><input name="unit" value="${esc(p?.unit || 'markups')}" maxlength="30"></div>
       <div><label>Status</label><select name="active"><option value="1" ${!p || p.active ? 'selected' : ''}>Active</option><option value="0" ${p && !p.active ? 'selected' : ''}>Paused</option></select></div>
+      <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="includeAdmin" ${!p || p.includeAdmin ? 'checked' : ''}> Count admin's own ${esc(p?.unit || 'markups')} in the team total</label></div>
       <div class="full"><label>Members &amp; their targets</label>
         <div class="sched">${staff.map((u) => { const m = mem(u); const on = p ? !!m : true; return `
           <div class="proj-row ${on ? '' : 'off'}" data-u="${esc(u.username)}">
@@ -745,7 +843,7 @@ function projectModal(p, staff) {
       const members = [...f.querySelectorAll('.proj-row')].filter((r) => r.querySelector('[data-k=on]').checked).map((r) => ({
         username: r.dataset.u, dailyTarget: r.querySelector('[data-k=daily]').value || null, monthlyTarget: r.querySelector('[data-k=monthly]').value || null,
       }));
-      const body = { name: d.name, unit: d.unit, teamDailyTarget: Number(d.teamDailyTarget), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), active: d.active === '1', members };
+      const body = { name: d.name, unit: d.unit, teamDailyTarget: Number(d.teamDailyTarget), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), active: d.active === '1', includeAdmin: !!d.includeAdmin, members };
       try {
         if (p) await api('/api/admin/projects/' + p.id, { method: 'PUT', body });
         else await api('/api/admin/projects', { method: 'POST', body });

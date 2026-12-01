@@ -65,7 +65,9 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 
 ## Projects & markups
 * Admin → **Projects** tab: all projects with team **daily** and **monthly** targets, members with their own targets and progress, and a grid to assign people to projects.
-* Admin → **Markups** tab: daily entry screen where the admin types how many markups each person completed (default project **Markups**, team target **350/day**).
+* Admin → **Markups** tab: daily entry screen where the admin types how many markups each person completed (default project **Markups**, team target **300/day**).
+* The admin can enter their **own markups** per project; a per-project switch decides whether they count in the team total.
+* **📤 Share daily report** (Markups tab) makes an image of each person's markups and the team total to post in the group chat (or share as text).
 * Each person's normal daily target = (team target − custom targets) ÷ people on auto. Off days and holidays have no target.
 * **Leave catch-up:** approved leave days have target 0 but the monthly target stays the same; it is spread over the person's other working days
   (daily target = monthly target ÷ working days not on leave).

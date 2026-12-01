@@ -192,3 +192,6 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .grid-assign td:first-child, .grid-assign th:first-child { text-align: left; }
 .grid-assign input { width: 1.25rem; height: 1.25rem; }
 @media (max-width: 420px) { .tabs button { font-size: .68rem; padding-left: 0; padding-right: 0; } }
+.inline-check { display: inline-flex; align-items: center; gap: .35rem; margin: .2rem 0; font-weight: 500; }
+.inline-check input { width: auto; }
+.admin-row { background: var(--brand-soft); border-radius: 10px; padding: .65rem .6rem; border-bottom: 0; margin-top: .4rem; }
