@@ -200,6 +200,7 @@ const can = (perm) => isOwner() || !!(S.perms && S.perms[perm]);
 
 function renderLogin() {
   clearInterval(S.clockTimer); clearInterval(S.chatPoll); clearInterval(S.chatBadgeTimer); S.chatBadgeTimer = null; stopReminders();
+  document.getElementById('chatHead')?.remove(); document.getElementById('chatPanel')?.remove(); document.getElementById('chZone')?.remove();
   document.title = 'Sign in · Atlas Geo Mapping';
   $app.innerHTML = `
   <div class="login-wrap"><div class="login">
@@ -290,17 +291,35 @@ function radioPlay(st, groupId = null) {
   const a = radioEl();
   RADIO.station = st; RADIO.groupId = groupId; RADIO.status = 'loading';
   lsSet('radioLast', st);
-  a.src = st.url; a.play().catch(() => {});
+  a.src = st.url; a.play().catch((e) => { if (e && e.name === 'NotAllowedError' && RADIO.station === st) { RADIO.status = 'blocked'; radioBar(); S.onRadio?.(); } });
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: st.name, artist: 'Pakistan radio · Atlas Geo Mapping', artwork: st.logo ? [{ src: st.logo }] : [{ src: '/icon.svg' }] });
   fetch(`${RADIO_APIS[0]}/json/url/${st.id}`).catch(() => {}); // tells the directory the station was played (keeps the list well ranked)
   radioBar(); radioPanelRefresh();
 }
-function radioResume() { if (!RADIO.station) return; const a = radioEl(); a.src = RADIO.station.url; a.play().catch(() => {}); RADIO.status = 'loading'; radioBar(); radioPanelRefresh(); }
+function radioResume() { if (!RADIO.station) return; const a = radioEl(); a.src = RADIO.station.url; a.play().catch((e) => { if (e && e.name === 'NotAllowedError') { RADIO.status = 'blocked'; radioBar(); S.onRadio?.(); } }); RADIO.status = 'loading'; radioBar(); radioPanelRefresh(); }
 function radioStop() {
   if (RADIO.audio) { RADIO.audio.pause(); RADIO.audio.removeAttribute('src'); RADIO.audio.load(); }
   RADIO.station = null; RADIO.groupId = null; RADIO.status = ''; radioBar(); radioPanelRefresh(); S.onRadio?.();
 }
-function radioToggle() { if (!RADIO.station) return; if (RADIO.status === 'playing' || RADIO.status === 'loading') RADIO.audio.pause(); else radioResume(); }
+/* Group radio plays for everyone in the group automatically; each person can mute it for themselves. */
+const radioMutes = () => lsGet('radioMutes', {});
+const isRadioMuted = (gid) => !!radioMutes()[gid];
+function setRadioMute(gid, on) {
+  const m = radioMutes(); if (on) m[gid] = true; else delete m[gid]; lsSet('radioMutes', m);
+  if (on && RADIO.groupId === gid) radioStop();
+  if (!on) { const g = (S.chatGroups || []).find((x) => x.id === gid); if (g?.radio && !(RADIO.station && !RADIO.groupId)) radioPlay({ ...g.radio }, gid); }
+  S.onRadio?.(); radioBar();
+}
+function groupRadioSync(groups) {
+  if (!S.me || !groups) return;
+  if (RADIO.station && !RADIO.groupId) return; // personal radio (owner) is playing: leave it alone
+  const want = groups.filter((g) => g.member && g.radio && !isRadioMuted(g.id)).sort((a, b) => (b.radio.at || 0) - (a.radio.at || 0))[0];
+  if (!want) { if (RADIO.groupId) radioStop(); return; }
+  if (RADIO.groupId === want.id && RADIO.station?.url === want.radio.url) return;
+  radioPlay({ ...want.radio }, want.id);
+}
+function radioToggle() {
+  if (RADIO.groupId && RADIO.status !== 'blocked') return setRadioMute(RADIO.groupId, true); if (!RADIO.station) return; if (RADIO.status === 'playing' || RADIO.status === 'loading') RADIO.audio.pause(); else radioResume(); }
 // small "now playing" bar above the bottom tabs
 function radioBar() {
   let bar = document.getElementById('radioBar');
@@ -308,9 +327,18 @@ function radioBar() {
   if (!bar) { bar = document.createElement('div'); bar.id = 'radioBar'; bar.className = 'radio-bar'; document.body.appendChild(bar); }
   document.body.classList.add('radio-on');
   const st = RADIO.status, on = st === 'playing' || st === 'loading';
-  bar.innerHTML = `<button class="rb-main" data-rb="open"><span class="rb-ico ${st === 'playing' ? 'live' : ''}">📻</span><span class="rb-txt"><b>${esc(RADIO.station.name)}</b><small>${st === 'loading' ? 'Connecting…' : st === 'playing' ? '● Live' : st === 'error' ? 'Not working – pick another' : 'Paused'}</small></span></button>
-    <button class="rb-btn" data-rb="toggle" aria-label="${on ? 'Pause' : 'Play'}">${on ? '⏸' : '▶️'}</button><button class="rb-btn" data-rb="stop" aria-label="Stop">⏹</button>`;
-  bar.onclick = (e) => { const b = e.target.closest('[data-rb]'); if (!b) return; ({ open: radioPanel, toggle: radioToggle, stop: radioStop })[b.dataset.rb](); };
+  const grp = RADIO.groupId && (S.chatGroups || []).find((x) => x.id === RADIO.groupId);
+  const sub = st === 'loading' ? 'Connecting…' : st === 'blocked' ? 'Tap ▶️ to join' : st === 'playing' ? '● Live' : st === 'error' ? 'Not working right now' : 'Paused';
+  bar.innerHTML = `<button class="rb-main" data-rb="open"><span class="rb-ico ${st === 'playing' ? 'live' : ''}">📻</span><span class="rb-txt"><b>${esc(RADIO.station.name)}</b><small>${grp ? `👥 ${esc(grp.name)} · ` : ''}${sub}</small></span></button>
+    ${RADIO.groupId
+      ? `${st === 'blocked' ? '<button class="rb-btn" data-rb="toggle" aria-label="Play">▶️</button>' : ''}<button class="rb-btn" data-rb="mute" aria-label="Mute group radio" title="Mute for me">🔇</button>`
+      : `<button class="rb-btn" data-rb="toggle" aria-label="${on ? 'Pause' : 'Play'}">${on ? '⏸' : '▶️'}</button><button class="rb-btn" data-rb="stop" aria-label="Stop">⏹</button>`}`;
+  bar.onclick = (e) => { const b = e.target.closest('[data-rb]'); if (!b) return;
+    const act = b.dataset.rb;
+    if (act === 'open') { if (RADIO.groupId) { S.tab = 'chat'; S.chatGroup = RADIO.groupId; S.staffUser = null; return renderShell(); } return isOwner() ? radioPanel() : null; }
+    if (act === 'toggle') return RADIO.status === 'blocked' ? radioResume() : radioToggle();
+    if (act === 'mute') { setRadioMute(RADIO.groupId, true); return toast('🔇 Group radio muted for you – unmute it in the group chat'); }
+    radioStop(); };
 }
 function radioPanelRefresh() { if (S.modalKind === 'radio') radioPanelPaint(); }
 function radioPanelPaint() {
@@ -705,6 +733,7 @@ function updateBadge(n) {
 }
 async function renderView() {
   clearInterval(S.clockTimer); clearInterval(S.chatPoll); document.body.classList.remove('in-chat');
+  document.body.dataset.tab = S.tab; document.getElementById('chatPanel')?.remove();
   if (S.stopRec) { S.stopRec(); S.stopRec = null; } // never keep the microphone on after leaving a chat
   writeHash();
   const v = document.getElementById('view');
@@ -939,6 +968,7 @@ async function accountView(v) {
     </div>
     ${await notifCard()}
     ${textSizeCard()}
+    ${chatHeadCard()}
     ${passwordCard()}
     <button class="secondary block" id="lo">Log out</button>`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
@@ -2169,14 +2199,111 @@ function startChatBadge() {
     try {
       const r = await api('/api/chat/groups');
       const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
+      S.chatGroups = r.groups; chatHeadUpdate(r); groupRadioSync(r.groups);
       // pop-up at the top for a new message (not for the chat you are reading, not on the first check)
       const newest = r.groups.filter((g) => g.unread && g.lastAuthor !== S.me.username).sort((a, b2) => b2.lastAt - a.lastAt)[0];
       if (S.chatSeenLast !== null && newest && newest.lastAt > S.chatSeenLast && !(S.tab === 'chat' && S.chatGroup === newest.id)) showTopPop(newest);
       S.chatSeenLast = Math.max(S.chatSeenLast || 0, ...r.groups.map((g) => g.lastAt || 0));
     } catch {}
   };
+  S.chatBadgeTick = tick;
   tick(); S.chatBadgeTimer = setInterval(tick, 15000);
 }
+/* =================================================================== */
+/* CHAT BUBBLE: messenger-style floating head. Drag it anywhere, it      */
+/* sticks to the nearest side; drag onto ✕ to hide it. Tap = quick chats. */
+/* =================================================================== */
+const chatHeadOn = () => !lsGet('chatHeadOff', false);
+function chatHeadUpdate(r) {
+  let el = document.getElementById('chatHead');
+  if (!S.me || !chatHeadOn()) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('button'); el.id = 'chatHead'; el.className = 'chat-head-bubble'; el.setAttribute('aria-label', 'Chats');
+    document.body.appendChild(el); chatHeadPlace(el); chatHeadDrag(el);
+  }
+  const unread = r ? r.unreadTotal : Number(el.dataset.unread || 0), mentioned = r ? r.mentionedTotal : 0;
+  if (r && unread > Number(el.dataset.unread || 0)) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+  el.dataset.unread = unread;
+  el.classList.toggle('mention', !!mentioned);
+  el.innerHTML = `<span class="ch-ico">💬</span>${unread ? `<span class="ch-badge">${unread > 99 ? '99+' : unread}</span>` : ''}`;
+  if (document.getElementById('chatPanel')) chatPanelPaint();
+}
+function chatHeadPlace(el) {
+  const pos = lsGet('chatHeadPos', { side: 'right', y: 0.62 });
+  const size = el.offsetWidth || 56, vh = window.innerHeight;
+  el.style.top = Math.round(Math.min(vh - size - 80, Math.max(70, pos.y * vh))) + 'px';
+  el.style.left = pos.side === 'left' ? '8px' : `${window.innerWidth - size - 8}px`;
+  el.dataset.side = pos.side;
+}
+window.addEventListener('resize', () => { const el = document.getElementById('chatHead'); if (el) chatHeadPlace(el); });
+function chatHeadDrag(el) {
+  let sx, sy, ox, oy, moved = false, zone = null;
+  el.addEventListener('pointerdown', (e) => {
+    sx = e.clientX; sy = e.clientY; ox = el.offsetLeft; oy = el.offsetTop; moved = false;
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (sx === undefined) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!moved && Math.hypot(dx, dy) < 8) return;
+    if (!moved) {
+      moved = true; el.classList.add('dragging'); document.getElementById('chatPanel')?.remove();
+      zone = document.createElement('div'); zone.id = 'chZone'; zone.className = 'ch-zone'; zone.textContent = '✕'; document.body.appendChild(zone);
+    }
+    el.style.left = `${ox + dx}px`; el.style.top = `${oy + dy}px`;
+    const zr = zone.getBoundingClientRect();
+    zone.classList.toggle('hot', Math.hypot(e.clientX - (zr.left + zr.width / 2), e.clientY - (zr.top + zr.height / 2)) < 60);
+  });
+  const end = (e) => {
+    if (sx === undefined) return; sx = undefined;
+    el.classList.remove('dragging');
+    if (!moved) return chatPanelToggle();
+    const hot = zone?.classList.contains('hot'); zone?.remove(); zone = null;
+    if (hot) { lsSet('chatHeadOff', true); el.remove(); toast('💬 Chat bubble hidden – turn it back on in ' + (S.me.role === 'user' ? 'Account' : 'Settings')); return; }
+    const mid = el.offsetLeft + el.offsetWidth / 2;
+    lsSet('chatHeadPos', { side: mid < window.innerWidth / 2 ? 'left' : 'right', y: el.offsetTop / window.innerHeight });
+    chatHeadPlace(el);
+  };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+}
+function chatPanelToggle() {
+  const old = document.getElementById('chatPanel'); if (old) return old.remove();
+  const p = document.createElement('div'); p.id = 'chatPanel'; p.className = 'chat-panel'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', 'Quick chats');
+  document.body.appendChild(p); chatPanelPaint();
+  p.onclick = (e) => {
+    const row = e.target.closest('[data-open]'); if (!row) return;
+    p.remove(); S.tab = 'chat'; S.chatGroup = row.dataset.open || null; S.staffUser = null; renderShell();
+  };
+  setTimeout(() => document.addEventListener('pointerdown', function off(e) {
+    if (!e.target.closest('#chatPanel, #chatHead')) { p.remove(); document.removeEventListener('pointerdown', off); }
+  }), 0);
+  S.chatBadgeTick?.();
+}
+function chatPanelPaint() {
+  const p = document.getElementById('chatPanel'), h = document.getElementById('chatHead'); if (!p || !h) return;
+  const gs = (S.chatGroups || []).slice().sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at)).slice(0, 8);
+  p.innerHTML = `<div class="cp-head"><b>💬 Chats</b><button class="ghost sm" data-open="">Open all</button></div>
+    ${gs.length ? gs.map((g) => `<button class="cp-row" data-open="${g.id}">${groupDp(g, 38)}<span class="cp-mid"><b>${esc(g.name)}</b><small>${g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || '')}</small></span>
+      ${g.radio && g.member ? '<span title="Group radio">📻</span>' : ''}${g.unread ? `<span class="badge ${g.mentioned ? 'men' : ''}">${g.mentioned ? '@' : ''}${g.unread}</span>` : ''}</button>`).join('')
+      : '<p class="muted small" style="padding:.6rem">No chats yet.</p>'}`;
+  // open beside the bubble, on the side it is docked to
+  const r = h.getBoundingClientRect(), w = Math.min(320, window.innerWidth - 24);
+  p.style.width = w + 'px';
+  p.style.left = (h.dataset.side === 'left' ? Math.min(r.right + 8, window.innerWidth - w - 12) : Math.max(12, r.left - w - 8)) + 'px';
+  const ph = Math.min(p.scrollHeight, window.innerHeight * 0.6);
+  p.style.top = Math.max(64, Math.min(r.top, window.innerHeight - ph - 80)) + 'px';
+}
+function chatHeadCard() {
+  const on = chatHeadOn();
+  return `<div class="card"><div class="row between"><div><h2 style="margin:0">💬 Chat bubble</h2><div class="small muted">Floating chat button you can drag to any side of the screen.</div></div>
+    <button class="sm ${on ? 'secondary' : ''}" data-chathead>${on ? 'Hide' : 'Show'}</button></div></div>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-chathead]'); if (!b) return;
+  lsSet('chatHeadOff', chatHeadOn());
+  if (chatHeadOn()) { lsSet('chatHeadPos', { side: 'right', y: 0.62 }); chatHeadUpdate(null); S.chatBadgeTick?.(); } else document.getElementById('chatHead')?.remove();
+  b.closest('.card').outerHTML = chatHeadCard();
+});
 /** Bar that slides down from the top for a new chat message; tap to open the chat. */
 function showTopPop(g) {
   let el = document.getElementById('topPop');
@@ -2354,16 +2481,21 @@ async function chatRoom(v) {
     if (!document.body.contains(rBox)) { S.onRadio = null; return; }
     const st = gr.station, mine = st && RADIO.groupId === gid && RADIO.station?.url === st.url;
     const on = mine && (RADIO.status === 'playing' || RADIO.status === 'loading');
+    const muted = isRadioMuted(gid);
     const canSet = !gr.locked || mgr;
     rBox.innerHTML = `<span class="gr-ico ${mine && RADIO.status === 'playing' ? 'live' : ''}">📻</span>
       <div class="gr-txt">${st ? `<b>${esc(st.name)}</b><small>Set by ${esc(st.byName)}${gr.locked ? ` · 🔒 locked by ${esc(gr.lockedByName || '')}` : ''}</small>`
         : `<b class="muted">Group radio is off</b><small>${gr.locked ? `🔒 locked by ${esc(gr.lockedByName || '')}` : canSet ? 'Pick a station for everyone' : ''}</small>`}</div>
-      ${st ? `<button class="sm ${on ? 'secondary' : ''}" id="grPlay">${on ? (RADIO.status === 'loading' ? '⏳' : '⏸') : '▶️ Listen'}</button>` : ''}
+      ${st ? (muted ? '<button class="sm" id="grUnmute" title="Unmute for me">🔈 Unmute</button>'
+        : on ? `<button class="sm secondary" id="grMute" title="Mute for me">${RADIO.status === 'loading' ? '⏳' : '🔇 Mute'}</button>`
+        : '<button class="sm" id="grPlay">▶️ Listen</button>') : ''}
       ${canSet ? `<button class="ghost sm" id="grSet" title="Change station">${st ? 'Change' : 'Set'}</button>` : ''}
       ${mgr ? `<button class="ghost sm" id="grLock" title="${gr.locked ? 'Unlock: staff can change it' : 'Lock: only owner/admin can change it'}">${gr.locked ? '🔒' : '🔓'}</button>` : ''}`;
-    rBox.querySelector('#grPlay')?.addEventListener('click', () => { if (on) RADIO.audio.pause(); else radioPlay({ ...st }, gid); });
+    rBox.querySelector('#grPlay')?.addEventListener('click', () => radioPlay({ ...st }, gid));
+    rBox.querySelector('#grMute')?.addEventListener('click', () => setRadioMute(gid, true));
+    rBox.querySelector('#grUnmute')?.addEventListener('click', () => { setRadioMute(gid, false); radioPlay({ ...st }, gid); });
     rBox.querySelector('#grSet')?.addEventListener('click', () => radioPanel(async (pickSt) => {
-      try { gr = await api(`/api/chat/groups/${gid}/radio`, { method: 'PUT', body: { station: pickSt } }); radioPlay({ ...gr.station }, gid); paintRadio(); fetchNew(); }
+      try { gr = await api(`/api/chat/groups/${gid}/radio`, { method: 'PUT', body: { station: pickSt } }); setRadioMute(gid, false); radioPlay({ ...gr.station }, gid); paintRadio(); fetchNew(); S.chatBadgeTick?.(); }
       catch (err) { toast(err.message, true); }
     }));
     rBox.querySelector('#grLock')?.addEventListener('click', async (e) => {
@@ -2374,10 +2506,10 @@ async function chatRoom(v) {
   const gotRadio = (nr) => {
     if (!nr) return;
     const prev = gr.station; gr = nr;
-    // listening to this group's radio and someone changed/turned it off -> follow along
-    if (RADIO.groupId === gid && prev && RADIO.station) {
-      if (!nr.station) radioStop();
-      else if (nr.station.url !== RADIO.station.url) radioPlay({ ...nr.station }, gid);
+    // someone changed / turned off the station -> everyone in the group follows (unless muted)
+    if ((prev?.url || '') !== (nr.station?.url || '') || (prev && prev.at !== nr.station?.at)) {
+      const cg = (S.chatGroups || []).find((x) => x.id === gid); if (cg) cg.radio = nr.station;
+      groupRadioSync(S.chatGroups || []);
     }
     paintRadio();
   };
@@ -2709,6 +2841,7 @@ async function adminSettings(v) {
   v.innerHTML = `
     ${isOwner() ? '' : mine}
     ${textSizeCard()}
+    ${chatHeadCard()}
     <details class="card fold" ${ranAgo === null || ranAgo >= 15 ? '' : ''}><summary><h2 style="display:inline">📲 Phone notifications – setup</h2> <span class="small muted">${ranAgo !== null && ranAgo < 15 ? '✅ timer running' : '⚠ timer not set up'}</span></summary>
       <p class="small" style="margin-top:0">Everyone is asked to allow notifications when they open the portal. Devices turned on:</p>
       <ul class="list">${pi.people.map((p) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(p.name)}</b>${p.role !== 'user' ? ` <span class="pill off">${esc(p.role)}</span>` : ''}</span>
