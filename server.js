@@ -147,6 +147,23 @@ function migrate(state) {
         state.users.push({ username: un, name, role: 'user', ...hashPassword(`${un}@0092`), schedule: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1 && d <= 5, start: '09:00', end: '18:00' })), salary: 0, active: true, projects: [] });
     state.addedRosorEtc = true;
   }
+  // One-time figures given by the owner (Dec 2026): salaries, monthly expenses, previous overdue
+  if (!state.dataDec2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const sal = { hamza: 7333, zubair: 31000, usman: 12000, gull: 18000, raheel: 140000 };
+    for (const [un, v] of Object.entries(sal)) { const u = state.users.find((x) => x.username === un); if (u) u.salary = v; }
+    const tz = state.settings.timezone || 'Asia/Karachi';
+    const cur = localParts(Date.now(), tz).date.slice(0, 7);
+    const [cy, cm] = cur.split('-').map(Number);
+    const prev = cm === 1 ? `${cy - 1}-12` : `${cy}-${pad(cm - 1)}`;
+    const prevEnd = `${prev}-${pad(new Date(Date.UTC(Number(prev.slice(0, 4)), Number(prev.slice(5)), 0)).getUTCDate())}`;
+    const rid = () => crypto.randomBytes(5).toString('hex');
+    for (const [name, category, amount] of [['Office rent', 'Rent', 6000], ['Milk', 'Food & tea', 2700], ['Internet', 'Internet', 7000]])
+      if (!state.recurring.some((t) => t.name.toLowerCase() === name.toLowerCase()))
+        state.recurring.push({ id: rid(), name, category, amount, note: '', startMonth: cur, day: 1, endMonth: null, addedBy: 'sidd', at: Date.now() });
+    if (!state.expenses.some((e) => e.name === 'Previous overdue'))
+      state.expenses.push({ id: crypto.randomBytes(6).toString('hex'), name: 'Previous overdue', category: 'Overdue', amount: 82510, date: prevEnd, note: 'Dues carried over from before the portal', status: 'unpaid', addedBy: 'sidd', at: Date.now() });
+    state.dataDec2026 = true;
+  }
   // Owner account (created once; the owner can change the password later)
   if (!state.ownerCreated) {
     if (!state.users.some((u) => u.username === 'sidd')) state.users.push({ username: 'sidd', name: 'Sidd', role: 'owner', ...hashPassword('00920092'), salary: 0, active: true });

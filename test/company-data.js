@@ -1,0 +1,21 @@
+'use strict';
+// Checks the one-time company figures (salaries, monthly expenses, overdue) are applied once.
+const assert = require('assert'); const fs = require('fs'); const os = require('os'); const path = require('path');
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'co-'));
+const app = require('../server.js');
+(async () => {
+  await app.loadDb();
+  const db = app.db; const sal = Object.fromEntries(db.users.map((u) => [u.username, u.salary]));
+  assert.deepEqual([sal.hamza, sal.zubair, sal.usman, sal.gull, sal.raheel], [7333, 31000, 12000, 18000, 140000]);
+  const all = app.allExpenses();
+  assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
+  assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 7000]]);
+  // owner changes a salary later -> not overwritten on the next load
+  db.users.find((u) => u.username === 'usman').salary = 15000;
+  fs.writeFileSync(path.join(process.env.DATA_DIR, 'db.json'), JSON.stringify(db));
+  delete require.cache[require.resolve('../server.js')];
+  const app2 = require('../server.js'); await app2.loadDb();
+  assert.equal(app2.db.users.find((u) => u.username === 'usman').salary, 15000);
+  assert.equal(app2.db.recurring.length, 3, 'no duplicates');
+  console.log('Company data tests passed ✔');
+})().catch((e) => { console.error(e); process.exit(1); });

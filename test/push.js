@@ -2,6 +2,7 @@
 // Push notification test: node test/push.js  (uses a fake push service on localhost)
 const assert = require('assert');
 const fs = require('fs'); const os = require('os'); const path = require('path'); const http = require('http'); const crypto = require('crypto');
+process.env.SKIP_COMPANY_DATA = '1'; // tests start from an empty company
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'push-'));
 process.env.PUSH_TEST = '1';
 const app = require('../server.js');
