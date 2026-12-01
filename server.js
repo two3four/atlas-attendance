@@ -249,13 +249,31 @@ function validAssignments(list) {
     return { projectId: a.projectId, dailyTarget: num(a.dailyTarget, 'daily target'), monthlyTarget: num(a.monthlyTarget, 'monthly target') };
   });
 }
+/** Replace a project's members. Each entry: "username" or { username, dailyTarget, monthlyTarget }. */
+function setProjectMembers(pid, members) {
+  if (!Array.isArray(members)) bad('Bad members');
+  const want = new Map();
+  for (const m of members) {
+    const e = typeof m === 'string' ? { username: m } : m;
+    const u = findUser(e.username);
+    if (!u || u.role !== 'user') bad('Unknown staff member');
+    want.set(u.username, validAssignments([{ projectId: pid, dailyTarget: e.dailyTarget, monthlyTarget: e.monthlyTarget }])[0]);
+  }
+  for (const u of db.users.filter((x) => x.role === 'user')) {
+    u.projects = (u.projects || []).filter((a) => a.projectId !== pid);
+    if (want.has(u.username)) u.projects.push(want.get(u.username));
+  }
+}
 function validProject(b) {
   const name = String(b.name || '').trim();
   if (!name || name.length > 60) bad('Project name is required (max 60 characters)');
   const unit = String(b.unit || 'markups').trim().slice(0, 30) || 'markups';
   const t = Number(b.teamDailyTarget);
   if (!Number.isFinite(t) || t < 0 || t > 1e6) bad('Bad team daily target');
-  return { name, unit, teamDailyTarget: t };
+  let mt = b.teamMonthlyTarget;
+  if (mt === '' || mt === undefined || mt === null) mt = null;
+  else { mt = Number(mt); if (!Number.isFinite(mt) || mt < 0 || mt > 1e8) bad('Bad team monthly target'); }
+  return { name, unit, teamDailyTarget: t, teamMonthlyTarget: mt };
 }
 const daySched = (u, date) => scheduleOf(u)[weekday(date)];
 const overnight = (d) => toMin(d.end) <= toMin(d.start); // e.g. 22:00 -> 02:00
@@ -341,8 +359,21 @@ function dailyTargetFor(u, a, date) {
   if (isOffDay(u, date) || onApprovedLeave(u, date)) return 0;
   return a.dailyTarget != null ? a.dailyTarget : autoDailyTarget(a.projectId);
 }
+/** Share of the project's fixed monthly target for people without a custom monthly target. */
+function autoMonthlyShare(pid) {
+  const p = projectById(pid);
+  if (!p || p.teamMonthlyTarget == null) return null;
+  let custom = 0, auto = 0;
+  for (const u of projectMembers(pid)) {
+    const a = u.projects.find((x) => x.projectId === pid);
+    if (a.monthlyTarget != null) custom += a.monthlyTarget; else auto++;
+  }
+  return auto ? round1(Math.max(0, p.teamMonthlyTarget - custom) / auto) : 0;
+}
 function monthlyTargetFor(u, a, month) {
   if (a.monthlyTarget != null) return a.monthlyTarget;
+  const share = autoMonthlyShare(a.projectId);
+  if (share != null) return share;
   let sum = 0;
   for (let i = 1; i <= daysInMonth(month); i++) sum += dailyTargetFor(u, a, `${month}-${pad(i)}`);
   return round1(sum);
@@ -745,16 +776,24 @@ async function api(req, res, url, body) {
     }
     /* ----- projects ----- */
     if (p === '/api/admin/projects' && m === 'GET') {
-      return send(res, 200, db.projects.map((pr) => ({ ...pr, autoDailyTarget: autoDailyTarget(pr.id), members: projectMembers(pr.id).map((u) => ({ username: u.username, name: u.name })) })));
+      return send(res, 200, db.projects.map((pr) => {
+        const members = projectMembers(pr.id).map((u) => {
+          const a = u.projects.find((x) => x.projectId === pr.id);
+          const w = workForMonth(u, month).find((x) => x.projectId === pr.id);
+          return { username: u.username, name: u.name, dailyTarget: a.dailyTarget, monthlyTarget: a.monthlyTarget, monthDone: w.done, monthTarget: w.target };
+        });
+        return {
+          ...pr, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
+          monthDone: members.reduce((x, m2) => x + m2.monthDone, 0),
+          monthTarget: pr.teamMonthlyTarget ?? round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
+        };
+      }));
     }
     if (p === '/api/admin/projects' && m === 'POST') {
-      const pr = { id: crypto.randomBytes(5).toString('hex'), ...validProject(body), active: true };
+      const pr = { id: crypto.randomBytes(5).toString('hex'), ...validProject(body), active: body.active === undefined ? true : !!body.active };
       if (db.projects.some((x) => x.name.toLowerCase() === pr.name.toLowerCase())) bad('A project with this name already exists');
       db.projects.push(pr);
-      for (const un of Array.isArray(body.members) ? body.members : []) {
-        const u = findUser(un);
-        if (u && u.role === 'user' && !(u.projects ||= []).some((a) => a.projectId === pr.id)) u.projects.push({ projectId: pr.id, dailyTarget: null, monthlyTarget: null });
-      }
+      if (body.members !== undefined) setProjectMembers(pr.id, body.members);
       await saveDb();
       return send(res, 200, pr);
     }
@@ -765,6 +804,7 @@ async function api(req, res, url, body) {
       if (m === 'PUT') {
         Object.assign(pr, validProject({ ...pr, ...body }));
         if (body.active !== undefined) pr.active = !!body.active;
+        if (body.members !== undefined) setProjectMembers(pr.id, body.members);
         await saveDb();
         return send(res, 200, pr);
       }

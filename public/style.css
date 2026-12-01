@@ -188,3 +188,7 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .proj-row { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem .5rem; align-items: center; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .proj-row.off { background: var(--bg); }
 .proj-row.off > div { display: none; }
+.grid-assign td, .grid-assign th { text-align: center; }
+.grid-assign td:first-child, .grid-assign th:first-child { text-align: left; }
+.grid-assign input { width: 1.25rem; height: 1.25rem; }
+@media (max-width: 420px) { .tabs button { font-size: .68rem; padding-left: 0; padding-right: 0; } }

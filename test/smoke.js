@@ -128,6 +128,14 @@ const app = require('../server.js');
   assert.equal(np.status, 200);
   pr = await call('admin', 'GET', '/api/admin/projects');
   assert.equal(pr.d.find((x) => x.name === 'Digitizing').autoDailyTarget, 25);
+  // fixed team monthly target, members replaced with custom targets
+  assert.equal((await call('admin', 'PUT', '/api/admin/projects/' + np.d.id, { teamMonthlyTarget: 1000, members: [{ username: 'usman', monthlyTarget: 400 }, 'gull', 'siddtest'] })).status, 200);
+  pr = await call('admin', 'GET', '/api/admin/projects?month=2026-12');
+  const dg = pr.d.find((x) => x.name === 'Digitizing');
+  assert.deepEqual(dg.members.map((x) => x.username).sort(), ['gull', 'siddtest', 'usman'], 'hamza removed');
+  assert.equal(dg.autoMonthlyShare, 300, '(1000 - 400) / 2');
+  assert.equal(dg.members.find((x) => x.username === 'usman').monthTarget, 400);
+  assert.equal(dg.monthTarget, 1000);
   assert.equal((await call('admin', 'DELETE', '/api/admin/projects/' + np.d.id)).status, 200);
   // add + delete a profile
   assert.equal((await call('admin', 'POST', '/api/admin/users', { username: 'temp', name: 'Temp', password: 'temp@0092' })).status, 200);

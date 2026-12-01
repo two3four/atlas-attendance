@@ -181,7 +181,7 @@ async function logout() {
 
 /* ---------------- shell ---------------- */
 const USER_TABS = [['today', '⏱', 'Today'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
-const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Markups'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Markups'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
   document.title = 'Atlas Geo Attendance';
@@ -211,7 +211,7 @@ async function renderView() {
   try {
     const views = {
       today: userToday, leave: userLeave, history: userHistory, account: accountView,
-      dashboard: adminDashboard, leaves: adminLeaves, markups: adminMarkups, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
+      dashboard: adminDashboard, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
     };
     await views[S.tab](v);
   } catch (e) { v.innerHTML = `<div class="card notice bad">${esc(e.message)}</div>`; }
@@ -637,9 +637,7 @@ function addDaysStr(d, n) { const [y, m, dd] = d.split('-').map(Number); return 
 
 async function adminMarkups(v) {
   S.markDate = S.markDate || todayLocal();
-  const [r, projects, overview] = await Promise.all([api('/api/admin/production?date=' + S.markDate), api('/api/admin/projects'), api('/api/admin/overview?month=' + S.markDate.slice(0, 7))]);
-  updateBadge(overview.pendingLeaves);
-  const staff = overview.staff.map((s) => s.user);
+  const [r, projects] = await Promise.all([api('/api/admin/production?date=' + S.markDate), api('/api/admin/projects')]);
   v.innerHTML = `
     <div class="card">
       <div class="row between"><h2>Daily ${esc(projects[0]?.unit || 'markups')}</h2>
@@ -665,13 +663,8 @@ async function adminMarkups(v) {
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       ${p.members.length ? '<button class="block" style="margin-top:.7rem">Save</button>' : ''}
     </form>`).join('') : '<div class="card"><p class="muted">No active projects. Add one below.</p></div>'}
-    <div class="card"><div class="row between"><h2>Projects</h2><button class="sm" id="addProj">+ Add project</button></div>
-      <ul class="list">${projects.map((p) => `<li class="row between">
-        <div><b>${esc(p.name)}</b>${p.active ? '' : ' <span class="pill off">Paused</span>'}
-          <div class="small muted">Team ${num(p.teamDailyTarget)} ${esc(p.unit)}/day · ${p.members.length} people · ${num(p.autoDailyTarget)} each</div>
-          <div class="small muted">${p.members.map((m) => esc(m.name)).join(', ') || 'No one assigned'}</div></div>
-        <button class="secondary sm" data-proj="${esc(p.id)}">Edit</button></li>`).join('') || '<li class="muted">No projects yet.</li>'}</ul>
-    </div>`;
+    <div class="card row between"><span class="small muted">Add projects, set targets and assign people in the Projects tab.</span><button class="secondary sm" id="goProj">Projects →</button></div>
+`;
   v.querySelector('#mdate').onchange = (e) => { if (e.target.value) { S.markDate = e.target.value; renderView(); } };
   v.querySelectorAll('[data-dd]').forEach((b) => b.onclick = () => { S.markDate = addDaysStr(S.markDate, Number(b.dataset.dd)); renderView(); });
   v.querySelectorAll('form.prod').forEach((f) => f.onsubmit = (e) => {
@@ -682,37 +675,80 @@ async function adminMarkups(v) {
       toast('Saved'); renderView();
     });
   });
-  const projectModal = (p) => openModal(`
+  v.querySelector('#goProj').onclick = () => { S.tab = 'projects'; renderShell(); };
+}
+
+/* ---------------- Projects tab ---------------- */
+async function adminProjects(v) {
+  const [projects, overview] = await Promise.all([api('/api/admin/projects?month=' + S.month), api('/api/admin/overview?month=' + S.month)]);
+  updateBadge(overview.pendingLeaves);
+  const staff = overview.staff.map((s) => s.user);
+  const tgt = (custom, auto) => (custom != null ? `<b>${num(custom)}</b> <span class="muted">(custom)</span>` : `${num(auto)} <span class="muted">(auto)</span>`);
+  v.innerHTML = `
+    <div class="card"><div class="row between"><h2 style="margin:0">Projects</h2>${monthPicker('p')}</div>
+      <button class="block" id="addProj" style="margin-top:.75rem">+ New project</button></div>
+    ${projects.map((p) => `
+    <div class="card">
+      <div class="row between"><div><h2 style="margin:0">${esc(p.name)} ${p.active ? '' : '<span class="pill off">Paused</span>'}</h2>
+        <div class="small muted">Daily target <b>${num(p.teamDailyTarget)}</b> · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b> ${esc(p.unit)}</div></div>
+        <button class="secondary sm" data-proj="${esc(p.id)}">Edit</button></div>
+      <div class="row between small" style="margin-top:.6rem"><span>${esc(fmtMonth(S.month))} progress</span><span><b>${num(p.monthDone)}</b> / ${num(p.monthTarget)} · ${pctText(p.monthDone, p.monthTarget)}</span></div>
+      ${progress(p.monthDone, p.monthTarget)}
+      ${p.members.length ? `<div class="table-wrap" style="margin-top:.6rem"><table>
+        <thead><tr><th>Member</th><th>Daily</th><th>Monthly</th><th>Done</th></tr></thead>
+        <tbody>${p.members.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td>${tgt(m.dailyTarget, p.autoDailyTarget)}</td><td>${tgt(m.monthlyTarget, m.monthTarget)}</td><td>${num(m.monthDone)} <span class="muted">${pctText(m.monthDone, m.monthTarget)}</span></td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted small">No members yet — tap Edit or use the grid below.</p>'}
+    </div>`).join('') || '<div class="card"><p class="muted">No projects yet.</p></div>'}
+    ${projects.length && staff.length ? `<div class="card"><h2>Who works on which project</h2>
+      <p class="small muted" style="margin-top:0">Tick to assign, untick to remove. Saved straight away.</p>
+      <div class="table-wrap"><table class="grid-assign"><thead><tr><th>Staff</th>${projects.map((p) => `<th>${esc(p.name)}</th>`).join('')}</tr></thead>
+      <tbody>${staff.map((u) => `<tr><td><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="pill absent">Disabled</span>'}</td>${projects.map((p) => `<td><input type="checkbox" data-a-user="${esc(u.username)}" data-a-proj="${esc(p.id)}" ${p.members.some((m) => m.username === u.username) || (u.projects || []).some((a) => a.projectId === p.id) ? 'checked' : ''} aria-label="${esc(u.name)} on ${esc(p.name)}"></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>` : ''}`;
+  bindMonthPicker(v, renderView);
+  v.querySelector('#addProj').onclick = () => projectModal(null, staff);
+  v.querySelectorAll('[data-proj]').forEach((b) => b.onclick = () => projectModal(projects.find((p) => p.id === b.dataset.proj), staff));
+  v.querySelectorAll('[data-a-user]').forEach((c) => c.onchange = async () => {
+    const p = projects.find((x) => x.id === c.dataset.aProj);
+    const others = p.members.filter((m) => m.username !== c.dataset.aUser).map((m) => ({ username: m.username, dailyTarget: m.dailyTarget, monthlyTarget: m.monthlyTarget }));
+    const members = c.checked ? [...others, { username: c.dataset.aUser }] : others;
+    c.disabled = true;
+    try { await api('/api/admin/projects/' + p.id, { method: 'PUT', body: { members } }); toast(c.checked ? 'Assigned' : 'Removed'); renderView(); }
+    catch (e) { toast(e.message, true); c.checked = !c.checked; c.disabled = false; }
+  });
+}
+
+function projectModal(p, staff) {
+  const mem = (u) => p?.members.find((m) => m.username === u.username);
+  openModal(`
     <h2>${p ? 'Edit project' : 'New project'}</h2>
     <form id="pf"><div class="fields">
       <div class="full"><label>Project name</label><input name="name" value="${esc(p?.name || '')}" required maxlength="60"></div>
-      <div><label>Team target per day</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 350}" required></div>
+      <div><label>Team daily target</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 350}" required></div>
+      <div><label>Team monthly target</label><input type="number" name="teamMonthlyTarget" min="0" step="1" inputmode="numeric" value="${p?.teamMonthlyTarget ?? ''}" placeholder="auto"></div>
       <div><label>Unit</label><input name="unit" value="${esc(p?.unit || 'markups')}" maxlength="30"></div>
-      ${p ? `<div class="full"><label>Status</label><select name="active"><option value="1" ${p.active ? 'selected' : ''}>Active</option><option value="0" ${p.active ? '' : 'selected'}>Paused (hidden from daily entry)</option></select></div>` : ''}
-      <div class="full"><label>People on this project</label><div class="checks">${staff.map((u) => `<label><input type="checkbox" name="mem" value="${esc(u.username)}" ${p && p.members.some((m) => m.username === u.username) ? 'checked' : (!p ? 'checked' : '')}>${esc(u.name)}</label>`).join('')}</div>
-        <div class="small muted">Each person's default daily target = team target ÷ people ticked (custom targets are taken out first).</div></div>
+      <div><label>Status</label><select name="active"><option value="1" ${!p || p.active ? 'selected' : ''}>Active</option><option value="0" ${p && !p.active ? 'selected' : ''}>Paused</option></select></div>
+      <div class="full"><label>Members &amp; their targets</label>
+        <div class="sched">${staff.map((u) => { const m = mem(u); const on = p ? !!m : true; return `
+          <div class="proj-row ${on ? '' : 'off'}" data-u="${esc(u.username)}">
+            <label class="sched-day"><input type="checkbox" data-k="on" ${on ? 'checked' : ''}> ${esc(u.name)}</label><span></span>
+            <div><span class="small muted">Daily</span><input type="number" min="0" step="0.5" inputmode="decimal" data-k="daily" value="${m?.dailyTarget ?? ''}" placeholder="auto"></div>
+            <div><span class="small muted">Monthly</span><input type="number" min="0" step="1" inputmode="decimal" data-k="monthly" value="${m?.monthlyTarget ?? ''}" placeholder="auto"></div>
+          </div>`; }).join('')}</div>
+        <div class="small muted">Empty = <b>auto</b>: the team target minus any custom targets, shared equally. Empty team monthly target = each person's daily target × their working days.</div></div>
     </div><div class="error" id="pErr"></div>
-    <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Save</button></div>
+    <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1" id="psave">Save</button></div>
     ${p ? '<button type="button" class="danger block" id="pdel" style="margin-top:.6rem">Delete project</button>' : ''}</form>`, (m) => {
     m.querySelector('#cx').onclick = closeModal;
+    m.querySelectorAll('.proj-row [data-k=on]').forEach((c) => c.onchange = () => c.closest('.proj-row').classList.toggle('off', !c.checked));
     const f = m.querySelector('#pf');
-    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:not([type=button])'), async () => {
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(m.querySelector('#psave'), async () => {
       const d = formData(f);
-      const members = [...f.querySelectorAll('[name=mem]:checked')].map((c) => c.value);
+      const members = [...f.querySelectorAll('.proj-row')].filter((r) => r.querySelector('[data-k=on]').checked).map((r) => ({
+        username: r.dataset.u, dailyTarget: r.querySelector('[data-k=daily]').value || null, monthlyTarget: r.querySelector('[data-k=monthly]').value || null,
+      }));
+      const body = { name: d.name, unit: d.unit, teamDailyTarget: Number(d.teamDailyTarget), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), active: d.active === '1', members };
       try {
-        let id = p?.id;
-        if (p) await api('/api/admin/projects/' + p.id, { method: 'PUT', body: { name: d.name, unit: d.unit, teamDailyTarget: Number(d.teamDailyTarget), active: d.active === '1' } });
-        else id = (await api('/api/admin/projects', { method: 'POST', body: { name: d.name, unit: d.unit, teamDailyTarget: Number(d.teamDailyTarget), members } })).id;
-        if (p) {
-          // update membership on each changed staff profile
-          for (const u of staff) {
-            const has = (u.projects || []).some((a) => a.projectId === id);
-            const want = members.includes(u.username);
-            if (has === want) continue;
-            const list = want ? [...(u.projects || []), { projectId: id, dailyTarget: null, monthlyTarget: null }] : (u.projects || []).filter((a) => a.projectId !== id);
-            await api('/api/admin/users/' + encodeURIComponent(u.username), { method: 'PUT', body: { projects: list } });
-          }
-        }
+        if (p) await api('/api/admin/projects/' + p.id, { method: 'PUT', body });
+        else await api('/api/admin/projects', { method: 'POST', body });
         closeModal(); toast('Project saved'); renderView();
       } catch (err) { m.querySelector('#pErr').textContent = err.message; }
     }); };
@@ -721,8 +757,6 @@ async function adminMarkups(v) {
       withBtn(m.querySelector('#pdel'), async () => { await api('/api/admin/projects/' + p.id, { method: 'DELETE' }); closeModal(); toast('Project deleted'); renderView(); });
     });
   });
-  v.querySelector('#addProj').onclick = () => projectModal(null);
-  v.querySelectorAll('[data-proj]').forEach((b) => b.onclick = () => projectModal(projects.find((p) => p.id === b.dataset.proj)));
 }
 
 function resetDay(u, date) {
