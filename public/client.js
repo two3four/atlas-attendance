@@ -2029,6 +2029,23 @@ async function loadChatImg(el) {
   el.onclick = () => openModal(`<img src="${el.src}" alt="" style="width:100%;border-radius:12px"><button class="secondary block" id="cx" style="margin-top:.6rem">Close</button>`, (m) => { m.querySelector('#cx').onclick = closeModal; });
 }
 
+const EMOJI_SETS = {
+  '😀': '😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😎 🤩 🥳 🤔 🤨 😐 😶 🙄 😏 😴 😮 😯 😲 😳 🥺 😢 😭 😤 😠 😡 🤯 😱 😬 🤗 🤫 🤭 😷 🤒 🤕 🥱'.split(' '),
+  '👍': '👍 👎 👌 ✌️ 🤞 🤝 🙏 👏 🙌 💪 👋 🤙 👉 👈 👆 👇 ✋ 🤚 🫡 🫶 ❤️ 🧡 💛 💚 💙 💜 🖤 💯 ✅ ❌ ⭐ 🌟 🔥 ✨ 🎉 🎊'.split(' '),
+  '🗺️': '🗺️ 🌍 🌎 🌏 📍 📌 🧭 🛰️ 🏢 🏠 🚧 🛣️ 🚚 🚛 🚗 ⛽ 🏗️ 🌧️ ☀️ 🌙 ⏰ ⏳ 📅 🗓️'.split(' '),
+  '💻': '💻 🖥️ ⌨️ 🖱️ 📱 📞 📧 📎 📝 ✏️ 📊 📈 📉 📋 📁 🗂️ 🔍 🔒 🔑 💡 ⚙️ 🛠️ 💰 💵 ☕ 🍵 🍪 🍕 🍔 🥤'.split(' '),
+};
+const recentEmojis = () => { try { return JSON.parse(localStorage.getItem('recentEmoji') || '[]'); } catch { return []; } };
+function rememberEmoji(e) { const r = [e, ...recentEmojis().filter((x) => x !== e)].slice(0, 16); try { localStorage.setItem('recentEmoji', JSON.stringify(r)); } catch {} }
+/** Ticks for my own messages: ✓ sent, ✓✓ seen by some, ✓✓ (blue) seen by everyone. */
+function tickFor(msg, reads) {
+  const others = (reads || []).filter((r) => r.username !== S.me.username);
+  if (!others.length) return { html: '<span class="tick">✓</span>', seen: [], unseen: [] };
+  const seen = others.filter((r) => r.at >= msg.at), unseen = others.filter((r) => r.at < msg.at);
+  const html = !seen.length ? '<span class="tick" title="Sent">✓</span>' : unseen.length ? `<span class="tick" title="Seen by ${seen.length} of ${others.length}">✓✓</span>` : '<span class="tick all" title="Seen by everyone">✓✓</span>';
+  return { html, seen, unseen };
+}
+
 /** Voice note: play from the phone's copy, or download once and keep it. */
 async function loadChatAudio(el) {
   const id = el.dataset.aud;
@@ -2108,7 +2125,9 @@ async function chatRoom(v) {
     <div class="chat-msgs" id="msgs"></div>
     <form class="composer" id="comp">
       <label class="att" title="Add picture" aria-label="Add picture">📎<input type="file" accept="image/*" id="att" hidden></label>
+      <button type="button" class="emo-btn" id="emoBtn" aria-label="Emojis">😊</button>
       <div class="comp-mid"><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
+      <div class="emo-panel hidden" id="emoPanel"></div>
       <button type="button" class="mic" id="micBtn" aria-label="Record voice note">🎤</button>
       <button class="send" id="sendBtn" aria-label="Send">➤</button>
       <div class="rec-bar hidden" id="recBar"><span class="rec-dot"></span><b id="recTime">0:00</b><span class="small muted" style="flex:1">Recording… (max 2 min)</span>
@@ -2119,18 +2138,31 @@ async function chatRoom(v) {
   const box = v.querySelector('#msgs');
   let msgs = await chatDB.msgs(gid);
   const seen = new Set(msgs.map((x) => x.id));
+  let reads = [];
+  const updateTicks = () => box.querySelectorAll('[data-tick]').forEach((el) => { const m0 = msgs.find((x) => x.id === el.dataset.tick); if (m0) el.innerHTML = tickFor(m0, reads).html; });
   const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''}" data-id="${x.id}">
       ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
       ${x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${esc(x.text).replace(/\n/g, '<br>')}</div>` : ''}
-      <div class="t">${chatTime(x.at)}</div></div>`;
+      <div class="t">${chatTime(x.at)}${x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
     box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
     box.dataset.painted = '1';
     box.querySelectorAll('[data-img]').forEach(loadChatImg);
     box.querySelectorAll('[data-aud]').forEach(loadChatAudio);
+    box.querySelectorAll('.msg.me').forEach((el) => el.addEventListener('click', (ev) => {
+      if (ev.target.closest('audio, img')) return;
+      const m0 = msgs.find((x) => x.id === el.dataset.id); if (!m0) return;
+      const t = tickFor(m0, reads);
+      const row = (r) => `<li class="row between"><span>${esc(r.name)}</span><span class="small muted">${r.at >= m0.at ? 'seen ' + chatTime(r.at) : 'not seen yet'}</span></li>`;
+      openModal(`<h2>Message info</h2>
+        <div class="msg me" style="max-width:100%;margin-bottom:.6rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
+        <h3>✓✓ Seen by (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map(row).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
+        <h3 style="margin-top:.8rem">✓ Not seen yet (${t.unseen.length})</h3>${t.unseen.length ? `<ul class="list">${t.unseen.map(row).join('')}</ul>` : '<p class="small muted">Everyone has seen it.</p>'}
+        <button class="secondary block" id="cx" style="margin-top:.7rem">Close</button>`, (m) => { m.querySelector('#cx').onclick = closeModal; });
+    }));
     if (atBottom) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
   };
   paint();
@@ -2138,6 +2170,7 @@ async function chatRoom(v) {
     try {
       const after = full || !msgs.length ? 0 : msgs[msgs.length - 1].at;
       const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
+      reads = res.reads || reads; updateTicks();
       const fresh = res.messages.filter((x) => !seen.has(x.id));
       if (full && res.messages.length) { const ids = new Set(res.messages.map((x) => x.id)); msgs = msgs.filter((x) => !ids.has(x.id)); }
       if (fresh.length || full) {
@@ -2162,6 +2195,23 @@ async function chatRoom(v) {
     v.querySelector('#attPrev').innerHTML = `<div class="att-prev"><img src="${pending}" alt=""><button type="button" class="ghost sm" id="attX">✕</button></div>`;
     v.querySelector('#attX').onclick = () => { pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = ''; };
   };
+  // ---- emoji panel
+  const emoPanel = v.querySelector('#emoPanel');
+  let emoTab = recentEmojis().length ? 'recent' : '😀';
+  const drawEmo = () => {
+    const tabs = [...(recentEmojis().length ? [['recent', '🕘']] : []), ...Object.keys(EMOJI_SETS).map((k) => [k, k])];
+    const list = emoTab === 'recent' ? recentEmojis() : EMOJI_SETS[emoTab];
+    emoPanel.innerHTML = `<div class="emo-tabs">${tabs.map(([k, l]) => `<button type="button" class="${k === emoTab ? 'on' : ''}" data-et="${esc(k)}">${l}</button>`).join('')}</div>
+      <div class="emo-grid">${list.map((e) => `<button type="button" data-emo="${e}">${e}</button>`).join('')}</div>`;
+    emoPanel.querySelectorAll('[data-et]').forEach((b) => b.onclick = () => { emoTab = b.dataset.et; drawEmo(); });
+    emoPanel.querySelectorAll('[data-emo]').forEach((b) => b.onclick = () => {
+      const e = b.dataset.emo; const st = txt.selectionStart ?? txt.value.length, en = txt.selectionEnd ?? txt.value.length;
+      txt.value = txt.value.slice(0, st) + e + txt.value.slice(en); const pos = st + e.length; txt.setSelectionRange(pos, pos);
+      rememberEmoji(e); txt.dispatchEvent(new Event('input'));
+    });
+  };
+  v.querySelector('#emoBtn').onclick = () => { const open = emoPanel.classList.toggle('hidden') === false; if (open) drawEmo(); };
+  txt.addEventListener('focus', () => emoPanel.classList.add('hidden'));
   // ---- voice notes (MediaRecorder; webm/opus on Android/Chrome, mp4 on iPhone)
   const recBar = v.querySelector('#recBar');
   let rec = null, chunks = [], recTimer = null, recStart = 0, sendAfterStop = false;
@@ -2202,6 +2252,7 @@ async function chatRoom(v) {
     e.preventDefault();
     const text = txt.value.trim();
     if (!text && !pending) return;
+    emoPanel.classList.add('hidden');
     withBtn(v.querySelector('#sendBtn'), async () => {
       const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text, image: pending } });
       if (pending) { const bl = await (await fetch(pending)).blob(); chatDB.putImg(m2.id, bl); }

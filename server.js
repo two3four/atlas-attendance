@@ -1362,7 +1362,9 @@ async function api(req, res, url, body) {
     if (cg[2] === '/messages' && m === 'GET') {
       const after = Number(url.searchParams.get('after')) || 0;
       const list = await chatStore.list(g.id, after);
-      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), serverTime: now });
+      // when each member last read this group -> "seen" ticks and "seen by" lists
+      const reads = g.members.map((u) => ({ username: u, name: displayName(u), at: db.chatRead[`${u}|${g.id}`] || 0 }));
+      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), reads, serverTime: now });
     }
     if (cg[2] === '/messages' && m === 'POST') {
       const text = String(body.text || '').trim().slice(0, 2000);

@@ -392,3 +392,15 @@ body.in-chat main { padding-bottom: 7rem; }
 .voice { display: flex; align-items: center; gap: .3rem; margin: .15rem 0; }
 .voice audio { height: 36px; max-width: 240px; }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+/* chat: ticks + emoji panel */
+.msg .tick { letter-spacing: -.25em; margin-left: .15rem; color: var(--muted); font-weight: 700; }
+.msg .tick.all { color: #2a7be4; }
+.msg.me { cursor: pointer; }
+.composer .emo-btn { background: none; border: 0; font-size: 1.35rem; padding: .35rem .1rem; flex: none; color: inherit; }
+.emo-panel { position: absolute; left: 0; right: 0; bottom: 100%; background: var(--card); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.08); max-height: 260px; display: flex; flex-direction: column; }
+.emo-tabs { display: flex; gap: .2rem; padding: .35rem .5rem; border-bottom: 1px solid var(--line); }
+.emo-tabs button { background: none; border-radius: 8px; padding: .25rem .5rem; font-size: 1.2rem; color: inherit; }
+.emo-tabs button.on { background: var(--brand-soft); }
+.emo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: .1rem; padding: .4rem; overflow-y: auto; }
+.emo-grid button { background: none; font-size: 1.55rem; padding: .3rem 0; border-radius: 8px; color: inherit; }
+.emo-grid button:hover, .emo-grid button:focus-visible { background: var(--bg); }

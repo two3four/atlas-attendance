@@ -56,6 +56,11 @@ const app = require('../server.js');
   // read clears unread
   await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/read`, {});
   assert.equal((await call('gull', 'GET', '/api/chat/groups')).d.unreadTotal, 0);
+  // seen by: gull read the group above; hamza not a member yet; usman sees reads
+  const rd = (await call('usman', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d;
+  const gullRead = rd.reads.find((x) => x.username === 'gull');
+  assert.ok(gullRead.at >= rd.messages[0].at, 'gull has seen the first message');
+  assert.equal(gullRead.name, 'Gull');
   // owner posts in a staff-only group (shown as Owner)
   await call('sidd', 'POST', `/api/chat/groups/${g2.d.id}/messages`, { text: 'Hello team' });
   assert.equal((await call('hamza', 'GET', `/api/chat/groups/${g2.d.id}/messages`)).d.messages[0].authorName, 'Sidd (Owner)');
