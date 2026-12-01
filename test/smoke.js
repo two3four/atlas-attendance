@@ -361,12 +361,28 @@ const app = require('../server.js');
     await call('sidd', 'PUT', '/api/owner/perms', { staff: true, export: true });
     // expenses + monthly cost
     const mo = today.slice(0, 7);
-    await call('sidd', 'POST', '/api/owner/expenses', { date: today, category: 'Rent', amount: 50000 });
-    await call('sidd', 'POST', '/api/owner/expenses', { date: today, category: 'Internet', amount: 4000, note: 'PTCL' });
+    await call('sidd', 'POST', '/api/expenses', { date: today, category: 'Rent', amount: 50000, status: 'paid' });
+    await call('sidd', 'POST', '/api/expenses', { date: today, category: 'Internet', amount: 4000, note: 'PTCL' });
     const c = await call('sidd', 'GET', '/api/owner/costs?month=' + mo);
     assert.equal(c.d.expenseTotal, 54000); assert.equal(c.d.byCategory.Rent, 50000);
     assert.equal(c.d.total, Math.round((c.d.payroll + 54000) * 100) / 100);
     assert.equal((await call('admin', 'GET', '/api/owner/costs')).status, 403);
+    // admin expenses: off by default, owner turns it on
+    assert.equal((await call('admin', 'POST', '/api/expenses', { date: today, category: 'Tea', amount: 800 })).status, 403);
+    await call('sidd', 'PUT', '/api/owner/perms', { expenses: true });
+    const ae = await call('admin', 'POST', '/api/expenses', { date: today, category: 'Tea', amount: 800, status: 'paid' });
+    assert.equal(ae.status, 200); assert.equal(ae.d.status, 'unpaid', 'admin expenses start as unpaid (company owes)');
+    let al = await call('admin', 'GET', '/api/expenses?month=' + mo);
+    assert.equal(al.d.owedTotal, 800, 'admin summary only counts his own');
+    assert.equal((await call('admin', 'PUT', '/api/expenses/' + ae.d.id, { status: 'paid' })).status, 403, 'only owner marks paid');
+    assert.equal((await call('admin', 'PUT', '/api/expenses/' + ae.d.id, { amount: 900 })).status, 200, 'admin edits own unpaid');
+    const oc = await call('sidd', 'GET', '/api/owner/costs?month=' + mo);
+    assert.equal(oc.d.owedTotal, 4900, 'owner sees all unpaid: 4000 internet + 900 tea');
+    await call('sidd', 'PUT', '/api/expenses/' + ae.d.id, { status: 'paid' });
+    al = await call('admin', 'GET', '/api/expenses?month=' + mo);
+    assert.equal(al.d.owedTotal, 0); assert.equal(al.d.monthPaid, 900);
+    assert.equal((await call('admin', 'DELETE', '/api/expenses/' + ae.d.id)).status, 400, 'paid expense cannot be deleted by admin');
+    await call('sidd', 'PUT', '/api/owner/perms', { expenses: false });
     // owner resets admin password
     assert.equal((await call('sidd', 'PUT', '/api/owner/admin', { password: 'newadmin1' })).status, 200);
     assert.equal((await call('admin', 'GET', '/api/me')).status, 401, 'admin logged out after reset');

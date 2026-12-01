@@ -103,8 +103,9 @@ const ADMIN_PERMS = {
   attendance: 'Edit / reset attendance days',
   settings: 'Change settings',
   export: 'Download CSV report',
+  expenses: 'Add office expenses (no salaries shown)',
 };
-const ADMIN_PERM_DEFAULTS = Object.fromEntries(Object.keys(ADMIN_PERMS).map((k) => [k, true]));
+const ADMIN_PERM_DEFAULTS = { ...Object.fromEntries(Object.keys(ADMIN_PERMS).map((k) => [k, true])), expenses: false };
 const isManager = (u) => u && (u.role === 'admin' || u.role === 'owner');
 
 /** Upgrades older saved data to the current shape (safe to run on every load). */
@@ -123,7 +124,8 @@ function migrate(state) {
   if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {};
   if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
   if (!Array.isArray(state.reports)) state.reports = [];            // work reported by staff, waiting for admin
-  if (!Array.isArray(state.expenses)) state.expenses = [];          // office expenses (owner only)
+  if (!Array.isArray(state.expenses)) state.expenses = [];          // office expenses
+  for (const e of state.expenses) { if (!e.status) e.status = 'paid'; if (!e.addedBy) e.addedBy = 'sidd'; }
   // what the owner allows the admin to do
   state.settings.adminPerms = { ...ADMIN_PERM_DEFAULTS, ...(state.settings.adminPerms || {}) };
   // Owner account (created once; the owner can change the password later)
@@ -811,6 +813,19 @@ function nextShift(u, now = Date.now()) {
   }
   return null;
 }
+const expenseOut = (e) => ({ ...e, addedByName: findUser(e.addedBy)?.name || e.addedBy });
+/** Month totals (paid / unpaid) and everything still owed by the company (any month). Optionally only one person's. */
+function expenseSummary(month, username = null) {
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const mine = db.expenses.filter((e) => !username || e.addedBy === username);
+  const inMonth = mine.filter((e) => e.date.startsWith(month));
+  const owed = mine.filter((e) => e.status === 'unpaid');
+  return {
+    monthTotal: r2(inMonth.reduce((x, e) => x + e.amount, 0)),
+    monthPaid: r2(inMonth.filter((e) => e.status === 'paid').reduce((x, e) => x + e.amount, 0)),
+    owedTotal: r2(owed.reduce((x, e) => x + e.amount, 0)), owedCount: owed.length,
+  };
+}
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
 function projectChart(pr, month, now = Date.now()) {
   const today = todayStr(now);
@@ -1187,6 +1202,54 @@ async function api(req, res, url, body) {
     throw new HttpError(404, 'Not found');
   }
 
+  /* ---------------- office expenses: owner, and admin if the owner allows it ---------------- */
+  if (p === '/api/expenses' || p.startsWith('/api/expenses/')) {
+    const owner = me.role === 'owner';
+    if (!owner && !(me.role === 'admin' && db.settings.adminPerms.expenses)) throw new HttpError(403, 'The owner has not allowed you to add office expenses');
+    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    if (!isMonth(month)) bad('Bad month');
+    const clean = (b, e = {}) => {
+      const date = b.date ?? e.date; if (!isDate(date)) bad('Pick a date');
+      const amount = Number(b.amount ?? e.amount); if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount');
+      return { date, amount: Math.round(amount * 100) / 100, category: String(b.category ?? e.category ?? 'Other').trim().slice(0, 40) || 'Other', note: String(b.note ?? e.note ?? '').trim().slice(0, 200) };
+    };
+    if (p === '/api/expenses' && m === 'GET') {
+      const list = db.expenses.filter((e) => (owner || e.addedBy === me.username) && (e.date.startsWith(month) || e.status === 'unpaid')).sort((a, b) => b.date.localeCompare(a.date) || b.at - a.at);
+      return send(res, 200, { month, expenses: list.map(expenseOut), ...expenseSummary(month, owner ? null : me.username) });
+    }
+    if (p === '/api/expenses' && m === 'POST') {
+      const e = { id: crypto.randomBytes(6).toString('hex'), ...clean(body), status: owner && body.status === 'paid' ? 'paid' : 'unpaid', addedBy: me.username, at: now };
+      if (e.status === 'paid') e.paidAt = now;
+      db.expenses.push(e);
+      await saveDb();
+      return send(res, 200, expenseOut(e));
+    }
+    const em = p.match(/^\/api\/expenses\/([a-f0-9]+)$/);
+    const e = em && db.expenses.find((x) => x.id === em[1]);
+    if (!e) throw new HttpError(404, 'Not found');
+    const mineUnpaid = e.addedBy === me.username && e.status === 'unpaid';
+    if (m === 'PUT') {
+      if (body.status !== undefined) {
+        if (!owner) throw new HttpError(403, 'Only the owner marks expenses as paid');
+        e.status = body.status === 'paid' ? 'paid' : 'unpaid';
+        e.paidAt = e.status === 'paid' ? now : null;
+      }
+      if (body.amount !== undefined || body.date !== undefined || body.category !== undefined || body.note !== undefined) {
+        if (!owner && !mineUnpaid) bad('You can only change your own unpaid expenses');
+        Object.assign(e, clean(body, e));
+      }
+      await saveDb();
+      return send(res, 200, expenseOut(e));
+    }
+    if (m === 'DELETE') {
+      if (!owner && !mineUnpaid) bad('You can only delete your own unpaid expenses');
+      db.expenses.splice(db.expenses.indexOf(e), 1);
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
   /* ---------------- owner routes (Sidd) ---------------- */
   if (p.startsWith('/api/owner/')) {
     if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
@@ -1217,22 +1280,7 @@ async function api(req, res, url, body) {
       const exp = Math.round(expenses.reduce((x, e) => x + e.amount, 0) * 100) / 100;
       const byCat = {};
       for (const e of expenses) byCat[e.category] = Math.round(((byCat[e.category] || 0) + e.amount) * 100) / 100;
-      return send(res, 200, { month, staff, payroll, expenses, expenseTotal: exp, byCategory: byCat, total: Math.round((payroll + exp) * 100) / 100 });
-    }
-    if (p === '/api/owner/expenses' && m === 'POST') {
-      if (!isDate(body.date)) bad('Pick a date');
-      const amount = Number(body.amount);
-      if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount');
-      const e = { id: crypto.randomBytes(6).toString('hex'), date: body.date, category: String(body.category || 'Other').trim().slice(0, 40) || 'Other', amount: Math.round(amount * 100) / 100, note: String(body.note || '').trim().slice(0, 200), at: now };
-      db.expenses.push(e);
-      await saveDb();
-      return send(res, 200, e);
-    }
-    const oe = p.match(/^\/api\/owner\/expenses\/([a-f0-9]+)$/);
-    if (oe && m === 'DELETE') {
-      db.expenses = db.expenses.filter((e) => e.id !== oe[1]);
-      await saveDb();
-      return send(res, 200, { ok: true });
+      return send(res, 200, { month, staff, payroll, expenses: expenses.map(expenseOut), expenseTotal: exp, byCategory: byCat, total: Math.round((payroll + exp) * 100) / 100, ...expenseSummary(month) });
     }
     throw new HttpError(404, 'Not found');
   }

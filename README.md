@@ -53,6 +53,7 @@ Usernames are not case-sensitive.
 ## Owner (Sidd)
 * Can do everything the admin can, sees all salaries without re-entering a password, adds projects/staff.
 * **👑 Owner** tab: office costs per month (net salaries + office expenses, add/delete expenses by type), **what the admin can do** (salaries, staff, projects, leave, daily work, attendance edits, settings, CSV – each can be switched off; enforced on the server), and the admin account (change password, block login).
+* **Office expenses by the admin:** the owner can allow *Add office expenses*. The admin then gets a **💸 Expenses** tab: he adds what he spent (starts as *Unpaid – company owes*), sees what he spent this month, what was paid back and what is still owed; he can edit/delete his own unpaid entries. Only the owner marks expenses **Paid**; the owner sees every expense, who added it, and the total still to be paid (any month). The admin never sees salaries or the owner's own expenses there.
 * The admin cannot see the owner account or the owner tab. The owner gets no day-to-day reminders or notifications.
 
 ## Rules
