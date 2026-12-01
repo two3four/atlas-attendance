@@ -106,9 +106,11 @@ const app = require('../server.js');
   assert.equal(sd('2026-12-05', '15:00'), '2026-12-05');
   assert.equal(sd('2026-12-05', '22:05'), '2026-12-05');
   // Admin edit of a night-shift day: 01:30 in -> next calendar day
-  assert.equal((await call('admin', 'PUT', '/api/admin/attendance', { username: 'hamza', date: '2026-12-08', in: '23:10', out: '02:00' })).status, 200);
-  const e = db.attendance['hamza|2026-12-08'];
+  assert.equal((await call('admin', 'PUT', '/api/admin/attendance', { username: 'hamza', date: today, in: '23:10', out: '02:00' })).status, 200);
+  const e = db.attendance['hamza|' + today];
   assert.equal(e.out - e.in, (2 * 60 + 50) * 60000);
+  delete db.attendance['hamza|' + today];
+  assert.equal((await call('admin', 'PUT', '/api/admin/attendance', { username: 'hamza', date: '2026-12-08', in: '09:00' })).status, 400, 'future date locked');
 
   // ----- Projects & markups -----
   let pr = await call('admin', 'GET', '/api/admin/projects');
@@ -408,6 +410,32 @@ const app = require('../server.js');
     await call('admin', 'POST', '/api/login', { username: 'admin', password: 'admin@0092' });
     // owner gets no operational push notifications
     assert.ok(!app.db.users.filter((u) => u.role === 'admin').some((u) => u.username === 'sidd'));
+  }
+
+  // Edit window: admin this month only; owner this month and last month
+  {
+    const [yy, mm] = today.split('-').map(Number);
+    const prevM = mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
+    const prev2 = mm <= 2 ? `${yy - 1}-${String(mm + 10).padStart(2, '0')}` : `${yy}-${String(mm - 2).padStart(2, '0')}`;
+    const put = (who, date) => call(who, 'PUT', '/api/admin/production', { date, entries: [{ username: 'usman', projectId: 'markups', done: 5, hours: 2 }] });
+    assert.equal((await put('admin', prevM + '-15')).status, 400, 'admin cannot change last month');
+    assert.equal((await put('sidd', prevM + '-15')).status, 200, 'owner can change last month');
+    assert.equal((await put('sidd', prev2 + '-15')).status, 400, 'owner cannot change 2 months ago');
+    // hours are saved and shown
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90, hours: 7.5 }] });
+    const ph = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].members.find((x) => x.username === 'usman');
+    assert.equal(ph.hours, 7.5);
+    assert.equal((await call('usman', 'GET', '/api/user/today')).d.work.find((w) => w.projectId === 'markups').hours, 7.5);
+    // hourly billing: income = hours x rate
+    await call('sidd', 'PUT', '/api/owner/project-income', { projectId: 'markups', billing: 'hour', incomePerHour: 1000, monthlyIncome: 0 });
+    const cc = await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7));
+    const mk = cc.d.projects.find((x) => x.id === 'markups');
+    assert.equal(mk.revenue, mk.hours * 1000);
+    await call('sidd', 'PUT', '/api/owner/project-income', { projectId: 'markups', billing: 'unit', incomePerHour: 0 });
+    // new projects and people exist
+    assert.ok(['rosor', 'samih', 'baba-gutter'].every((id) => app.db.projects.some((x) => x.id === id)));
+    assert.equal((await call('zubair', 'POST', '/api/login', { username: 'Zubair', password: 'zubair@0092' })).status, 200);
+    assert.equal((await call('raheel', 'POST', '/api/login', { username: 'Raheel', password: 'raheel@0092' })).status, 200);
   }
 
   // CSV export

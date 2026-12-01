@@ -268,3 +268,8 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
   .tabs::-webkit-scrollbar { display: none; }
   .tabs button { min-width: 3.6rem; }
 }
+.two-in { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; }
+.two-in label { margin: 0; font-weight: 500; }
+.two-in span { display: block; font-size: .68rem; color: var(--muted); text-align: center; text-transform: uppercase; letter-spacing: .03em; }
+.two-in input { text-align: center; font-weight: 700; padding: .5rem .25rem; }
+.prod-row { grid-template-columns: 1fr 8.8rem; }

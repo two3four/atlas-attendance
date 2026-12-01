@@ -599,7 +599,7 @@ async function userToday(v) {
     </div>
     ${d.work && d.work.length ? `<div class="card"><div class="row between"><h2 style="margin:0">🎯 My targets</h2><span class="small muted">live</span></div>
       ${d.work.map((w) => `<div class="my-work">
-        <div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}${w.done !== null ? ` · ${pctText(w.done, w.target)}` : ''}</span></div>
+        <div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}${w.done !== null ? ` · ${pctText(w.done, w.target)}` : ''}${w.hours ? ` · ${num(w.hours)} h` : ''}</span></div>
         ${progress(w.done || 0, w.target)}
         ${w.typed !== null && (w.partnerPart || (w.sharedWith || []).length) ? `<div class="small">${esc(workDetail(w))} = <b>${num(w.done)} credited</b></div>` : ''}
         <div class="small muted">Team today: <b>${num(w.teamDone)}</b> / ${num(w.teamTarget)} (${pctText(w.teamDone, w.teamTarget)})${w.updatedAt ? ` · updated ${fmtTime(w.updatedAt)}` : ''}</div>
@@ -611,12 +611,13 @@ async function userToday(v) {
         <div class="small muted">Tell the admin what you finished; they verify it and add it to your count.</div>
         <div class="fields" style="margin-top:.3rem">
           ${myProjects.length > 1 ? `<div class="full"><select name="projectId">${myProjects.map((w) => `<option value="${esc(w.projectId)}">${esc(w.name)}</option>`).join('')}</select></div>` : `<input type="hidden" name="projectId" value="${esc(myProjects[0].projectId)}">`}
-          <div><input type="number" name="count" min="0.5" step="0.5" inputmode="decimal" placeholder="How many" required></div>
-          <div><input name="note" maxlength="200" placeholder="Note (optional)"></div>
+          <div><input type="number" name="count" min="0" step="0.5" inputmode="decimal" placeholder="How many"></div>
+          <div><input type="number" name="hours" min="0" max="24" step="0.25" inputmode="decimal" placeholder="Hours"></div>
+          <div class="full"><input name="note" maxlength="200" placeholder="Note (optional)"></div>
         </div>
         <button class="block" style="margin-top:.5rem">Send to admin</button>
         ${rep.reports.length ? `<ul class="list" style="margin-top:.4rem">${rep.reports.map((r) => `<li class="row between" style="padding:.45rem 0">
-          <span class="small"><b>${num(r.count)}</b> ${esc(r.unit)} · ${esc(r.project)} · ${fmtTime(r.at)}${r.note ? ` · “${esc(r.note)}”` : ''}${r.status === 'accepted' && r.added !== r.count ? ` · added ${num(r.added)}` : ''}</span>
+          <span class="small"><b>${num(r.count)}</b> ${esc(r.unit)}${r.hours ? ` · ${num(r.hours)} h` : ''} · ${esc(r.project)} · ${fmtTime(r.at)}${r.note ? ` · “${esc(r.note)}”` : ''}${r.status === 'accepted' && r.added !== r.count ? ` · added ${num(r.added)}` : ''}</span>
           <span>${pill(r.status === 'accepted' ? 'approved' : r.status, r.status === 'accepted' ? 'verified ✓' : r.status)}${r.status === 'pending' ? ` <button type="button" class="ghost sm" data-cancelrep="${r.id}">Cancel</button>` : ''}</span></li>`).join('')}</ul>` : ''}
       </form>
       <p class="small muted" style="margin-bottom:0">Completed ${esc(d.work[0].unit)} are updated by the admin. If you take leave, that day's target is shared over your other working days this month.</p></div>` : ''}
@@ -638,7 +639,7 @@ async function userToday(v) {
   if (rf) {
     rf.onsubmit = (e) => { e.preventDefault(); withBtn(rf.querySelector('button:not([type=button])'), async () => {
       const x = formData(rf);
-      await api('/api/user/reports', { method: 'POST', body: { projectId: x.projectId, count: Number(x.count), note: x.note } });
+      await api('/api/user/reports', { method: 'POST', body: { projectId: x.projectId, count: Number(x.count || 0), hours: x.hours === '' ? null : Number(x.hours), note: x.note } });
       toast('Sent to admin for verification'); renderView();
     }); };
     rf.querySelectorAll('[data-cancelrep]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/user/reports/' + b.dataset.cancelrep, { method: 'DELETE' }); toast('Report cancelled'); renderView(); }));
@@ -707,7 +708,7 @@ function dayRows(days, { admin = false } = {}) {
         <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}</div>
         ${d.leave ? `<div class="t">Leave ${esc(d.leave.status)}: ${esc(d.leave.reason)}</div>` : ''}
         ${d.note ? `<div class="t">📝 ${esc(d.note)}</div>` : ''}
-        ${(d.work || []).filter((w) => w.done !== null || w.target).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}</div>`).join('')}
+        ${(d.work || []).filter((w) => w.done !== null || w.target || w.hours).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}${w.hours ? ` · ${num(w.hours)} h` : ''}</div>`).join('')}
       </div>
       <div style="text-align:right">
         ${pill(d.status, d.statusLabel + (d.status === 'late' ? ` #${d.lateNumber}` : ''))}
@@ -1057,21 +1058,23 @@ async function adminMarkups(v) {
       <div class="row between"><h2>Daily work entry</h2>
         <div class="row" style="gap:.4rem">
           <button class="secondary sm" data-dd="-1" aria-label="Previous day">‹</button>
-          <input type="date" id="mdate" value="${esc(S.markDate)}" max="${esc(r.today)}" style="width:auto;padding:.4rem .5rem">
+          <input type="date" id="mdate" value="${esc(S.markDate)}" min="${esc(r.editableFrom)}" max="${esc(r.today)}" style="width:auto;padding:.4rem .5rem">
           <button class="secondary sm" data-dd="1" aria-label="Next day" ${S.markDate >= r.today ? 'disabled' : ''}>›</button>
         </div></div>
       ${r.projects.length > 1 ? `<label style="margin-top:.6rem">Project</label>
       <div class="chips proj-pick">${r.projects.map((p) => `<button type="button" class="chip-btn ${p.id === sel.id ? 'on' : ''}" data-pickproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+      ${S.markDate < r.editableFrom ? `<div class="notice bad small" style="margin-top:.5rem">🔒 This day is locked. ${isOwner() ? 'You can change this month and last month.' : 'The admin can change this month only — ask the owner.'}</div>` : ''}
       <div class="small muted" style="margin-top:.5rem">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
     ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).length ? `<div class="notice warn small">📥 Other reports waiting: ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).map((x) => `<button type="button" class="ghost sm" data-goreport="${esc(x.id)}">${esc(x.name)} ${num(x.count)} · ${esc(x.project)} · ${esc(fmtDate(x.date))}</button>`).join(' ')}</div>` : ''}
     ${r.projects.length ? [sel].map((p) => `
-    <form class="card prod" data-pid="${esc(p.id)}">
+    <form class="card prod" data-pid="${esc(p.id)}" ${S.markDate < r.editableFrom ? 'data-locked="1"' : ''}>
       ${pend.filter((x) => x.date === S.markDate && x.projectId === p.id).length ? `<div class="report-queue"><b>📥 Reported by staff — verify</b>
         ${pend.filter((x) => x.date === S.markDate && x.projectId === p.id).map((x) => `<div class="rq-row" data-rep="${esc(x.id)}" data-who="${esc(x.username)}">
-          <div style="min-width:0"><b>${esc(x.name)}</b> <span class="small muted">${fmtTime(x.at)}${x.note ? ` · “${esc(x.note)}”` : ''}</span></div>
-          <input type="number" min="0" step="0.5" inputmode="decimal" value="${x.count}" aria-label="Verified count">
+          <div style="min-width:0"><b>${esc(x.name)}</b> <span class="small muted">${fmtTime(x.at)}${x.hours ? ` · ${num(x.hours)} h` : ''}${x.note ? ` · “${esc(x.note)}”` : ''}</span></div>
+          <input type="number" min="0" step="0.5" inputmode="decimal" value="${x.count}" aria-label="Verified count" data-rc>
+          <input type="hidden" value="${x.hours ?? ''}" data-rh>
           <button type="button" class="ok sm" data-repok>✓ Add</button><button type="button" class="ghost sm" data-repno style="color:var(--bad)">✕</button>
         </div>`).join('')}
         <div class="small muted">✓ Add puts the number into that person's count below (saved straight away).</div></div>` : ''}
@@ -1084,7 +1087,8 @@ async function adminMarkups(v) {
             <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
-          <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} total ${esc(p.unit)}">
+          <div class="two-in"><label><span>${esc(p.unit)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)}"></label>
+            <label><span>hours</span><input type="number" min="0" max="24" step="0.25" inputmode="decimal" data-hours="${esc(m.username)}" value="${m.hours ?? ''}" placeholder="0" aria-label="${esc(m.name)} hours"></label></div>
           <div class="small" data-detail="${esc(m.username)}" style="grid-column:1/-1;margin-top:-.3rem"></div>
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       ${p.members.length >= 2 ? `<div class="shared-box">
@@ -1099,7 +1103,7 @@ async function adminMarkups(v) {
         <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
       </div>
       <div class="day-total" data-daytotal></div>
-      <button class="block saveprod" style="margin-top:.7rem">Confirm &amp; save day</button>
+      <button class="block saveprod" style="margin-top:.7rem" ${S.markDate < r.editableFrom ? 'disabled' : ''}>Confirm &amp; save day</button>
       <button type="button" class="ghost block" data-resetday style="color:var(--bad);margin-top:.3rem">Reset this day for ${esc(p.name)}</button>
     </form>`).join('') : '<div class="card"><p class="muted">No active projects. Add one below.</p></div>'}
     <div class="card row between"><span class="small muted">Add projects, set targets and assign people in the Projects tab.</span><button class="secondary sm" id="goProj">Projects →</button></div>
@@ -1112,8 +1116,11 @@ async function adminMarkups(v) {
     const f = row.closest('form'); const p = r.projects.find((x) => x.id === f.dataset.pid);
     const done = (msg) => { row.remove(); S.pendingReports = Math.max(0, (S.pendingReports ?? pend.length) - 1); updateReportBadge(S.pendingReports); if (!f.querySelector('.rq-row')) f.querySelector('.report-queue')?.remove(); toast(msg); };
     row.querySelector('[data-repok]').onclick = (e) => withBtn(e.target, async () => {
-      const add = Number(row.querySelector('input').value || 0);
+      const add = Number(row.querySelector('[data-rc]').value || 0);
+      const addH = Number(row.querySelector('[data-rh]').value || 0);
       await api('/api/admin/reports/' + row.dataset.rep, { method: 'POST', body: { action: 'accept', count: add } });
+      const hb = f.querySelector(`[data-hours="${row.dataset.who}"]`);
+      if (hb && addH) hb.value = Math.round((Number(hb.value || 0) + addH) * 100) / 100;
       // show it in the person's box without losing anything else typed on this screen
       const box = f.querySelector(`[data-user="${row.dataset.who}"]`);
       if (box) { box.value = Math.round((Number(box.value || 0) + add) * 10) / 10; updateDayTotal(f, p); }
@@ -1149,7 +1156,10 @@ async function adminMarkups(v) {
     f.onsubmit = (e) => {
       e.preventDefault();
       withBtn(f.querySelector('.saveprod'), async () => {
-        const entries = [...f.querySelectorAll('[data-user]')].map((i) => ({ username: i.dataset.user, projectId: f.dataset.pid, done: i.value === '' ? null : Number(i.value) }));
+        const entries = [...f.querySelectorAll('[data-user]')].map((i) => {
+          const h = f.querySelector(`[data-hours="${i.dataset.user}"]`);
+          return { username: i.dataset.user, projectId: f.dataset.pid, done: i.value === '' ? null : Number(i.value), ...(h ? { hours: h.value === '' ? null : Number(h.value) } : {}) };
+        });
         const shared = readShared(f);
         await api('/api/admin/production', { method: 'PUT', body: { date: S.markDate, entries, shared: { [f.dataset.pid]: shared } } });
         toast('Day saved'); renderView();
@@ -1285,7 +1295,7 @@ function updateDayTotal(f, p) {
   f.querySelector('[data-daytotal]').innerHTML = `<div class="row between"><span>Team total</span><b>${num(total)} / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(total, p.teamTarget)}</b></div>
     <div class="small muted">Typed ${num(typedSum)}${removed ? ` − ${num(r2(removed))} counted twice (shared)` : ''} = staff ${num(r2(credited))}${adm ? ` · admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>
     ${problem ? '<div class="small" style="color:var(--bad)">Fix the red line above before saving.</div>' : ''}`;
-  f.querySelector('.saveprod').disabled = problem;
+  f.querySelector('.saveprod').disabled = problem || f.dataset.locked === '1';
 }
 
 /* ---------------- Daily report (image + text for group chat) ---------------- */
@@ -1699,11 +1709,14 @@ async function ownerView(v) {
       <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
     </div>
     <div class="card"><h2>📁 Project income (only you see this)</h2>
-      <p class="small muted" style="margin-top:0">Income = completed ${esc(c.projects[0]?.unit || 'units')} × rate + fixed monthly amount.</p>
+      <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct this month's and last month's daily work.</p>
       ${c.projects.map((p) => `<form class="proj-inc" data-pid="${esc(p.id)}">
-        <div class="row between"><b>${esc(p.name)}</b><span class="small">${num(p.units)} ${esc(p.unit)} → <b>${money(p.revenue)}</b></span></div>
-        <div class="fields"><div><label>Rs per ${esc(p.unit.replace(/s$/, ''))}</label><input type="number" name="incomePerUnit" min="0" step="0.01" value="${p.incomePerUnit || ''}" placeholder="0"></div>
-        <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div></div>
+        <div class="row between"><b>${esc(p.name)}</b><span class="small">${num(p.units)} ${esc(p.unit)} · ${num(p.hours)} h → <b>${money(p.revenue)}</b></span></div>
+        <div class="fields">
+          <div class="full"><label>Paid by the client</label><select name="billing"><option value="unit" ${p.billing !== 'hour' ? 'selected' : ''}>Per task / ${esc(p.unit.replace(/s$/, ''))}</option><option value="hour" ${p.billing === 'hour' ? 'selected' : ''}>Per hour worked</option></select></div>
+          <div class="bill-unit"><label>Rs per ${esc(p.unit.replace(/s$/, ''))}</label><input type="number" name="incomePerUnit" min="0" step="0.01" value="${p.incomePerUnit || ''}" placeholder="0"></div>
+          <div class="bill-hour"><label>Rs per hour</label><input type="number" name="incomePerHour" min="0" step="0.01" value="${p.incomePerHour || ''}" placeholder="0"></div>
+          <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div></div>
         <button class="secondary sm" style="margin-top:.4rem">Save</button></form>`).join('') || '<p class="muted">No projects yet.</p>'}
     </div>
     <div class="card"><h2>👥 People &amp; admin</h2>
@@ -1734,7 +1747,11 @@ async function ownerView(v) {
   };
   v.querySelectorAll('[data-f]').forEach((x) => x.onchange = recalc); recalc();
   v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
-  v.querySelectorAll('.proj-inc').forEach((f) => f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, incomePerUnit: Number(x.incomePerUnit || 0), monthlyIncome: Number(x.monthlyIncome || 0) } }); toast('Income saved'); renderView(); }); });
+  v.querySelectorAll('.proj-inc').forEach((f) => {
+    const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelector('.bill-hour').classList.toggle('hidden', !h); };
+    f.querySelector('[name=billing]').onchange = sync; sync();
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, billing: x.billing, incomePerUnit: Number(x.incomePerUnit || 0), incomePerHour: Number(x.incomePerHour || 0), monthlyIncome: Number(x.monthlyIncome || 0) } }); toast('Income saved'); renderView(); }); };
+  });
   v.querySelectorAll('[data-role]').forEach((b) => b.onclick = () => {
     const toAdmin = b.dataset.to === 'admin'; const who = people.find((p) => p.username === b.dataset.role);
     if (!confirm(toAdmin ? `Make ${who.name} an admin? They will log in again and get the admin screens.` : `Make ${who.name} staff again? They lose admin access.`)) return;

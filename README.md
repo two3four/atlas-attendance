@@ -46,6 +46,8 @@ Render's free plan sleeps after 15 minutes without visitors, so the first open a
 | Staff | Hamza    | hamza@0092    |
 | Staff | Siddtest | siddtest@0092 |
 
+| Staff | Zubair | zubair@0092 |
+| Staff | Raheel | raheel@0092 |
 | **Owner** | **Sidd** | **00920092** |
 
 Usernames are not case-sensitive.
@@ -79,6 +81,8 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 ## Projects & daily work
 * Admin → **Projects** tab: all projects with team **daily** and **monthly** targets, members with their own targets and progress, and a grid to assign people to projects.
 * Admin → **Markups** tab: daily entry screen where the admin types how many markups each person completed (default project **Markups**, team target **300/day**).
+* **Hours:** Daily work has a *count* and an *hours* box per person per project (staff can report hours too). Projects are paid **per task** or **per hour** (owner sets Rs per task / Rs per hour + fixed monthly amount); income and profit use the right one.
+* **Edit window:** the admin can change only the current month; the owner can change the current and last month (daily work, hours, attendance, reports). Older months are locked.
 * **Daily work screen:** pick the project at the top and type each person's **full** count (every markup they worked on, shared ones included). Then add *Shared work* entries (how many, who – 2+ people – and the split: equally or the admin's own numbers). The partner's part is taken off so shared markups count once: Gull typed 5, shared 3 with Usman (1.5 each) → Gull credited **5 − 1.5 = 3.5**. Team total = sum of credited counts (+ admin if counted). **Reset this day** clears a project's day.
 * **Staff report work:** on their Today screen staff send *Report work done* (project, how many, note). The admin is alerted (phone notification, pop-up, badge on Daily work) and verifies it at the top of the project in Daily work: **✓ Add** (number can be changed first) adds it to that person's count; **✕** rejects. Staff see *verified ✓* / *rejected* and get a notification.
 * The admin can enter their **own markups** per project; a per-project switch decides whether they count in the team total.

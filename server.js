@@ -132,7 +132,21 @@ function migrate(state) {
   state.settings.adminPerms = { ...ADMIN_PERM_DEFAULTS, ...(state.settings.adminPerms || {}) };
   // One-time: projects & profit become owner-only by default; admin may add office expenses
   if (!state.ownerRework1) { state.settings.adminPerms.projects = false; state.settings.adminPerms.expenses = true; state.ownerRework1 = true; }
-  for (const p of state.projects) { if (p.incomePerUnit === undefined) p.incomePerUnit = 0; if (p.monthlyIncome === undefined) p.monthlyIncome = 0; }
+  for (const p of state.projects) {
+    if (p.incomePerUnit === undefined) p.incomePerUnit = 0; if (p.monthlyIncome === undefined) p.monthlyIncome = 0;
+    if (!p.billing) p.billing = 'unit'; if (p.incomePerHour === undefined) p.incomePerHour = 0;
+  }
+  if (!state.hours || typeof state.hours !== 'object') state.hours = {}; // "username|projectId|date" -> hours worked
+  // One-time additions requested by the owner (Dec 2026)
+  if (!state.addedRosorEtc) {
+    for (const [id, name] of [['rosor', 'Rosor'], ['samih', 'Samih'], ['baba-gutter', 'Baba Gutter']])
+      if (!state.projects.some((p) => p.id === id || p.name.toLowerCase() === name.toLowerCase()))
+        state.projects.push({ id, name, unit: 'tasks', targetMode: 'day', ratePerHour: 0, teamDailyTarget: 0, teamMonthlyTarget: null, includeAdmin: true, active: true, billing: 'unit', incomePerUnit: 0, incomePerHour: 0, monthlyIncome: 0 });
+    for (const [un, name] of [['zubair', 'Zubair'], ['raheel', 'Raheel']])
+      if (!state.users.some((u) => u.username === un))
+        state.users.push({ username: un, name, role: 'user', ...hashPassword(`${un}@0092`), schedule: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1 && d <= 5, start: '09:00', end: '18:00' })), salary: 0, active: true, projects: [] });
+    state.addedRosorEtc = true;
+  }
   // Owner account (created once; the owner can change the password later)
   if (!state.ownerCreated) {
     if (!state.users.some((u) => u.username === 'sidd')) state.users.push({ username: 'sidd', name: 'Sidd', role: 'owner', ...hashPassword('00920092'), salary: 0, active: true });
@@ -574,7 +588,7 @@ function workForDay(u, date, detail = false) {
   return userAssignments(u).map((a) => {
     const p = projectById(a.projectId);
     const done = doneFor(u.username, a.projectId, date);
-    const w = { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null };
+    const w = { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null, hours: db.hours[workKey(u.username, p.id, date)] ?? null };
     if (detail) {
       const sf = sharedFull(u.username, p.id, date);
       w.typed = db.work[workKey(u.username, p.id, date)] ?? null;
@@ -593,11 +607,15 @@ function workForDay(u, date, detail = false) {
 function workForMonth(u, month) {
   return userAssignments(u).map((a) => {
     const p = projectById(a.projectId);
-    let done = 0;
-    for (let i = 1; i <= daysInMonth(month); i++) done += doneFor(u.username, a.projectId, `${month}-${pad(i)}`) || 0;
-    done = Math.round(done * 100) / 100;
+    let done = 0, hours = 0;
+    for (let i = 1; i <= daysInMonth(month); i++) {
+      const d = `${month}-${pad(i)}`;
+      done += doneFor(u.username, a.projectId, d) || 0;
+      hours += db.hours[workKey(u.username, a.projectId, d)] || 0;
+    }
+    done = Math.round(done * 100) / 100; hours = Math.round(hours * 100) / 100;
     const target = monthlyTargetFor(u, a, month);
-    return { projectId: p.id, name: p.name, unit: p.unit, done, target, percent: target ? Math.round((done / target) * 100) : null };
+    return { projectId: p.id, name: p.name, unit: p.unit, done, hours, target, percent: target ? Math.round((done / target) * 100) : null };
   });
 }
 
@@ -850,10 +868,22 @@ function expenseSummary(month, now = Date.now()) {
 }
 /** Project income for a month (owner only): credited work x income per unit + fixed monthly income. */
 function projectRevenue(pr, month) {
-  let units = 0;
-  for (const u of projectMembers(pr.id)) units += workForMonth(u, month).find((w) => w.projectId === pr.id)?.done || 0;
+  let units = 0, hours = 0;
+  for (const u of projectMembers(pr.id)) { const w = workForMonth(u, month).find((x) => x.projectId === pr.id); units += w?.done || 0; hours += w?.hours || 0; }
   if (pr.includeAdmin) units += adminMonthDone(pr.id, month);
-  return { units: r2(units), revenue: r2(units * (pr.incomePerUnit || 0) + (pr.monthlyIncome || 0)) };
+  const variable = pr.billing === 'hour' ? hours * (pr.incomePerHour || 0) : units * (pr.incomePerUnit || 0);
+  return { units: r2(units), hours: r2(hours), revenue: r2(variable + (pr.monthlyIncome || 0)) };
+}
+/** Which dates may this person still change? Admin: this month. Owner: this month and last month. */
+function editableFrom(me, now = Date.now()) {
+  const cur = todayStr(now).slice(0, 7);
+  if (me.role === 'owner') { const [y, m] = cur.split('-').map(Number); return m === 1 ? `${y - 1}-12-01` : `${y}-${pad(m - 1)}-01`; }
+  return `${cur}-01`;
+}
+function assertEditable(me, date, now = Date.now()) {
+  const from = editableFrom(me, now);
+  if (date < from) bad(me.role === 'owner' ? 'Only this month and last month can be changed.' : 'Only this month can be changed. Ask the owner to change an earlier month.');
+  if (date > todayStr(now)) bad('That date is in the future.');
 }
 
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
@@ -1183,9 +1213,11 @@ async function api(req, res, url, body) {
       const pr = projectById(body.projectId);
       if (!pr || !(me.projects || []).some((a) => a.projectId === pr.id)) bad('Pick one of your projects');
       const count = Number(body.count);
-      if (!Number.isFinite(count) || count <= 0 || count > 10000) bad('Enter how many you finished');
+      if (!Number.isFinite(count) || count < 0 || count > 10000 || (count === 0 && !Number(body.hours))) bad('Enter how many you finished (and/or hours)');
       const date = shiftDateFor(me, now);
-      const r = { id: crypto.randomBytes(6).toString('hex'), username: me.username, projectId: pr.id, date, count: Math.round(count * 10) / 10, note: String(body.note || '').trim().slice(0, 200), at: now, status: 'pending' };
+      const hrs = body.hours === undefined || body.hours === '' || body.hours === null ? null : Number(body.hours);
+      if (hrs !== null && (!Number.isFinite(hrs) || hrs < 0 || hrs > 24)) bad('Hours must be 0–24');
+      const r = { id: crypto.randomBytes(6).toString('hex'), username: me.username, projectId: pr.id, date, count: Math.round(count * 10) / 10, hours: hrs, note: String(body.note || '').trim().slice(0, 200), at: now, status: 'pending' };
       db.reports.push(r);
       for (const x of db.reports.slice()) if (x.date < addDays(todayStr(now), -60)) db.reports.splice(db.reports.indexOf(x), 1);
       await pushTo(adminNames(), { title: `${me.name} reported ${r.count} ${pr.unit}`, body: `${pr.name}${r.note ? ' – ' + r.note : ''}. Open Daily work to verify.`, tag: `report-${r.id}`, url: '/' });
@@ -1348,13 +1380,14 @@ async function api(req, res, url, body) {
       const payroll = r2(staff.reduce((x, s2) => x + s2.net, 0));
       const byCat = {};
       for (const e of expenses) byCat[e.category] = r2((byCat[e.category] || 0) + e.amount);
-      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, incomePerUnit: pr.incomePerUnit || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
+      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
       return send(res, 200, { month, staff, payroll, byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0)), ...expenseSummary(month, now) });
     }
     if (p === '/api/owner/project-income' && m === 'PUT') {
       const pr = projectById(body.projectId);
       if (!pr) bad('Unknown project');
-      for (const k of ['incomePerUnit', 'monthlyIncome']) if (body[k] !== undefined) { const v = Number(body[k] || 0); if (!(v >= 0) || v > 1e9) bad('Bad amount'); pr[k] = v; }
+      if (body.billing !== undefined) pr.billing = body.billing === 'hour' ? 'hour' : 'unit';
+      for (const k of ['incomePerUnit', 'incomePerHour', 'monthlyIncome']) if (body[k] !== undefined) { const v = Number(body[k] || 0); if (!(v >= 0) || v > 1e9) bad('Bad amount'); pr[k] = v; }
       await saveDb();
       return send(res, 200, { ok: true });
     }
@@ -1459,6 +1492,7 @@ async function api(req, res, url, body) {
         for (const k of Object.keys(db.attendance)) if (k.startsWith(u.username + '|')) delete db.attendance[k];
         for (const k of Object.keys(db.work)) if (k.startsWith(u.username + '|')) delete db.work[k];
         db.reports = db.reports.filter((r) => r.username !== u.username);
+        for (const k of Object.keys(db.hours)) if (k.startsWith(u.username + '|')) delete db.hours[k];
         for (const [k, list] of Object.entries(db.shared)) {
           // give a deleted person's share back to the others equally
           db.shared[k] = list.map((e) => {
@@ -1518,7 +1552,7 @@ async function api(req, res, url, body) {
           const w = workForMonth(u, month).find((x) => x.projectId === pr.id);
           return { username: u.username, name: u.name, dailyTarget: a.dailyTarget, monthlyTarget: a.monthlyTarget, days: a.days || null, schedule: scheduleOf(u).map((d) => d.on), monthDone: w.done, monthTarget: w.target };
         });
-        const { incomePerUnit, monthlyIncome, ...prPublic } = pr; void incomePerUnit; void monthlyIncome; // income is owner-only
+        const { incomePerUnit, incomePerHour, monthlyIncome, billing, ...prPublic } = pr; void incomePerUnit; void incomePerHour; void monthlyIncome; void billing; // income is owner-only
         return {
           ...prPublic, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
           adminMonthDone: adminMonthDone(pr.id, month),
@@ -1552,6 +1586,7 @@ async function api(req, res, url, body) {
         for (const k of Object.keys(db.work)) if (k.split('|')[1] === pr.id) delete db.work[k];
         for (const k of Object.keys(db.shared)) if (k.split('|')[0] === pr.id) delete db.shared[k];
         db.reports = db.reports.filter((r) => r.projectId !== pr.id);
+        for (const k of Object.keys(db.hours)) if (k.split('|')[1] === pr.id) delete db.hours[k];
         await saveDb();
         return send(res, 200, { ok: true });
       }
@@ -1568,7 +1603,7 @@ async function api(req, res, url, body) {
           return {
             username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), custom: a.dailyTarget != null,
             leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
-            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
+            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, hours: db.hours[workKey(u.username, pr.id, date)] ?? null, monthHours: mw.hours, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,
           };
         });
@@ -1584,11 +1619,13 @@ async function api(req, res, url, body) {
           teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
         };
       });
-      return send(res, 200, { date, today: todayStr(now), projects });
+      return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });
     }
     if (p === '/api/admin/production' && m === 'PUT') {
       if (!isDate(body.date)) bad('Bad date');
+      assertEditable(me, body.date, now);
       if (body.reset && projectById(body.reset)) {
+        for (const k of Object.keys(db.hours)) { const [, pid, d] = k.split('|'); if (pid === body.reset && d === body.date) delete db.hours[k]; }
         // clear one project's day: everyone's counts, admin's count and shared entries
         for (const k of Object.keys(db.work)) { const [, pid, d] = k.split('|'); if (pid === body.reset && d === body.date) delete db.work[k]; }
         delete db.shared[sharedKey(body.reset, body.date)];
@@ -1623,6 +1660,10 @@ async function api(req, res, url, body) {
         const u = e.username === ADMIN_KEY ? { username: ADMIN_KEY, name: 'Admin' } : findUser(e.username);
         if (!u || (u.username !== ADMIN_KEY && u.role !== 'user') || !projectById(e.projectId)) bad('Unknown user or project');
         const k = workKey(u.username, e.projectId, body.date);
+        if (e.hours !== undefined) {
+          if (e.hours === null || e.hours === '') delete db.hours[k];
+          else { const h = Number(e.hours); if (!Number.isFinite(h) || h < 0 || h > 24) bad(`Hours for ${u.name} must be 0–24`); db.hours[k] = Math.round(h * 100) / 100; }
+        }
         if (e.done === null || e.done === '' || e.done === undefined) { delete db.work[k]; continue; }
         const v = Number(e.done);
         if (!Number.isFinite(v) || v < 0 || v > 100000) bad(`Bad number for ${u.name}`);
@@ -1652,6 +1693,7 @@ async function api(req, res, url, body) {
       const u = findUser(body.username);
       if (!u || u.role !== 'user') bad('Unknown user');
       if (!isDate(body.date)) bad('Bad date');
+      assertEditable(me, body.date, now);
       delete db.attendance[recKey(u.username, body.date)];
       await saveDb();
       return send(res, 200, { ok: true });
@@ -1660,6 +1702,7 @@ async function api(req, res, url, body) {
       const u = findUser(body.username);
       if (!u || u.role !== 'user') bad('Unknown user');
       if (!isDate(body.date)) bad('Bad date');
+      assertEditable(me, body.date, now);
       const tz = db.settings.timezone;
       const k = recKey(u.username, body.date);
       const rec = { ...(db.attendance[k] || {}) };
@@ -1703,8 +1746,12 @@ async function api(req, res, url, body) {
       if (r.status !== 'pending') bad('This report was already checked');
       const u = findUser(r.username); const pr = projectById(r.projectId);
       if (body.action === 'accept') {
-        // add the verified number to the person's count for that day
+        assertEditable(me, r.date, now);
+        // add the verified number (and hours) to the person's count for that day
         const k = workKey(r.username, r.projectId, r.date);
+        const addH = body.hours !== undefined && body.hours !== '' ? Number(body.hours) : r.hours;
+        if (addH) db.hours[k] = Math.round(((db.hours[k] || 0) + addH) * 100) / 100;
+        r.addedHours = addH || 0;
         const add = body.count !== undefined && body.count !== '' ? Number(body.count) : r.count;
         if (!Number.isFinite(add) || add < 0 || add > 10000) bad('Bad number');
         db.work[k] = Math.round(((db.work[k] || 0) + add) * 10) / 10;
@@ -1798,14 +1845,14 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/admin/export' && m === 'GET') {
       const prj = db.projects;
-      const rows = [['Name', 'Username', 'Month', 'Salary', 'Per day (salary/30)', 'Present', 'Lates', 'Late half days', 'Half days total', 'Paid leaves', 'Unpaid leaves', 'Absents (incl. unpaid leave)', 'Deduction days', 'Deduction', 'Net salary', ...prj.flatMap((x) => [`${x.name} done`, `${x.name} target`])]];
+      const rows = [['Name', 'Username', 'Month', 'Salary', 'Per day (salary/30)', 'Present', 'Lates', 'Late half days', 'Half days total', 'Paid leaves', 'Unpaid leaves', 'Absents (incl. unpaid leave)', 'Deduction days', 'Deduction', 'Net salary', ...prj.flatMap((x) => [`${x.name} done`, `${x.name} target`, `${x.name} hours`])]];
       for (const u of db.users.filter((x) => x.role === 'user')) {
         const r = computeMonth(u, month, now); const t = r.totals;
         const $ = (v) => (moneyVisible ? v : 'hidden');
         rows.push([u.name, u.username, month, $(t.salary), $(r.perDay), t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, $(t.deduction), $(t.netSalary),
-          ...prj.flatMap((x) => { const w = r.work.find((y) => y.projectId === x.id); return w ? [w.done, w.target] : ['', '']; })]);
+          ...prj.flatMap((x) => { const w = r.work.find((y) => y.projectId === x.id); return w ? [w.done, w.target, w.hours] : ['', '', '']; })]);
       }
-      rows.push(['Admin (own markups)', 'admin', month, '', '', '', '', '', '', '', '', '', '', '', '', ...prj.flatMap((x) => [adminMonthDone(x.id, month), x.includeAdmin ? 'counted in team' : 'not counted'])]);
+      rows.push(['Admin (own markups)', 'admin', month, '', '', '', '', '', '', '', '', '', '', '', '', ...prj.flatMap((x) => [adminMonthDone(x.id, month), x.includeAdmin ? 'counted in team' : 'not counted', ''])]);
       const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
       return send(res, 200, csv, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${month}.csv"` });
     }
