@@ -140,6 +140,24 @@ const app = require('../server.js');
     assert.equal(pp.teamDone, 0); assert.equal(pp.shared.length, 0);
     await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] });
   }
+  // Staff report work -> admin verifies -> added to count
+  {
+    const before = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].members.find((x) => x.username === 'gull').own || 0;
+    const rp = await call('gull', 'POST', '/api/user/reports', { projectId: 'markups', count: 6, note: 'batch 1' });
+    assert.equal(rp.status, 200); assert.equal(rp.d.status, 'pending');
+    assert.equal((await call('gull', 'POST', '/api/user/reports', { projectId: 'nope', count: 1 })).status, 400);
+    const al2 = await call('admin', 'GET', '/api/admin/alerts');
+    assert.ok(al2.d.reports.some((r) => r.id === rp.d.id && r.name === 'Gull'));
+    const ac = await call('admin', 'POST', '/api/admin/reports/' + rp.d.id, { action: 'accept' });
+    assert.equal(ac.status, 200); assert.equal(ac.d.typed, before + 6);
+    assert.equal((await call('admin', 'POST', '/api/admin/reports/' + rp.d.id, { action: 'accept' })).status, 400, 'not twice');
+    const rp2 = await call('gull', 'POST', '/api/user/reports', { projectId: 'markups', count: 99 });
+    await call('admin', 'POST', '/api/admin/reports/' + rp2.d.id, { action: 'reject', note: 'too many' });
+    const mine = await call('gull', 'GET', '/api/user/reports');
+    assert.deepEqual(mine.d.reports.map((r) => r.status).sort(), ['accepted', 'rejected']);
+    // put gull back for the checks below
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'gull', projectId: 'markups', done: before || null }] });
+  }
   // admin's own markups: counted in team total only when the project allows it
   assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'admin', projectId: 'markups', done: 30 }] })).status, 200);
   prod = await call('admin', 'GET', '/api/admin/production?date=' + today);

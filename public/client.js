@@ -195,7 +195,7 @@ function renderShell() {
       <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
       <button class="sm" id="logoutBtn">Log out</button>
     </header>
-    <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}</button>`).join('')}</nav>
+    <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}</button>`).join('')}</nav>
     <main id="view"></main>`;
   document.getElementById('logoutBtn').onclick = logout;
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; renderShell(); });
@@ -309,9 +309,12 @@ async function checkLateAlerts() {
   let r;
   try { r = await api('/api/admin/alerts'); } catch { return; }
   const outs = r.outAlerts || [];
+  updateReportBadge((r.reports || []).length);
+  S.seenReports ||= new Set();
+  const newReps = S.tab === 'markups' ? [] : (r.reports || []).filter((x) => !S.seenReports.has(x.id));
   // no work reminder while the admin is already on the Daily work screen
   const wr = S.tab === 'markups' ? null : r.workReminder;
-  if (!r.alerts.length && !outs.length && !wr) { if (S.modalKind === 'late') closeModal(); return; }
+  if (!r.alerts.length && !outs.length && !wr && !newReps.length) { if (S.modalKind === 'late') closeModal(); return; }
   const ago = (ts) => { const m = Math.floor((Date.now() + S.clockOffset - ts) / 60000); return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; };
   const wasOpen = S.modalKind === 'late';
   openModal(`
@@ -327,6 +330,13 @@ async function checkLateAlerts() {
           <button class="ghost sm" data-act="snooze">⏰ 5 min</button>
         </div>
       </li>`).join('')}</ul>` : ''}
+    ${newReps.length ? `<div class="work-remind">
+      <h2 style="margin:0 0 .3rem">📥 Work reported by staff</h2>
+      ${newReps.map((x) => `<div class="small">• <b>${esc(x.name)}</b>: ${num(x.count)} ${esc(x.unit)} (${esc(x.project)})${x.note ? ` – “${esc(x.note)}”` : ''} · ${fmtTime(x.at)}</div>`).join('')}
+      <div class="alert-actions" style="grid-template-columns:1fr 1fr">
+        <button class="ok sm" id="repGo">Verify now</button>
+        <button class="ghost sm" id="repLater">Later</button>
+      </div></div>` : ''}
     ${wr ? `<div class="work-remind">
       <h2 style="margin:0 0 .3rem">📝 Time to update daily work</h2>
       <div class="small">${wr.lastUpdate ? `Last update <b>${ago(wr.lastUpdate)}</b>` : '<b>Not updated yet</b> this shift'} · working now: ${esc(wr.working.join(', '))}</div>
@@ -349,6 +359,9 @@ async function checkLateAlerts() {
     ${notifyButton()}
     ${r.alerts.length || outs.length ? '<button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>' : '<button class="ghost block" id="lateAllSnooze">Close</button>'}`, (m) => {
     bindNotifyButton(m);
+    const repSeen = () => newReps.forEach((x) => S.seenReports.add(x.id));
+    m.querySelector('#repGo')?.addEventListener('click', () => { repSeen(); const x = newReps[0]; S.markDate = x.date; S.markProj = x.projectId; closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
+    m.querySelector('#repLater')?.addEventListener('click', () => { repSeen(); m.querySelector('#repLater').closest('.work-remind').remove(); if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) closeModal(); });
     m.querySelector('#wrNow')?.addEventListener('click', () => { m.querySelector('.work-remind').remove(); if (!m.querySelector('[data-alert]')) closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
     m.querySelector('#wrLater')?.addEventListener('click', async () => {
       try { await api('/api/admin/alerts', { method: 'POST', body: { action: 'work-snooze', minutes: 15 } }); toast('Will remind you in 15 minutes'); } catch (e) { toast(e.message, true); }
@@ -366,7 +379,7 @@ async function checkLateAlerts() {
     m.querySelectorAll('[data-alert]').forEach((li) => li.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(li, b.dataset.act)));
     m.querySelector('#lateAllSnooze').onclick = async () => { if (!m.querySelector('[data-alert]')) return closeModal(); for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : 'snooze'); };
   }, 'late');
-  if (!wasOpen) systemNotify(r.alerts.length ? 'Staff not punched in' : outs.length ? 'Staff forgot to punch out' : 'Update daily work', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
+  if (!wasOpen) systemNotify(newReps.length ? 'Work reported by staff' : r.alerts.length ? 'Staff not punched in' : outs.length ? 'Staff forgot to punch out' : 'Update daily work', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
 }
 
 /** Staff: shift is over but still punched in -> ask to punch out (again every 15 min). */
@@ -413,6 +426,17 @@ async function checkHourly() {
   try { d = await api('/api/user/today'); } catch { return; }
   // live count updates from the admin
   const sig = JSON.stringify((d.work || []).map((w) => [w.projectId, w.typed, w.done, w.sharedFull, w.updatedAt]));
+  // reports the admin has just verified / rejected
+  try {
+    const rr = await api('/api/user/reports');
+    const done = rr.reports.filter((x) => x.status !== 'pending').map((x) => x.id + x.status).join();
+    if (S.repSig !== undefined && done !== S.repSig) {
+      const last = rr.reports.find((x) => x.status !== 'pending');
+      if (last) toast(last.status === 'accepted' ? `✓ Admin verified ${num(last.added)} ${last.unit} (${last.project})` : `Report of ${num(last.count)} ${last.unit} not accepted`);
+      if (S.tab === 'today' && !modalOpen()) renderView();
+    }
+    S.repSig = done;
+  } catch {}
   const changed = S.workSig !== undefined && sig !== S.workSig;
   S.workSig = sig;
   if (changed) {
@@ -452,6 +476,10 @@ async function checkHourly() {
   const first = d.work.find((w) => w.target);
   systemNotify(`${hour}h into your shift`, `${first.name}: ${num(first.done || 0)} done, ${num(left(first))} left today`);
 }
+function updateReportBadge(n) {
+  const b = document.getElementById('reportBadge');
+  if (b) { b.textContent = n; b.classList.toggle('hidden', !n); }
+}
 function updateBadge(n) {
   const b = document.getElementById('leaveBadge');
   if (!b) return;
@@ -485,7 +513,8 @@ function statsBlock(t) {
 }
 
 async function userToday(v) {
-  const [d, mon] = await Promise.all([api('/api/user/today'), api('/api/user/month?month=' + curMonth())]);
+  const [d, mon, rep] = await Promise.all([api('/api/user/today'), api('/api/user/month?month=' + curMonth()), api('/api/user/reports')]);
+  const myProjects = (d.work || []);
   S.clockOffset = d.serverTime - Date.now();
   const rec = d.record || {};
   const t = mon.totals;
@@ -530,6 +559,19 @@ async function userToday(v) {
         ${progress(w.teamDone || 0, w.teamTarget)}
       </div>`).join('')}
       ${workBlock(mon.work, 'This month')}
+      <form id="repForm" class="report-box">
+        <b>📝 Report work done</b>
+        <div class="small muted">Tell the admin what you finished; they verify it and add it to your count.</div>
+        <div class="fields" style="margin-top:.3rem">
+          ${myProjects.length > 1 ? `<div class="full"><select name="projectId">${myProjects.map((w) => `<option value="${esc(w.projectId)}">${esc(w.name)}</option>`).join('')}</select></div>` : `<input type="hidden" name="projectId" value="${esc(myProjects[0].projectId)}">`}
+          <div><input type="number" name="count" min="0.5" step="0.5" inputmode="decimal" placeholder="How many" required></div>
+          <div><input name="note" maxlength="200" placeholder="Note (optional)"></div>
+        </div>
+        <button class="block" style="margin-top:.5rem">Send to admin</button>
+        ${rep.reports.length ? `<ul class="list" style="margin-top:.4rem">${rep.reports.map((r) => `<li class="row between" style="padding:.45rem 0">
+          <span class="small"><b>${num(r.count)}</b> ${esc(r.unit)} · ${esc(r.project)} · ${fmtTime(r.at)}${r.note ? ` · “${esc(r.note)}”` : ''}${r.status === 'accepted' && r.added !== r.count ? ` · added ${num(r.added)}` : ''}</span>
+          <span>${pill(r.status === 'accepted' ? 'approved' : r.status, r.status === 'accepted' ? 'verified ✓' : r.status)}${r.status === 'pending' ? ` <button type="button" class="ghost sm" data-cancelrep="${r.id}">Cancel</button>` : ''}</span></li>`).join('')}</ul>` : ''}
+      </form>
       <p class="small muted" style="margin-bottom:0">Completed ${esc(d.work[0].unit)} are updated by the admin. If you take leave, that day's target is shared over your other working days this month.</p></div>` : ''}
     <div class="card">
       <div class="row between"><h2>This month</h2><span class="muted small">${esc(fmtMonth(mon.month))}</span></div>
@@ -544,6 +586,15 @@ async function userToday(v) {
     if (openIn) document.getElementById('worked').textContent = dur(Math.round((n - openIn) / 60000));
   };
   tick(); S.clockTimer = setInterval(tick, 1000);
+  const rf = document.getElementById('repForm');
+  if (rf) {
+    rf.onsubmit = (e) => { e.preventDefault(); withBtn(rf.querySelector('button:not([type=button])'), async () => {
+      const x = formData(rf);
+      await api('/api/user/reports', { method: 'POST', body: { projectId: x.projectId, count: Number(x.count), note: x.note } });
+      toast('Sent to admin for verification'); renderView();
+    }); };
+    rf.querySelectorAll('[data-cancelrep]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/user/reports/' + b.dataset.cancelrep, { method: 'DELETE' }); toast('Report cancelled'); renderView(); }));
+  }
   const pin = document.getElementById('punchIn');
   if (pin) pin.onclick = () => withBtn(pin, async () => { await api('/api/user/punch-in', { method: 'POST' }); toast('Punched in. Have a great day!'); renderView(); });
   const pout = document.getElementById('punchOut');
@@ -933,7 +984,8 @@ function addDaysStr(d, n) { const [y, m, dd] = d.split('-').map(Number); return 
 
 async function adminMarkups(v) {
   S.markDate = S.markDate || todayLocal();
-  const r = await api('/api/admin/production?date=' + S.markDate);
+  const [r, pend] = await Promise.all([api('/api/admin/production?date=' + S.markDate), api('/api/admin/reports')]);
+  S.pendingReports = pend.length; updateReportBadge(pend.length);
   const sel = r.projects.find((p) => p.id === S.markProj) || r.projects[0];
   if (sel) S.markProj = sel.id;
   v.innerHTML = `
@@ -949,8 +1001,16 @@ async function adminMarkups(v) {
       <div class="small muted" style="margin-top:.5rem">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
+    ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).length ? `<div class="notice warn small">📥 Other reports waiting: ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).map((x) => `<button type="button" class="ghost sm" data-goreport="${esc(x.id)}">${esc(x.name)} ${num(x.count)} · ${esc(x.project)} · ${esc(fmtDate(x.date))}</button>`).join(' ')}</div>` : ''}
     ${r.projects.length ? [sel].map((p) => `
     <form class="card prod" data-pid="${esc(p.id)}">
+      ${pend.filter((x) => x.date === S.markDate && x.projectId === p.id).length ? `<div class="report-queue"><b>📥 Reported by staff — verify</b>
+        ${pend.filter((x) => x.date === S.markDate && x.projectId === p.id).map((x) => `<div class="rq-row" data-rep="${esc(x.id)}" data-who="${esc(x.username)}">
+          <div style="min-width:0"><b>${esc(x.name)}</b> <span class="small muted">${fmtTime(x.at)}${x.note ? ` · “${esc(x.note)}”` : ''}</span></div>
+          <input type="number" min="0" step="0.5" inputmode="decimal" value="${x.count}" aria-label="Verified count">
+          <button type="button" class="ok sm" data-repok>✓ Add</button><button type="button" class="ghost sm" data-repno style="color:var(--bad)">✕</button>
+        </div>`).join('')}
+        <div class="small muted">✓ Add puts the number into that person's count below (saved straight away).</div></div>` : ''}
       <div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
       ${progress(p.teamDone, p.teamTarget)}
       <div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}</div>
@@ -983,6 +1043,23 @@ async function adminMarkups(v) {
   v.querySelector('#mdate').onchange = (e) => { if (e.target.value) { S.markDate = e.target.value; renderView(); } };
   v.querySelectorAll('[data-dd]').forEach((b) => b.onclick = () => { S.markDate = addDaysStr(S.markDate, Number(b.dataset.dd)); renderView(); });
   v.querySelectorAll('[data-pickproj]').forEach((b) => b.onclick = () => { S.markProj = b.dataset.pickproj; renderView(); });
+  v.querySelectorAll('[data-goreport]').forEach((b) => b.onclick = () => { const x = pend.find((y) => y.id === b.dataset.goreport); S.markDate = x.date; S.markProj = x.projectId; renderView(); });
+  v.querySelectorAll('.rq-row').forEach((row) => {
+    const f = row.closest('form'); const p = r.projects.find((x) => x.id === f.dataset.pid);
+    const done = (msg) => { row.remove(); S.pendingReports = Math.max(0, (S.pendingReports ?? pend.length) - 1); updateReportBadge(S.pendingReports); if (!f.querySelector('.rq-row')) f.querySelector('.report-queue')?.remove(); toast(msg); };
+    row.querySelector('[data-repok]').onclick = (e) => withBtn(e.target, async () => {
+      const add = Number(row.querySelector('input').value || 0);
+      await api('/api/admin/reports/' + row.dataset.rep, { method: 'POST', body: { action: 'accept', count: add } });
+      // show it in the person's box without losing anything else typed on this screen
+      const box = f.querySelector(`[data-user="${row.dataset.who}"]`);
+      if (box) { box.value = Math.round((Number(box.value || 0) + add) * 10) / 10; updateDayTotal(f, p); }
+      done(`Added ${num(add)} to ${row.querySelector('b').textContent}`);
+    });
+    row.querySelector('[data-repno]').onclick = (e) => withBtn(e.target, async () => {
+      await api('/api/admin/reports/' + row.dataset.rep, { method: 'POST', body: { action: 'reject' } });
+      done('Report rejected');
+    });
+  });
   v.querySelectorAll('form.prod').forEach((f) => {
     const p = r.projects.find((x) => x.id === f.dataset.pid);
     const recalc = () => updateDayTotal(f, p);

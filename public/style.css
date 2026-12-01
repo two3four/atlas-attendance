@@ -219,3 +219,8 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .work-remind { padding: .7rem; border-radius: 12px; background: var(--info-soft); margin-bottom: .8rem; }
 .my-work { margin-top: .6rem; padding-top: .5rem; border-top: 1px solid var(--line); }
 .my-work:first-of-type { border-top: 0; }
+.report-box { margin-top: .9rem; padding: .7rem; border-radius: 12px; background: var(--brand-soft); }
+.report-queue { margin-bottom: .8rem; padding: .7rem; border-radius: 12px; background: var(--warn-soft); }
+.rq-row { display: grid; grid-template-columns: 1fr 4.5rem auto auto; gap: .4rem; align-items: center; padding: .45rem 0; border-bottom: 1px solid #f1dfb8; }
+.rq-row:last-of-type { border-bottom: 0; }
+.rq-row input { padding: .4rem; text-align: center; font-weight: 700; }

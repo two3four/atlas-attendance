@@ -108,6 +108,7 @@ function migrate(state) {
   if (state.settings.workReminderMinutes === undefined) state.settings.workReminderMinutes = 60;
   if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {};
   if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
+  if (!Array.isArray(state.reports)) state.reports = [];            // work reported by staff, waiting for admin
   if (!state.pushLog || typeof state.pushLog !== 'object') state.pushLog = {}; // sent notifications (no repeats) // "projectId|date" -> last save time
   if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
   if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
@@ -729,6 +730,11 @@ function computeMonth(u, month, now = Date.now()) {
 }
 const round2 = (n) => Math.round(n * 100) / 100;
 
+function reportOut(r) {
+  const pr = projectById(r.projectId);
+  return { ...r, name: findUser(r.username)?.name || r.username, project: pr?.name || '?', unit: pr?.unit || '' };
+}
+
 /* ------------------------------------------------------------------ */
 /* Phone / browser push notifications                                   */
 /* ------------------------------------------------------------------ */
@@ -1021,6 +1027,33 @@ async function api(req, res, url, body) {
       r.days.forEach((d) => delete d.deduction);
       return send(res, 200, r);
     }
+    /* ----- staff report work done; admin verifies and adds it ----- */
+    if (p === '/api/user/reports' && m === 'GET') {
+      const date = shiftDateFor(me, now);
+      return send(res, 200, { date, reports: db.reports.filter((r) => r.username === me.username && r.date >= addDays(date, -1)).sort((a, b) => b.at - a.at).map(reportOut) });
+    }
+    if (p === '/api/user/reports' && m === 'POST') {
+      const pr = projectById(body.projectId);
+      if (!pr || !(me.projects || []).some((a) => a.projectId === pr.id)) bad('Pick one of your projects');
+      const count = Number(body.count);
+      if (!Number.isFinite(count) || count <= 0 || count > 10000) bad('Enter how many you finished');
+      const date = shiftDateFor(me, now);
+      const r = { id: crypto.randomBytes(6).toString('hex'), username: me.username, projectId: pr.id, date, count: Math.round(count * 10) / 10, note: String(body.note || '').trim().slice(0, 200), at: now, status: 'pending' };
+      db.reports.push(r);
+      for (const x of db.reports.slice()) if (x.date < addDays(todayStr(now), -60)) db.reports.splice(db.reports.indexOf(x), 1);
+      await pushTo(adminNames(), { title: `${me.name} reported ${r.count} ${pr.unit}`, body: `${pr.name}${r.note ? ' – ' + r.note : ''}. Open Daily work to verify.`, tag: `report-${r.id}`, url: '/' });
+      await saveDb();
+      return send(res, 200, reportOut(r));
+    }
+    const ur = p.match(/^\/api\/user\/reports\/([a-f0-9]+)$/);
+    if (ur && m === 'DELETE') {
+      const r = db.reports.find((x) => x.id === ur[1] && x.username === me.username);
+      if (!r) throw new HttpError(404, 'Not found');
+      if (r.status !== 'pending') bad('Already checked by admin');
+      db.reports.splice(db.reports.indexOf(r), 1);
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/user/leaves' && m === 'GET') {
       return send(res, 200, db.leaves.filter((l) => l.username === me.username).sort((a, b) => b.createdAt - a.createdAt));
     }
@@ -1117,6 +1150,7 @@ async function api(req, res, url, body) {
         db.users.splice(db.users.indexOf(u), 1);
         for (const k of Object.keys(db.attendance)) if (k.startsWith(u.username + '|')) delete db.attendance[k];
         for (const k of Object.keys(db.work)) if (k.startsWith(u.username + '|')) delete db.work[k];
+        db.reports = db.reports.filter((r) => r.username !== u.username);
         for (const [k, list] of Object.entries(db.shared)) {
           // give a deleted person's share back to the others equally
           db.shared[k] = list.map((e) => {
@@ -1208,6 +1242,7 @@ async function api(req, res, url, body) {
         for (const u of db.users) if (u.projects) u.projects = u.projects.filter((a) => a.projectId !== pr.id);
         for (const k of Object.keys(db.work)) if (k.split('|')[1] === pr.id) delete db.work[k];
         for (const k of Object.keys(db.shared)) if (k.split('|')[0] === pr.id) delete db.shared[k];
+        db.reports = db.reports.filter((r) => r.projectId !== pr.id);
         await saveDb();
         return send(res, 200, { ok: true });
       }
@@ -1347,7 +1382,34 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true });
     }
     /* ----- late punch-in alerts ----- */
-    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), workReminder: workReminder(now), serverTime: now });
+    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), workReminder: workReminder(now), reports: db.reports.filter((r) => r.status === 'pending').map(reportOut), serverTime: now });
+    if (p === '/api/admin/reports' && m === 'GET') {
+      const date = url.searchParams.get('date');
+      return send(res, 200, db.reports.filter((r) => (date ? r.date === date : true) && (url.searchParams.get('all') ? true : r.status === 'pending')).sort((a, b) => a.at - b.at).map(reportOut));
+    }
+    const ar = p.match(/^\/api\/admin\/reports\/([a-f0-9]+)$/);
+    if (ar && m === 'POST') {
+      const r = db.reports.find((x) => x.id === ar[1]);
+      if (!r) throw new HttpError(404, 'Not found');
+      if (r.status !== 'pending') bad('This report was already checked');
+      const u = findUser(r.username); const pr = projectById(r.projectId);
+      if (body.action === 'accept') {
+        // add the verified number to the person's count for that day
+        const k = workKey(r.username, r.projectId, r.date);
+        const add = body.count !== undefined && body.count !== '' ? Number(body.count) : r.count;
+        if (!Number.isFinite(add) || add < 0 || add > 10000) bad('Bad number');
+        db.work[k] = Math.round(((db.work[k] || 0) + add) * 10) / 10;
+        db.workUpdated[sharedKey(r.projectId, r.date)] = now;
+        r.status = 'accepted'; r.added = add;
+      } else if (body.action === 'reject') r.status = 'rejected';
+      else bad('Unknown action');
+      r.decidedAt = now; r.adminNote = String(body.note || '').slice(0, 200);
+      if (u && pr) await pushTo([u.username], r.status === 'accepted'
+        ? { title: `${pr.name}: ${r.added} verified ✓`, body: `Admin added ${r.added} ${pr.unit} to your count. Today: ${doneFor(u.username, pr.id, r.date)} credited.`, tag: `report-${r.id}`, url: '/' }
+        : { title: `${pr.name}: report not accepted`, body: `Your report of ${r.count} ${pr.unit} was not accepted.${r.adminNote ? ' ' + r.adminNote : ''}`, tag: `report-${r.id}`, url: '/' });
+      await saveDb();
+      return send(res, 200, { ...reportOut(r), typed: db.work[workKey(r.username, r.projectId, r.date)] ?? null });
+    }
     if (p === '/api/admin/alerts' && m === 'POST' && body.action === 'work-snooze') {
       db.alerts['work|reminder'] = { snoozeUntil: now + (Number(body.minutes) || 15) * 60000 };
       await saveDb();
