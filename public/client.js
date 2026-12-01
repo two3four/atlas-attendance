@@ -1691,6 +1691,8 @@ async function ownerView(v) {
   const [pm, c, people, sp] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people'), api('/api/owner/salary-pays?month=' + S.month)]);
   let f0 = { salPaid: true, salDue: true, expPaid: true, expDue: true, dues: false };
   try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter2') || '{}') }; } catch {}
+  let excl = { sal: [], cat: [] };
+  try { excl = { ...excl, ...JSON.parse(localStorage.getItem('ownerCostExclude') || '{}') }; } catch {}
   const admins = people.filter((p) => p.role === 'admin');
   v.innerHTML = `
     <div class="card">
@@ -1711,8 +1713,14 @@ async function ownerView(v) {
       </div>
       <div class="small" style="margin-top:.6rem">Salaries paid <b>${money(c.salaryPaid)}</b> · still due <b style="color:${c.salaryDue ? 'var(--warn)' : 'inherit'}">${money(c.salaryDue)}</b></div>
       <h3 style="margin-top:1rem">Salaries</h3>
-      <table class="calc"><tbody>${c.staff.map((x) => `<tr><td>${esc(x.name)}${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</td><td class="small muted">${money(x.salary)}${x.deduction ? ` − ${money(x.deduction)}` : ''}</td><td class="money"><b>${money(x.net)}</b></td></tr>`).join('')}</tbody></table>
-      ${Object.keys(c.byCategory).length ? `<h3 style="margin-top:1rem">Office expenses by type</h3><table class="calc"><tbody>${Object.entries(c.byCategory).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<tr><td>${esc(k)}</td><td class="money"><b>${money(a)}</b></td></tr>`).join('')}</tbody></table>` : ''}
+      ${c.figures?.salaries != null ? `<div class="notice small">Using the salaries total typed in “Figures for this month” (${money(c.payroll)}).</div>` : ''}
+      <div class="pick-list">${c.staff.map((x) => `<label class="pick ${c.figures?.salaries != null ? 'dim' : ''}"><input type="checkbox" data-sal="${esc(x.username)}" ${excl.sal.includes(x.username) ? '' : 'checked'} ${c.figures?.salaries != null ? 'disabled' : ''}>
+        <span><b>${esc(x.name)}</b>${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}<br><span class="small muted">${x.deduction ? `${money(x.salary)} − ${money(x.deduction)} · ` : ''}paid ${money(x.paid)} · due ${money(x.due)}</span></span>
+        <b class="money">${money(x.net)}</b></label>`).join('')}</div>
+      ${Object.keys(c.byCategory).length || c.extraExpenses ? `<h3 style="margin-top:1rem">Office expenses by type</h3>
+      <div class="pick-list">${Object.entries(c.byCategory).sort((a, b) => b[1].total - a[1].total).map(([k, a]) => `<label class="pick"><input type="checkbox" data-cat="${esc(k)}" ${excl.cat.includes(k) ? '' : 'checked'}>
+        <span><b>${esc(k)}</b><br><span class="small muted">paid ${money(a.paid)} · due ${money(a.due)}</span></span><b class="money">${money(a.total)}</b></label>`).join('')}
+        ${c.extraExpenses ? `<label class="pick"><input type="checkbox" data-cat="__extra" ${excl.cat.includes('__extra') ? '' : 'checked'}><span><b>Extra (figures for this month)</b><br><span class="small muted">counted as paid</span></span><b class="money">${money(c.extraExpenses)}</b></label>` : ''}</div>` : ''}
       <details class="month-fig" ${Object.keys(c.figures || {}).length ? 'open' : ''}>
         <summary>✏️ Figures for ${esc(fmtMonth(S.month))} <span class="small muted">(old months, or anything not entered day by day)</span></summary>
         <form id="mfForm">
@@ -1774,14 +1782,22 @@ async function ownerView(v) {
   bindMonthPicker(v, renderView);
   const recalc = () => {
     const f = {}; v.querySelectorAll('[data-f]').forEach((x) => { f[x.dataset.f] = x.checked; });
-    try { localStorage.setItem('ownerCostFilter2', JSON.stringify(f)); } catch {}
-    const total = (f.salPaid ? c.salaryPaid : 0) + (f.salDue ? c.salaryDue : 0) + (f.expPaid ? c.expPaid : 0) + (f.expDue ? c.expDue : 0) + (f.dues ? c.olderDuesTotal : 0);
+    const ex = { sal: [...v.querySelectorAll('[data-sal]:not(:checked)')].map((x) => x.dataset.sal), cat: [...v.querySelectorAll('[data-cat]:not(:checked)')].map((x) => x.dataset.cat) };
+    try { localStorage.setItem('ownerCostFilter2', JSON.stringify(f)); localStorage.setItem('ownerCostExclude', JSON.stringify(ex)); } catch {}
+    // salaries: per ticked person (paid part and/or due part), unless a whole-month salaries total was typed
+    const sal = c.figures?.salaries != null
+      ? (f.salPaid ? c.salaryPaid : 0) + (f.salDue ? c.salaryDue : 0)
+      : c.staff.filter((x) => !ex.sal.includes(x.username)).reduce((a, x) => a + (f.salPaid ? x.paid : 0) + (f.salDue ? x.due : 0), 0);
+    // office expenses: per ticked type (paid part and/or due part) + extra whole-month figure (paid)
+    const exp = Object.entries(c.byCategory).filter(([k]) => !ex.cat.includes(k)).reduce((a, [, x]) => a + (f.expPaid ? x.paid : 0) + (f.expDue ? x.due : 0), 0)
+      + (c.extraExpenses && !ex.cat.includes('__extra') && f.expPaid ? c.extraExpenses : 0);
+    const total = sal + exp + (f.dues ? c.olderDuesTotal : 0);
     const profit = c.revenue - total;
     v.querySelector('#costTotal').textContent = money(total);
     v.querySelector('#profit').textContent = (profit < 0 ? '−' : '') + money(Math.abs(profit));
     v.querySelector('#profitBox').className = 'stat ' + (profit >= 0 ? 'ok' : 'bad');
   };
-  v.querySelectorAll('[data-f]').forEach((x) => x.onchange = recalc); recalc();
+  v.querySelectorAll('[data-f], [data-sal], [data-cat]').forEach((x) => x.onchange = recalc); recalc();
   v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
   const mf = v.querySelector('#mfForm');
   mf.onsubmit = (e) => { e.preventDefault(); withBtn(mf.querySelector('button'), async () => {

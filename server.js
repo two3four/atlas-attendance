@@ -1447,13 +1447,19 @@ async function api(req, res, url, body) {
       const payrollCalc = r2(staff.reduce((x, s2) => x + s2.net, 0));
       const payroll = mfig.salaries != null ? r2(mfig.salaries) : payrollCalc;
       const byCat = {};
-      for (const e of expenses) byCat[e.category] = r2((byCat[e.category] || 0) + e.amount);
+      for (const e of expenses) {
+        const c2 = (byCat[e.category] ||= { total: 0, paid: 0, due: 0 });
+        c2.total = r2(c2.total + e.amount);
+        if (e.status === 'paid') c2.paid = r2(c2.paid + e.amount); else c2.due = r2(c2.due + e.amount);
+      }
       const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
       const sp2 = salaryPayments(month, now);
       const es = expenseSummary(month, now);
       const extraExp = Number(mfig.expenses) || 0;
       const extraIncome = Number(mfig.extraIncome) || 0;
       const salaryPaid = r2(sp2.reduce((a, x) => a + x.paid, 0));
+      // per person: what is paid and still due (for the owner's tick boxes)
+      for (const st of staff) { const x = sp2.find((y) => y.username === st.username); st.paid = x ? x.paid : 0; st.due = r2(Math.max(0, st.net - st.paid)); }
       return send(res, 200, {
         month, staff, payroll, payrollCalc, figures: mfig, ...es, extraExpenses: extraExp, extraIncome,
         monthTotal: r2(es.monthTotal + extraExp),
