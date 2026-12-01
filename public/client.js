@@ -402,6 +402,31 @@ function bindPasswordCard(v) {
   };
 }
 
+/* ---------------- Salary privacy ---------------- */
+const HIDDEN = '<span class="hidden-money" title="Hidden">Rs ••••••</span>';
+function moneyBar(visible) {
+  return visible
+    ? `<div class="money-bar row between"><span class="small">🔓 Salaries are visible (hide automatically after 10 min)</span><button class="secondary sm" data-lock>Hide</button></div>`
+    : `<div class="money-bar row between"><span class="small">🔒 Salary amounts are hidden</span><button class="sm" data-unlock>Show salaries</button></div>`;
+}
+function bindMoneyBar(v) {
+  v.querySelectorAll('[data-unlock]').forEach((b) => b.onclick = unlockSalaries);
+  v.querySelectorAll('[data-lock]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/admin/salary-lock', { method: 'POST' }); toast('Salaries hidden'); renderView(); }));
+}
+function unlockSalaries() {
+  openModal(`<h2>🔒 Show salaries</h2><p class="muted">Salary information is sensitive. Enter your admin password to view it for 10 minutes.</p>
+    <form id="ulf"><label>Admin password</label><input type="password" name="password" autocomplete="current-password" required>
+    <div class="error" id="ulErr"></div>
+    <div class="row" style="margin-top:.5rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1" id="ulGo">Show</button></div></form>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    const f = m.querySelector('#ulf'); f.querySelector('input').focus();
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(m.querySelector('#ulGo'), async () => {
+      try { await api('/api/admin/salary-unlock', { method: 'POST', body: formData(f) }); closeModal(); toast('Salaries visible for 10 minutes'); renderView(); }
+      catch (err) { m.querySelector('#ulErr').textContent = err.message; }
+    }); };
+  });
+}
+
 /* =================================================================== */
 /* ADMIN VIEWS                                                          */
 /* =================================================================== */
@@ -410,8 +435,9 @@ async function adminDashboard(v) {
   S.clockOffset = r.serverTime - Date.now();
   updateBadge(r.pendingLeaves);
   const isCur = S.month === r.today.slice(0, 7);
-  const totalNet = r.staff.reduce((a, s) => a + s.totals.netSalary, 0);
-  const totalDed = r.staff.reduce((a, s) => a + s.totals.deduction, 0);
+  const mv = r.moneyVisible;
+  const totalNet = r.staff.reduce((a, s) => a + (s.totals.netSalary || 0), 0);
+  const totalDed = r.staff.reduce((a, s) => a + (s.totals.deduction || 0), 0);
   const inNow = r.staff.filter((s) => s.today.in && !s.today.out).length;
   v.innerHTML = `
     ${r.pendingLeaves ? `<div class="notice warn row between"><span>📝 <b>${r.pendingLeaves}</b> leave request${r.pendingLeaves > 1 ? 's' : ''} waiting for approval</span><button class="sm" id="goLeaves">Review</button></div>` : ''}
@@ -420,9 +446,10 @@ async function adminDashboard(v) {
       <div class="grid stats">
         ${isCur ? `<div class="stat info"><div class="v">${inNow}/${r.staff.length}</div><div class="l">Working right now</div></div>` : ''}
         <div class="stat"><div class="v">${r.staff.reduce((a, s) => a + s.totals.lates, 0)}</div><div class="l">Total lates</div></div>
-        <div class="stat bad"><div class="v money">${money(totalDed)}</div><div class="l">Total deductions</div></div>
-        <div class="stat ok"><div class="v money">${money(totalNet)}</div><div class="l">Total net payable</div></div>
+        <div class="stat bad"><div class="v money">${mv ? money(totalDed) : HIDDEN}</div><div class="l">Total deductions</div></div>
+        <div class="stat ok"><div class="v money">${mv ? money(totalNet) : HIDDEN}</div><div class="l">Total net payable</div></div>
       </div>
+      ${moneyBar(mv)}
       <div class="row" style="margin-top:.75rem"><a class="btn secondary sm" href="/api/admin/export?month=${esc(S.month)}">⬇ Download monthly report (CSV)</a></div>
     </div>
     <div class="grid staff">${r.staff.map((s) => {
@@ -446,12 +473,13 @@ async function adminDashboard(v) {
         </div>
         ${(s.work || []).map((w) => `<div style="margin-top:.6rem"><div class="row between small"><span>🎯 ${esc(w.name)} this month</span><span><b>${num(w.done)}</b> / ${num(w.target)} · ${pctText(w.done, w.target)}</span></div>${progress(w.done, w.target)}</div>`).join('')}
         <div class="row between" style="margin-top:.7rem">
-          <span class="small muted">Salary ${money(t.salary)} · cut <span style="color:var(--bad)">${money(t.deduction)}</span></span>
-          <b class="money">Net ${money(t.netSalary)}</b>
+          <span class="small muted">Salary ${mv ? money(t.salary) : HIDDEN} · cut <span style="color:var(--bad)">${mv ? money(t.deduction) : HIDDEN}</span></span>
+          <b class="money">Net ${mv ? money(t.netSalary) : HIDDEN}</b>
         </div>
-        ${!t.salary ? '<div class="small" style="color:var(--warn)">⚠ Salary not set — open to add it.</div>' : ''}
+        ${mv && !t.salary ? '<div class="small" style="color:var(--warn)">⚠ Salary not set — open to add it.</div>' : ''}
       </div>`;
     }).join('')}</div>`;
+  bindMoneyBar(v);
   bindMonthPicker(v, renderView);
   v.querySelector('#goLeaves')?.addEventListener('click', () => { S.tab = 'leaves'; renderShell(); });
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'staff'; S.staffUser = b.dataset.open; renderShell(); });
@@ -493,13 +521,15 @@ async function adminStaff(v) {
   updateBadge(r.pendingLeaves);
   v.innerHTML = `
     <div class="card"><div class="row between"><h2>Staff</h2><button class="sm" id="addUser">+ Add staff</button></div>
+      ${moneyBar(r.moneyVisible)}
       <ul class="list">${r.staff.map((s) => `
         <li class="row between">
           <div class="row" style="gap:.6rem"><div class="avatar">${esc(initials(s.user.name))}</div>
             <div><b>${esc(s.user.name)}</b> <span class="small muted">@${esc(s.user.username)}</span>${s.user.active ? '' : ' <span class="pill absent">Disabled</span>'}
-            <div class="small muted">${esc(scheduleSummary(s.user.schedule))} · ${s.user.salary ? money(s.user.salary) : '<span style="color:var(--warn)">salary not set</span>'}</div></div></div>
+            <div class="small muted">${esc(scheduleSummary(s.user.schedule))}${r.moneyVisible ? ` · ${s.user.salary ? money(s.user.salary) : '<span style="color:var(--warn)">salary not set</span>'}` : ''}</div></div></div>
           <button class="secondary sm" data-open="${esc(s.user.username)}">Manage</button>
         </li>`).join('')}</ul></div>`;
+  bindMoneyBar(v);
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.staffUser = b.dataset.open; renderView(); });
   v.querySelector('#addUser').onclick = () => openModal(`
     <h2>Add staff member</h2>
@@ -510,7 +540,7 @@ async function adminStaff(v) {
       <div><label>Shift start</label><input type="time" name="shiftStart" value="09:00" required></div>
       <div><label>Shift end</label><input type="time" name="shiftEnd" value="18:00" required></div>
       <div class="full small muted" style="margin-top:.3rem">Working days and per-day hours can be changed after adding (Staff → Manage).</div>
-      <div class="full"><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" value="0" inputmode="numeric"></div>
+      ${r.moneyVisible ? '<div class="full"><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" value="0" inputmode="numeric"></div>' : '<div class="full small muted">🔒 Salary can be set after tapping “Show salaries”.</div>'}
     </div><div class="error" id="addErr"></div>
     <div class="row"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Add</button></div></form>`, (m) => {
     m.querySelector('#cx').onclick = closeModal;
@@ -535,7 +565,7 @@ async function adminStaffDetail(v) {
         <div class="full"><label>Full name</label><input name="name" value="${esc(u.name)}" required></div>
         <div class="full"><label>Working days &amp; hours</label>${scheduleEditor(u.schedule)}
           <div class="small muted">Untick a day to make it an off day. If the end time is earlier than the start (e.g. 10:00 PM – 2:00 AM), the shift ends the next day.</div></div>
-        <div><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}"></div>
+        <div><label>Monthly salary (Rs)</label>${r.moneyVisible ? `<input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}">` : `<button type="button" class="secondary block" data-unlock>🔒 Show</button>`}</div>
         <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
         <div class="full"><label>Projects, project days &amp; targets</label>
           ${projects.length ? `<div class="sched">${projects.map((p) => { const a = asg(p.id); return `
@@ -550,25 +580,27 @@ async function adminStaffDetail(v) {
           : '<div class="small muted">No projects yet. Add one in the Projects tab.</div>'}</div>
         <div class="full"><label>Reset password (leave empty to keep)</label><input name="password" minlength="6" autocomplete="new-password" placeholder="New password"></div>
       </div>
-      <div class="small muted" style="margin-top:.4rem">Per-day rate = salary ÷ 30 = <b>${money(r.perDay)}</b>.</div>
+      ${r.moneyVisible ? `<div class="small muted" style="margin-top:.4rem">Per-day rate = salary ÷ 30 = <b>${money(r.perDay)}</b>.</div>` : ''}
       <button class="block" id="saveProf" style="margin-top:.7rem">Save</button></form>
     </div>
     ${r.work.length ? `<div class="card"><div class="row between"><h2>🎯 ${esc(r.work[0].unit[0].toUpperCase() + r.work[0].unit.slice(1))} – ${esc(fmtMonth(S.month))}</h2></div>${workBlock(r.work)}</div>` : ''}
     <div class="card">
       <div class="row between"><h2>Monthly summary</h2>${monthPicker('s')}</div>
       ${statsBlock(t)}
-      <div style="margin-top:.8rem"><table class="calc"><tbody>
+      <div style="margin-top:.8rem">${moneyBar(r.moneyVisible)}</div>
+      ${r.moneyVisible ? `<div style="margin-top:.8rem"><table class="calc"><tbody>
         <tr><td>Monthly salary</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
         <tr><td>Per day (salary ÷ 30)</td><td class="money" style="text-align:right">${money(r.perDay)}</td></tr>
         <tr><td>Absents (incl. ${t.unpaidLeaves} leave over limit) × ${money(r.perDay)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.absents * r.perDay)}</td></tr>
         <tr><td>Half days (${t.lateHalfDays} from lates) × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
         <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
-      </tbody></table></div>
+      </tbody></table></div>` : `<p class="small muted">Deductions: <b>${t.deductionDays}</b> day(s) (${t.absents} absent, ${t.halfDays} half day). Amounts are hidden.</p>`}
       ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}
     </div>
     <div class="card"><h2>Daily log</h2>${dayRows(r.days, { admin: true })}</div>
     <div class="card"><h2>Remove profile</h2><p class="small muted">Deletes ${esc(u.name)}'s login, attendance, leaves and project work records permanently. To only block login, set Account to Disabled instead.</p>
       <button class="danger block" id="delUser">Delete ${esc(u.name)}'s profile</button></div>`;
+  bindMoneyBar(v);
   bindMonthPicker(v, renderView);
   v.querySelectorAll('.proj-row [data-k=on]').forEach((c) => c.onchange = () => c.closest('.proj-row').classList.toggle('off', !c.checked));
   v.querySelector('#delUser').onclick = () => openModal(`<h2>Delete ${esc(u.name)}?</h2>
@@ -591,7 +623,8 @@ async function adminStaffDetail(v) {
     const projectsBody = [...f.querySelectorAll('.proj-row')].filter((row) => row.querySelector('[data-k=on]').checked).map((row) => ({
       projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null, days: readDays(row),
     }));
-    const body = { name: d.name, schedule: readSchedule(f), salary: Number(d.salary || 0), active: d.active === '1', projects: projectsBody };
+    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody };
+    if (r.moneyVisible) body.salary = Number(d.salary || 0);
     if (d.password) body.password = d.password;
     await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });
     toast('Saved'); renderView();

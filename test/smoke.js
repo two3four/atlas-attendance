@@ -26,6 +26,14 @@ const app = require('../server.js');
     assert.equal((await call(n, 'POST', '/api/login', { username: n[0].toUpperCase() + n.slice(1), password: `${n}@0092` })).status, 200, n);
   assert.equal((await call('usman', 'GET', '/api/admin/overview')).status, 403, 'staff blocked from admin');
 
+  // Salaries are hidden until the admin re-enters the password
+  let ov = await call('admin', 'GET', '/api/admin/overview');
+  assert.equal(ov.d.moneyVisible, false); assert.equal(ov.d.staff[0].user.salary, undefined); assert.equal(ov.d.staff[0].totals.netSalary, undefined);
+  assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { salary: 1 })).status, 403, 'cannot change salary while hidden');
+  assert.equal((await call('admin', 'POST', '/api/admin/salary-unlock', { password: 'nope' })).status, 400);
+  assert.equal((await call('admin', 'POST', '/api/admin/salary-unlock', { password: 'admin@0092' })).status, 200);
+  ov = await call('admin', 'GET', '/api/admin/overview');
+  assert.equal(ov.d.moneyVisible, true); assert.equal(ov.d.staff[0].user.salary, 0);
   // Admin sets shift + salary
   const sched = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ on: d >= 1 && d <= 5, start: '09:00', end: '18:00' }));
   assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { schedule: sched, salary: 60000 })).status, 200);
@@ -193,6 +201,14 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'DELETE', '/api/admin/users/temp')).status, 200);
   assert.equal((await call('x', 'POST', '/api/login', { username: 'temp', password: 'temp@0092' })).status, 401);
   assert.equal((await call('admin', 'DELETE', '/api/admin/users/admin')).status, 404, 'admin cannot be deleted');
+
+  // lock again -> hidden
+  await call('admin', 'POST', '/api/admin/salary-lock');
+  const hm = await call('admin', 'GET', '/api/admin/users/usman/month?month=2026-12');
+  assert.equal(hm.d.totals.netSalary, undefined); assert.equal(hm.d.perDay, undefined);
+  const lockedCsv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
+  assert.ok(String(lockedCsv.d).includes('hidden') && !String(lockedCsv.d).includes('60000'));
+  await call('admin', 'POST', '/api/admin/salary-unlock', { password: 'admin@0092' });
 
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');

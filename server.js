@@ -13,6 +13,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_DAYS = 30;
+const SALARY_UNLOCK_MIN = 10; // minutes salaries stay visible after the admin re-enters their password
 
 /* ------------------------------------------------------------------ */
 /* Password hashing                                                     */
@@ -761,23 +762,49 @@ async function api(req, res, url, body) {
     const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
     if (!isMonth(month)) bad('Bad month');
 
+    /* ----- salary privacy: money is only sent after the admin re-enters their password ----- */
+    const sess = db.sessions[parseCookies(req).sid];
+    const moneyVisible = !!(sess && sess.salaryUntil > now);
+    if (p === '/api/admin/salary-unlock' && m === 'POST') {
+      if (!checkPassword(body.password || '', me)) { await new Promise((r) => setTimeout(r, 600)); bad('Wrong password'); }
+      sess.salaryUntil = now + SALARY_UNLOCK_MIN * 60000;
+      await saveDb();
+      return send(res, 200, { ok: true, until: sess.salaryUntil });
+    }
+    if (p === '/api/admin/salary-lock' && m === 'POST') {
+      if (sess) delete sess.salaryUntil;
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
+    const hideUser = (pu) => { if (!moneyVisible) delete pu.salary; return pu; };
+    const hideMonth = (r) => {
+      r.moneyVisible = moneyVisible;
+      if (moneyVisible) return r;
+      delete r.perDay; hideUser(r.user);
+      for (const k of ['salary', 'deduction', 'netSalary']) delete r.totals[k];
+      r.days.forEach((d) => delete d.deduction);
+      return r;
+    };
+
     if (p === '/api/admin/overview' && m === 'GET') {
       const staff = db.users.filter((u) => u.role === 'user').map((u) => {
         const r = computeMonth(u, month, now);
         const sd = shiftDateFor(u, now);
         const rec = db.attendance[recKey(u.username, sd)] || null;
-        return { user: publicUser(u), totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd) } };
+        hideMonth(r);
+        return { user: r.user, totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd) } };
       });
-      return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
+      return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, moneyVisible, salaryUntil: moneyVisible ? sess.salaryUntil : null, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
     }
     const um = p.match(/^\/api\/admin\/users\/([a-z0-9._-]+)(\/month)?$/);
     if (um) {
       const u = findUser(um[1]);
       if (!u || u.role !== 'user') throw new HttpError(404, 'User not found');
-      if (um[2] && m === 'GET') return send(res, 200, computeMonth(u, month, now));
+      if (um[2] && m === 'GET') return send(res, 200, hideMonth(computeMonth(u, month, now)));
       if (!um[2] && m === 'PUT') {
         if (body.name !== undefined) { const n = String(body.name).trim(); if (!n) bad('Name required'); u.name = n; }
         if (body.schedule !== undefined) u.schedule = validSchedule(body.schedule);
+        if (body.salary !== undefined && !moneyVisible) throw new HttpError(403, 'Enter your password to show salaries before changing a salary');
         if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); u.salary = v; }
         if (body.active !== undefined) u.active = !!body.active;
         if (body.projects !== undefined) u.projects = validAssignments(body.projects);
@@ -787,7 +814,7 @@ async function api(req, res, url, body) {
           for (const [k, s] of Object.entries(db.sessions)) if (s.username === u.username) delete db.sessions[k];
         }
         await saveDb();
-        return send(res, 200, publicUser(u));
+        return send(res, 200, hideUser(publicUser(u)));
       }
       if (!um[2] && m === 'DELETE') {
         // Permanently remove the profile and everything recorded for it.
@@ -808,12 +835,12 @@ async function api(req, res, url, body) {
       const u = {
         username, name: String(body.name || username).trim(), role: 'user', ...hashPassword(body.password),
         schedule: body.schedule ? validSchedule(body.schedule) : defaultSchedule(isTime(body.shiftStart) ? body.shiftStart : '09:00', isTime(body.shiftEnd) ? body.shiftEnd : '18:00'),
-        salary: Number(body.salary) >= 0 ? Number(body.salary) : 0, active: true,
+        salary: moneyVisible && Number(body.salary) >= 0 ? Number(body.salary) : 0, active: true,
         projects: body.projects ? validAssignments(body.projects) : db.projects.filter((p) => p.active).map((p) => ({ projectId: p.id, dailyTarget: null, monthlyTarget: null })),
       };
       db.users.push(u);
       await saveDb();
-      return send(res, 200, publicUser(u));
+      return send(res, 200, hideUser(publicUser(u)));
     }
     if (p === '/api/admin/leaves' && m === 'GET') {
       return send(res, 200, db.leaves.slice().sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || b.createdAt - a.createdAt).map((l) => {
@@ -990,7 +1017,8 @@ async function api(req, res, url, body) {
       const rows = [['Name', 'Username', 'Month', 'Salary', 'Per day (salary/30)', 'Present', 'Lates', 'Late half days', 'Half days total', 'Paid leaves', 'Unpaid leaves', 'Absents (incl. unpaid leave)', 'Deduction days', 'Deduction', 'Net salary', ...prj.flatMap((x) => [`${x.name} done`, `${x.name} target`])]];
       for (const u of db.users.filter((x) => x.role === 'user')) {
         const r = computeMonth(u, month, now); const t = r.totals;
-        rows.push([u.name, u.username, month, t.salary, r.perDay, t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, t.deduction, t.netSalary,
+        const $ = (v) => (moneyVisible ? v : 'hidden');
+        rows.push([u.name, u.username, month, $(t.salary), $(r.perDay), t.present, t.lates, t.lateHalfDays, t.halfDays, t.paidLeaves, t.unpaidLeaves, t.absents, t.deductionDays, $(t.deduction), $(t.netSalary),
           ...prj.flatMap((x) => { const w = r.work.find((y) => y.projectId === x.id); return w ? [w.done, w.target] : ['', '']; })]);
       }
       rows.push(['Admin (own markups)', 'admin', month, '', '', '', '', '', '', '', '', '', '', '', '', ...prj.flatMap((x) => [adminMonthDone(x.id, month), x.includeAdmin ? 'counted in team' : 'not counted'])]);

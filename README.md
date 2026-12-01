@@ -79,6 +79,11 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
   Monthly target = project's team monthly target shared the same way, or (if not set) the sum of the person's daily targets for the month. Admin can override daily and/or monthly target per person (Staff → Manage).
 * Staff see today's target, what's been recorded, and month progress on their Today screen.
 
+## Salary privacy
+* Salary amounts (salaries, per-day rate, deductions, net pay, CSV money columns) are **hidden by default**, even for the admin.
+* Tap **Show salaries** and re-enter the admin password to see them for 10 minutes; **Hide** locks them again. The server does not send the numbers while hidden.
+* Staff never see salary amounts.
+
 ## Admin features
 * Dashboard: who is in right now, per-person present / late / half-day / leave / absent counts, deductions and net salary; CSV export per month.
 * Leaves: approve / reject with an optional note (warns when the person is over their monthly limit).
