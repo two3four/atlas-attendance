@@ -2565,12 +2565,11 @@ async function chatRoom(v) {
       }
       const t = tickFor(m0, reads);
       const row = (r) => `<li class="row between"><span>${esc(r.name)}</span><span class="small muted">${r.at >= m0.at ? 'seen ' + chatTime(r.at) : 'not seen yet'}</span></li>`;
-      openModal(`<h2>Message info</h2>
-        <div class="msg me" style="max-width:100%;margin-bottom:.6rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
+      openModal(`<div class="msg me" style="max-width:100%;margin-bottom:.7rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
+        <div class="grid" style="margin-bottom:.9rem">${m0.hasAudio ? '' : '<button id="mxEdit">✏️ Edit</button>'}<button class="${m0.hasAudio ? '' : 'secondary'}" id="mxReply">↩️ Reply</button></div>
         <h3>✓✓ Seen by (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map(row).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
         <h3 style="margin-top:.8rem">✓ Not seen yet (${t.unseen.length})</h3>${t.unseen.length ? `<ul class="list">${t.unseen.map(row).join('')}</ul>` : '<p class="small muted">Everyone has seen it.</p>'}
-        <div class="grid" style="margin-top:.7rem"><button id="mxReply">↩️ Reply</button>${m0.hasAudio ? '' : '<button class="secondary" id="mxEdit">✏️ Edit</button>'}</div>
-        <button class="ghost block" id="cx" style="margin-top:.4rem">Close</button>`, (m) => {
+        <button class="ghost block" id="cx" style="margin-top:.7rem">Close</button>`, (m) => {
           m.querySelector('#cx').onclick = closeModal; m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); };
           m.querySelector('#mxEdit')?.addEventListener('click', () => { closeModal(); setEdit(m0); });
         });
