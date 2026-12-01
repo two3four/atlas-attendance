@@ -98,6 +98,7 @@ const db = new Proxy({}, {
 function migrate(state) {
   if (!Array.isArray(state.projects)) state.projects = [];
   if (!state.work || typeof state.work !== 'object') state.work = {};
+  if (!state.shared || typeof state.shared !== 'object') state.shared = {}; // "projectId|date" -> [{ count, people: [{ username, share }] }]
   if (!state.projects.length && !state.projectsInit) {
     state.projects.push({ id: 'markups', name: 'Markups', unit: 'markups', teamDailyTarget: 300, active: true, includeAdmin: true });
     for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [{ projectId: 'markups', dailyTarget: null, monthlyTarget: null }];
@@ -459,6 +460,50 @@ function monthlyTargetFor(u, a, month) {
   return ceilUp(monthWorkDays(u, month, a).workWeight);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
+/* Shared work: one piece of work done together by several people. The admin enters the
+ * count, who worked on it and each person's share; it is counted once in the team total. */
+const sharedKey = (pid, date) => `${pid}|${date}`;
+const sharedFor = (pid, date) => db.shared[sharedKey(pid, date)] || [];
+function sharedShare(username, pid, date) {
+  let sum = 0;
+  for (const e of sharedFor(pid, date)) for (const p of e.people) if (p.username === username) sum += p.share;
+  return sum;
+}
+/** Person's total for a day = their own entry + their shares of shared work (null if nothing recorded). */
+function doneFor(username, pid, date) {
+  const own = db.work[workKey(username, pid, date)];
+  const sh = sharedShare(username, pid, date);
+  if (own == null && !sh) return null;
+  return Math.round(((own || 0) + sh) * 100) / 100;
+}
+/** Validate shared entries; empty shares are split equally (2 decimals). */
+function validShared(list, pid) {
+  if (!Array.isArray(list)) bad('Bad shared work');
+  return list.filter((e) => Number(e.count) > 0).map((e) => {
+    const count = Number(e.count);
+    if (!Number.isFinite(count) || count > 100000) bad('Bad shared count');
+    const people = (Array.isArray(e.people) ? e.people : []).filter((p) => {
+      const u = findUser(p.username);
+      return u && u.role === 'user' && (u.projects || []).some((a) => a.projectId === pid);
+    });
+    const seen = new Set(); const uniq = people.filter((p) => !seen.has(p.username) && seen.add(p.username));
+    if (uniq.length < 2) bad('Shared work needs at least 2 people');
+    const custom = uniq.some((p) => p.share !== undefined && p.share !== null && p.share !== '');
+    let out;
+    if (custom) {
+      out = uniq.map((p) => ({ username: p.username, share: Number(p.share) || 0 }));
+      if (out.some((p) => p.share < 0)) bad('Shares cannot be negative');
+      const sum = out.reduce((x, p) => x + p.share, 0);
+      if (Math.abs(sum - count) > 0.011) bad(`Shares add up to ${Math.round(sum * 100) / 100} but ${count} were shared`);
+    } else {
+      const each = Math.floor((count / uniq.length) * 100) / 100;
+      out = uniq.map((p) => ({ username: p.username, share: each }));
+      out[0].share = Math.round((count - each * (uniq.length - 1)) * 100) / 100; // rounding remainder to the first person
+    }
+    return { count, split: custom ? 'custom' : 'equal', people: out };
+  });
+}
+
 /** Markups the admin recorded for themselves on a project. */
 const ADMIN_KEY = 'admin';
 const adminDone = (pid, date) => db.work[workKey(ADMIN_KEY, pid, date)] ?? null;
@@ -470,7 +515,7 @@ function adminMonthDone(pid, month) {
 function workForDay(u, date) {
   return userAssignments(u).map((a) => {
     const p = projectById(a.projectId);
-    const done = db.work[workKey(u.username, a.projectId, date)];
+    const done = doneFor(u.username, a.projectId, date);
     return { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null };
   });
 }
@@ -478,7 +523,8 @@ function workForMonth(u, month) {
   return userAssignments(u).map((a) => {
     const p = projectById(a.projectId);
     let done = 0;
-    for (let i = 1; i <= daysInMonth(month); i++) done += db.work[workKey(u.username, a.projectId, `${month}-${pad(i)}`)] || 0;
+    for (let i = 1; i <= daysInMonth(month); i++) done += doneFor(u.username, a.projectId, `${month}-${pad(i)}`) || 0;
+    done = Math.round(done * 100) / 100;
     const target = monthlyTargetFor(u, a, month);
     return { projectId: p.id, name: p.name, unit: p.unit, done, target, percent: target ? Math.round((done / target) * 100) : null };
   });
@@ -890,6 +936,17 @@ async function api(req, res, url, body) {
         db.users.splice(db.users.indexOf(u), 1);
         for (const k of Object.keys(db.attendance)) if (k.startsWith(u.username + '|')) delete db.attendance[k];
         for (const k of Object.keys(db.work)) if (k.startsWith(u.username + '|')) delete db.work[k];
+        for (const [k, list] of Object.entries(db.shared)) {
+          // give a deleted person's share back to the others equally
+          db.shared[k] = list.map((e) => {
+            const gone = e.people.find((x) => x.username === u.username);
+            const rest = e.people.filter((x) => x.username !== u.username);
+            if (!gone || !rest.length) return rest.length ? e : null;
+            const add = gone.share / rest.length;
+            return { ...e, people: rest.map((x) => ({ ...x, share: Math.round((x.share + add) * 100) / 100 })) };
+          }).filter(Boolean);
+          if (!db.shared[k].length) delete db.shared[k];
+        }
         for (const [k, sess] of Object.entries(db.sessions)) if (sess.username === u.username) delete db.sessions[k];
         db.leaves = db.leaves.filter((l) => l.username !== u.username);
         await saveDb();
@@ -968,6 +1025,7 @@ async function api(req, res, url, body) {
         db.projects.splice(db.projects.indexOf(pr), 1);
         for (const u of db.users) if (u.projects) u.projects = u.projects.filter((a) => a.projectId !== pr.id);
         for (const k of Object.keys(db.work)) if (k.split('|')[1] === pr.id) delete db.work[k];
+        for (const k of Object.keys(db.shared)) if (k.split('|')[0] === pr.id) delete db.shared[k];
         await saveDb();
         return send(res, 200, { ok: true });
       }
@@ -984,7 +1042,7 @@ async function api(req, res, url, body) {
           return {
             username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), custom: a.dailyTarget != null,
             leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
-            done: db.work[workKey(u.username, pr.id, date)] ?? null, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
+            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, sharedPart: sharedShare(u.username, pr.id, date), offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,
           };
         });
@@ -992,8 +1050,10 @@ async function api(req, res, url, body) {
           id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members, includeAdmin: pr.includeAdmin,
           adminDone: adminDone(pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
           staffDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
+          shared: sharedFor(pr.id, date).map((e) => ({ ...e, people: e.people.map((x) => ({ ...x, name: findUser(x.username)?.name || x.username })) })),
+          sharedTotal: sharedFor(pr.id, date).reduce((x, e) => x + e.count, 0),
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
-          teamDone: members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0),
+          teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
           teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
         };
@@ -1003,6 +1063,13 @@ async function api(req, res, url, body) {
     if (p === '/api/admin/production' && m === 'PUT') {
       if (!isDate(body.date)) bad('Bad date');
       if (!Array.isArray(body.entries)) bad('No entries');
+      // shared work per project: { projectId: [{ count, people: [{ username, share? }] }] } replaces that day's list
+      const sharedIn = body.shared && typeof body.shared === 'object' ? body.shared : {};
+      const sharedOut = {};
+      for (const [pid, list] of Object.entries(sharedIn)) {
+        if (!projectById(pid)) bad('Unknown project');
+        sharedOut[pid] = validShared(list, pid);
+      }
       for (const e of body.entries) {
         const u = e.username === ADMIN_KEY ? { username: ADMIN_KEY, name: 'Admin' } : findUser(e.username);
         if (!u || (u.username !== ADMIN_KEY && u.role !== 'user') || !projectById(e.projectId)) bad('Unknown user or project');
@@ -1011,6 +1078,9 @@ async function api(req, res, url, body) {
         const v = Number(e.done);
         if (!Number.isFinite(v) || v < 0 || v > 100000) bad(`Bad number for ${u.name}`);
         db.work[k] = Math.round(v * 10) / 10;
+      }
+      for (const [pid, list] of Object.entries(sharedOut)) {
+        if (list.length) db.shared[sharedKey(pid, body.date)] = list; else delete db.shared[sharedKey(pid, body.date)];
       }
       await saveDb();
       return send(res, 200, { ok: true });

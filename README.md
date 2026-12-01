@@ -66,6 +66,7 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
 ## Projects & daily work
 * Admin → **Projects** tab: all projects with team **daily** and **monthly** targets, members with their own targets and progress, and a grid to assign people to projects.
 * Admin → **Markups** tab: daily entry screen where the admin types how many markups each person completed (default project **Markups**, team target **300/day**).
+* **Shared work:** on the Daily work screen the admin adds *Shared work* entries: how many, who worked on them (2+ people) and the split (equally, or the admin's own numbers). Each person gets their share added to their own count; the team total counts shared work once. A live *Day total* shows individual + shared before **Confirm & save day**.
 * The admin can enter their **own markups** per project; a per-project switch decides whether they count in the team total.
 * **📤 Share daily report** (Markups tab) makes an image of each person's markups and the team total to post in the group chat (or share as text).
 * A project counts any **unit** (markups, tasks, hours, pages…) and has a **target type**:

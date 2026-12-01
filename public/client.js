@@ -839,27 +839,49 @@ async function adminMarkups(v) {
             <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
-          <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.done ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)} done">
+          <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} own ${esc(p.unit)}">
+          ${m.sharedPart ? `<div class="small" style="grid-column:1/-1;margin-top:-.3rem">Own ${num(m.own || 0)} + shared ${num(m.sharedPart)} = <b>${num(m.done)}</b></div>` : ''}
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
+      ${p.members.length >= 2 ? `<div class="shared-box">
+        <div class="row between"><b>🤝 Shared work</b><button type="button" class="secondary sm" data-addsh>+ Add shared</button></div>
+        <div class="small muted">Work done together by 2 or more people. It counts <b>once</b> in the team total and is split between them.</div>
+        <div class="sh-list">${p.shared.map((e) => sharedEntryHtml(p, e)).join('')}</div>
+      </div>` : ''}
       <div class="prod-row admin-row">
         <div style="min-width:0"><b>👤 Admin (own work)</b>
           <label class="small inline-check"><input type="checkbox" data-incl="${esc(p.id)}" ${p.includeAdmin ? 'checked' : ''}> Count in team total</label>
           <div class="small muted">Month so far ${num(p.adminMonthDone)}</div></div>
         <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
       </div>
-      <button class="block" style="margin-top:.7rem">Save</button>
+      <div class="day-total" data-daytotal></div>
+      <button class="block saveprod" style="margin-top:.7rem">Confirm &amp; save day</button>
     </form>`).join('') : '<div class="card"><p class="muted">No active projects. Add one below.</p></div>'}
     <div class="card row between"><span class="small muted">Add projects, set targets and assign people in the Projects tab.</span><button class="secondary sm" id="goProj">Projects →</button></div>
 `;
   v.querySelector('#mdate').onchange = (e) => { if (e.target.value) { S.markDate = e.target.value; renderView(); } };
   v.querySelectorAll('[data-dd]').forEach((b) => b.onclick = () => { S.markDate = addDaysStr(S.markDate, Number(b.dataset.dd)); renderView(); });
-  v.querySelectorAll('form.prod').forEach((f) => f.onsubmit = (e) => {
-    e.preventDefault();
-    withBtn(f.querySelector('button'), async () => {
-      const entries = [...f.querySelectorAll('[data-user]')].map((i) => ({ username: i.dataset.user, projectId: f.dataset.pid, done: i.value === '' ? null : Number(i.value) }));
-      await api('/api/admin/production', { method: 'PUT', body: { date: S.markDate, entries } });
-      toast('Saved'); renderView();
+  v.querySelectorAll('form.prod').forEach((f) => {
+    const p = r.projects.find((x) => x.id === f.dataset.pid);
+    const recalc = () => updateDayTotal(f, p);
+    f.querySelectorAll('.sh-entry').forEach((el) => bindSharedEntry(el, p, recalc));
+    f.querySelector('[data-addsh]')?.addEventListener('click', () => {
+      const list = f.querySelector('.sh-list');
+      list.insertAdjacentHTML('beforeend', sharedEntryHtml(p, null));
+      bindSharedEntry(list.lastElementChild, p, recalc);
+      list.lastElementChild.querySelector('[data-shc]').focus();
+      recalc();
     });
+    f.querySelectorAll('[data-user]').forEach((i) => i.addEventListener('input', recalc));
+    recalc();
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      withBtn(f.querySelector('.saveprod'), async () => {
+        const entries = [...f.querySelectorAll('[data-user]')].map((i) => ({ username: i.dataset.user, projectId: f.dataset.pid, done: i.value === '' ? null : Number(i.value) }));
+        const shared = readShared(f);
+        await api('/api/admin/production', { method: 'PUT', body: { date: S.markDate, entries, shared: { [f.dataset.pid]: shared } } });
+        toast('Day saved'); renderView();
+      });
+    };
   });
   v.querySelector('#goProj').onclick = () => { S.tab = 'projects'; renderShell(); };
   v.querySelectorAll('[data-incl]').forEach((c) => c.onchange = async () => {
@@ -895,12 +917,78 @@ function readDays(row) {
   return days;
 }
 
+/* ---------------- Shared work entries ---------------- */
+function sharedEntryHtml(p, e) {
+  const on = (u) => !!e?.people.some((x) => x.username === u);
+  const share = (u) => e?.people.find((x) => x.username === u)?.share ?? '';
+  const custom = e?.split === 'custom';
+  return `<div class="sh-entry">
+    <div class="row" style="gap:.5rem;flex-wrap:nowrap">
+      <input type="number" min="0" step="0.5" inputmode="decimal" data-shc value="${e ? e.count : ''}" placeholder="How many" style="width:7.5rem" aria-label="Shared ${esc(p.unit)} count">
+      <span class="small muted" style="flex:1">${esc(p.unit)} shared by:</span>
+      <button type="button" class="ghost sm" data-shdel style="color:var(--bad)" aria-label="Remove shared entry">✕</button>
+    </div>
+    <div class="chips" style="margin:.45rem 0">${p.members.map((m) => `<label class="chip"><input type="checkbox" data-shp="${esc(m.username)}" ${on(m.username) ? 'checked' : ''}>${esc(m.name)}</label>`).join('')}</div>
+    <div class="row" style="gap:.5rem"><span class="small muted">Split:</span>
+      <select data-shsplit style="width:auto;padding:.35rem .5rem"><option value="equal" ${custom ? '' : 'selected'}>Equally</option><option value="custom" ${custom ? 'selected' : ''}>I'll decide</option></select></div>
+    <div class="sh-custom">${p.members.map((m) => `<label class="sh-share" data-for="${esc(m.username)}"><span>${esc(m.name)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-shs="${esc(m.username)}" value="${esc(String(share(m.username)))}" placeholder="0"></label>`).join('')}</div>
+    <div class="small" data-shprev></div>
+  </div>`;
+}
+function bindSharedEntry(el, p, recalc) {
+  const refresh = () => {
+    const count = Number(el.querySelector('[data-shc]').value || 0);
+    const who = [...el.querySelectorAll('[data-shp]:checked')].map((c) => c.dataset.shp);
+    const custom = el.querySelector('[data-shsplit]').value === 'custom';
+    el.querySelectorAll('.sh-share').forEach((l) => l.classList.toggle('hidden', !custom || !who.includes(l.dataset.for)));
+    const prev = el.querySelector('[data-shprev]');
+    let ok = true, msg;
+    if (!count) msg = '<span class="muted">Enter how many were shared.</span>';
+    else if (who.length < 2) { ok = false; msg = '<span style="color:var(--warn)">Tick at least 2 people.</span>'; }
+    else if (!custom) msg = `${num(count)} ÷ ${who.length} = <b>${num(Math.floor((count / who.length) * 100) / 100)} each</b>`;
+    else {
+      const sum = who.reduce((x, u) => x + Number(el.querySelector(`[data-shs="${u}"]`).value || 0), 0);
+      ok = Math.abs(sum - count) < 0.011;
+      msg = ok ? `Shares add up to <b>${num(sum)}</b> ✓` : `<span style="color:var(--bad)">Shares add up to ${num(sum)} — must be ${num(count)}</span>`;
+    }
+    el.dataset.ok = ok ? '1' : '0';
+    prev.innerHTML = msg;
+    recalc();
+  };
+  el.querySelectorAll('input, select').forEach((i) => i.addEventListener('input', refresh));
+  el.querySelectorAll('select, [type=checkbox]').forEach((i) => i.addEventListener('change', refresh));
+  el.querySelector('[data-shdel]').onclick = () => { el.remove(); recalc(); };
+  refresh();
+}
+function readShared(f) {
+  const out = [];
+  for (const el of f.querySelectorAll('.sh-entry')) {
+    const count = Number(el.querySelector('[data-shc]').value || 0);
+    if (!count) continue;
+    if (el.dataset.ok !== '1') throw new Error('Fix the shared work entry (tick 2+ people, shares must add up)');
+    const custom = el.querySelector('[data-shsplit]').value === 'custom';
+    const people = [...el.querySelectorAll('[data-shp]:checked')].map((c) => ({ username: c.dataset.shp, ...(custom ? { share: Number(el.querySelector(`[data-shs="${c.dataset.shp}"]`).value || 0) } : {}) }));
+    out.push({ count, people });
+  }
+  return out;
+}
+function updateDayTotal(f, p) {
+  const own = [...f.querySelectorAll('[data-user]:not([data-user=admin])')].reduce((x, i) => x + Number(i.value || 0), 0);
+  const shared = [...f.querySelectorAll('.sh-entry [data-shc]')].reduce((x, i) => x + Number(i.value || 0), 0);
+  const adm = Number(f.querySelector('[data-user=admin]')?.value || 0);
+  const inclAdm = f.querySelector('[data-incl]')?.checked;
+  const total = own + shared + (inclAdm ? adm : 0);
+  f.querySelector('[data-daytotal]').innerHTML = `<div class="row between"><span>Day total for team</span><b>${num(total)} / ${num(p.teamTarget)} ${esc(p.unit)}</b></div>
+    <div class="small muted">Individual ${num(own)} + shared ${num(shared)}${adm ? ` + admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>`;
+}
+
 /* ---------------- Daily report (image + text for group chat) ---------------- */
 function reportText(r) {
   const lines = [`*${S.settings.companyName} – Daily work report*`, `📅 ${fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`];
   for (const p of r.projects) {
     lines.push('', `*${p.name}* (team target ${num(p.teamTarget)} ${p.unit})`);
     for (const m of p.members.filter((x) => !x.notOnProject)) lines.push(`• ${m.name}: ${m.offDay ? 'off' : m.onLeave ? 'leave' : `${num(m.done || 0)} / ${num(m.target)} (${pctText(m.done || 0, m.target)})`}`);
+    for (const e of p.shared || []) lines.push(`• Shared ${num(e.count)}: ${e.people.map((x) => `${x.name} ${num(x.share)}`).join(', ')}`);
     if (p.adminDone) lines.push(`• Admin: ${num(p.adminDone)}${p.includeAdmin ? '' : ' (not in team total)'}`);
     lines.push(`*Total: ${num(p.teamDone)} / ${num(p.teamTarget)} (${pctText(p.teamDone, p.teamTarget)})*`, `Month so far: ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}`);
   }
@@ -941,7 +1029,7 @@ function reportCanvas(r) {
     };
     for (const m of p.members.filter((x) => !x.notOnProject)) {
       if (m.offDay || m.onLeave) row(m.name, m.offDay ? 'Off day' : 'On leave', '', 0, 0, true);
-      else row(m.name, `${num(m.done || 0)} / ${num(m.target)}`, pctText(m.done || 0, m.target), m.done || 0, m.target);
+      else row(m.name, `${num(m.done || 0)} / ${num(m.target)}`, `${pctText(m.done || 0, m.target)}${m.sharedPart ? ` · incl. ${num(m.sharedPart)} shared` : ''}`, m.done || 0, m.target);
     }
     if (p.adminDone) row('Admin', num(p.adminDone), p.includeAdmin ? 'counted in team total' : 'not in team total', 0, 0, true);
     y += cardH + 40;

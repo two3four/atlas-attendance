@@ -207,3 +207,9 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .hidden-money { letter-spacing: .05em; color: var(--muted); font-weight: 600; }
 .money-bar { margin-top: .75rem; padding: .5rem .65rem; border-radius: 10px; background: var(--bg); gap: .5rem; }
 .alert-actions { display: grid; grid-template-columns: 1fr 1fr auto; gap: .4rem; margin-top: .5rem; }
+.shared-box { margin-top: .8rem; padding: .7rem; border: 1px dashed var(--brand); border-radius: 12px; background: #f7fbfa; }
+.sh-entry { margin-top: .6rem; padding: .6rem; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.sh-custom { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .4rem; margin-top: .4rem; }
+.sh-share { display: flex; align-items: center; gap: .35rem; margin: 0; font-weight: 500; font-size: .85rem; }
+.sh-share span { flex: 1; } .sh-share input { width: 4.5rem; padding: .35rem .4rem; }
+.day-total { margin-top: .8rem; padding: .6rem .7rem; background: var(--brand-soft); border-radius: 10px; }
