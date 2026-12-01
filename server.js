@@ -106,7 +106,9 @@ function migrate(state) {
   state.projectsInit = true;
   if (state.settings.alertAfterMinutes === undefined) state.settings.alertAfterMinutes = 30;
   if (state.settings.workReminderMinutes === undefined) state.settings.workReminderMinutes = 60;
-  if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {}; // "projectId|date" -> last save time
+  if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {};
+  if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
+  if (!state.pushLog || typeof state.pushLog !== 'object') state.pushLog = {}; // sent notifications (no repeats) // "projectId|date" -> last save time
   if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
   if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
   // One-time shift setup requested by the admin (Dec 2026). Runs once; later edits in the portal are kept.
@@ -728,6 +730,97 @@ function computeMonth(u, month, now = Date.now()) {
 const round2 = (n) => Math.round(n * 100) / 100;
 
 /* ------------------------------------------------------------------ */
+/* Phone / browser push notifications                                   */
+/* ------------------------------------------------------------------ */
+// Keys are created once and kept in the database, so nothing needs to be configured on the host.
+function pushSetup() {
+  if (!db.vapid) {
+    const { publicKey, privateKey } = require('web-push').generateVAPIDKeys();
+    db.vapid = { publicKey, privateKey };
+  }
+  if (!db.cronKey) db.cronKey = crypto.randomBytes(18).toString('hex');
+  return db.vapid;
+}
+/** Send a notification to every registered phone/browser of the given users. */
+async function pushTo(usernames, payload) {
+  if (!db.vapid || !db.pushSubs?.length) return 0;
+  const webpush = require('web-push');
+  const want = new Set(usernames);
+  const subs = db.pushSubs.filter((x) => want.has(x.username));
+  const dead = new Set();
+  let sent = 0;
+  await Promise.allSettled(subs.map(async (x) => {
+    try {
+      await webpush.sendNotification({ endpoint: x.endpoint, keys: x.keys }, JSON.stringify(payload), {
+        vapidDetails: { subject: 'mailto:attendance-portal@example.com', publicKey: db.vapid.publicKey, privateKey: db.vapid.privateKey },
+        TTL: 3600, urgency: 'high', timeout: 8000,
+      });
+      sent++;
+    } catch (e) {
+      if (e.statusCode === 404 || e.statusCode === 410) dead.add(x.endpoint); // phone unsubscribed / app removed
+      else console.error('push failed:', e.statusCode || e.message);
+    }
+  }));
+  if (dead.size) db.pushSubs = db.pushSubs.filter((x) => !dead.has(x.endpoint));
+  return sent;
+}
+const adminNames = () => db.users.filter((u) => u.role === 'admin').map((u) => u.username);
+/** Send once per key (the key encodes person/day/hour so the timer can run as often as it likes). */
+async function pushOnce(key, usernames, payload, now) {
+  if (db.pushLog[key]) return 0;
+  db.pushLog[key] = now;
+  return pushTo(usernames, payload);
+}
+/** Staff member is not to be disturbed that day: off day, holiday, approved leave, not started yet. */
+const quietDay = (u, date) => date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
+
+/** Timed notifications. Called every few minutes by an outside timer (see Settings → Notifications). */
+async function runNotifications(now = Date.now()) {
+  const s = db.settings;
+  let sent = 0;
+  for (const u of db.users) {
+    if (u.role !== 'user' || !u.active) continue;
+    const date = shiftDateFor(u, now);
+    if (quietDay(u, date)) continue; // nothing on leave / off days
+    const { start, end } = shiftBounds(u, date);
+    const rec = db.attendance[recKey(u.username, date)] || {};
+    const id = `${u.username}|${date}`;
+    const T = (ts) => fmtClock(ts);
+    if (!rec.in && now >= start - 15 * 60000 && now < start)
+      sent += await pushOnce(`pre|${id}`, [u.username], { title: 'Shift starts soon', body: `Your shift starts at ${T(start)}. Remember to punch in.`, tag: `pre-${date}`, url: '/' }, now);
+    if (!rec.in && !rec.override && now >= start + (s.alertAfterMinutes ?? 30) * 60000 && now < end)
+      sent += await pushOnce(`late|${id}`, [u.username], { title: "You haven't punched in", body: `Your shift started at ${T(start)}. Please punch in now.`, tag: `late-${date}`, url: '/' }, now);
+    if (rec.in && !rec.out && now < end && s.hourlyReminder !== false) {
+      const hour = Math.floor((now - start) / 3600000);
+      const work = workForDay(u, date).filter((w) => w.target);
+      if (hour >= 1 && work.length) {
+        const body = work.map((w) => `${w.name}: ${w.done ?? 0} done, ${Math.max(0, Math.round((w.target - (w.done || 0)) * 100) / 100)} left of ${w.target}`).join(' · ');
+        sent += await pushOnce(`hour|${id}|${hour}`, [u.username], { title: `${hour}h into your shift`, body, tag: 'hourly', url: '/' }, now);
+      }
+    }
+    if (rec.in && !rec.out && now > end) {
+      const q = Math.floor((now - end) / (15 * 60000));
+      if (q <= 8) sent += await pushOnce(`out|${id}|${q}`, [u.username], { title: 'Your shift has ended', body: `Shift ended at ${T(end)}. Please punch out.`, tag: `out-${date}`, url: '/' }, now);
+    }
+  }
+  // admin
+  const admins = adminNames();
+  for (const a of lateAlerts(now))
+    sent += await pushOnce(`alate|${a.username}|${a.date}`, admins, { title: `${a.name} hasn't punched in`, body: `${a.minutesLate} min late (shift ${a.shiftStart}). Open to mark reminded or on leave.`, tag: `alate-${a.username}`, url: '/' }, now);
+  for (const a of punchOutAlerts(now))
+    sent += await pushOnce(`aout|${a.username}|${a.date}`, admins, { title: `${a.name} forgot to punch out`, body: `Shift ended ${a.shiftEnd}, still punched in.`, tag: `aout-${a.username}`, url: '/' }, now);
+  const wr = workReminder(now);
+  const every = (s.workReminderMinutes ?? 60) * 60000;
+  if (wr && every && now - (db.pushLog.awork || 0) >= every) sent += await pushOnce(`awork|${now}`, admins, { title: 'Time to update daily work', body: `${wr.lastUpdate ? 'Last update ' + Math.floor((now - wr.lastUpdate) / 60000) + ' min ago' : 'Not updated yet'} · working: ${wr.working.join(', ')}`, tag: 'awork', url: '/' }, now);
+  // forget old log entries
+  for (const [k, t] of Object.entries(db.pushLog)) if (now - t > 3 * 86400000) delete db.pushLog[k];
+  if (Object.keys(db.pushLog).some((k) => k.startsWith('awork|') && db.pushLog[k] === now)) db.pushLog.awork = now;
+  db.lastCronRun = now;
+  return sent;
+}
+const fmtClock = (ts) => new Intl.DateTimeFormat('en-US', { timeZone: db.settings.timezone, hour: 'numeric', minute: '2-digit' }).format(ts);
+
+/* ------------------------------------------------------------------ */
 /* HTTP plumbing                                                        */
 /* ------------------------------------------------------------------ */
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -835,6 +928,13 @@ async function api(req, res, url, body) {
       'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`,
     });
   }
+  if (p === '/api/cron') {
+    // Called by an outside timer every few minutes: /api/cron?key=...
+    if (!db.cronKey || url.searchParams.get('key') !== db.cronKey) throw new HttpError(403, 'Bad key');
+    const sent = await runNotifications(now);
+    await saveDb();
+    return send(res, 200, { ok: true, sent, at: new Date(now).toISOString() });
+  }
   if (p === '/api/logout' && m === 'POST') {
     const token = parseCookies(req).sid;
     if (token && db.sessions[token]) { delete db.sessions[token]; await saveDb(); }
@@ -843,6 +943,25 @@ async function api(req, res, url, body) {
 
   const me = currentUser(req);
   if (!me) throw new HttpError(401, 'Please log in');
+
+  if (p === '/api/push/key' && m === 'POST') {
+    const v = pushSetup();
+    await saveDb();
+    return send(res, 200, { publicKey: v.publicKey });
+  }
+  if (p === '/api/push/subscribe' && m === 'POST') {
+    const sub = body.subscription;
+    if (!sub || typeof sub.endpoint !== 'string' || !(/^https:\/\//.test(sub.endpoint) || (process.env.PUSH_TEST === '1' && /^http:\/\/127\.0\.0\.1:/.test(sub.endpoint))) || !sub.keys?.p256dh || !sub.keys?.auth) bad('Bad subscription');
+    db.pushSubs = db.pushSubs.filter((x) => x.endpoint !== sub.endpoint);
+    db.pushSubs.push({ username: me.username, endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, ua: String(req.headers['user-agent'] || '').slice(0, 160), at: now });
+    await saveDb();
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/unsubscribe' && m === 'POST') {
+    db.pushSubs = db.pushSubs.filter((x) => x.endpoint !== body.endpoint);
+    await saveDb();
+    return send(res, 200, { ok: true });
+  }
 
   if (p === '/api/me' && m === 'GET') {
     return send(res, 200, {
@@ -916,6 +1035,7 @@ async function api(req, res, url, body) {
       if (db.leaves.some((l) => l.username === me.username && l.date === date && l.status !== 'rejected')) bad('You already have a leave request for that date');
       const leave = { id: crypto.randomBytes(8).toString('hex'), username: me.username, name: me.name, date, reason, status: 'pending', createdAt: now, decidedAt: null, adminNote: '' };
       db.leaves.push(leave);
+      await pushTo(adminNames(), { title: `Leave request: ${me.name}`, body: `${date} – ${reason}`, tag: `leave-${leave.id}`, url: '/' });
       await saveDb();
       const usedOrPending = db.leaves.filter((l) => l.username === me.username && l.date.startsWith(date.slice(0, 7)) && l.status !== 'rejected').length;
       return send(res, 200, { leave, overQuota: usedOrPending > db.settings.paidLeavesPerMonth });
@@ -1044,6 +1164,7 @@ async function api(req, res, url, body) {
       l.status = body.status;
       l.adminNote = String(body.note || '').slice(0, 300);
       l.decidedAt = now;
+      await pushTo([l.username], { title: `Leave ${l.status}`, body: `Your leave for ${l.date} was ${l.status}.${l.adminNote ? ' Note: ' + l.adminNote : ''}`, tag: `leave-${l.id}`, url: '/' });
       await saveDb();
       return send(res, 200, l);
     }
@@ -1149,6 +1270,11 @@ async function api(req, res, url, body) {
           if (full > typed + 0.001) bad(`${findUser(un)?.name || un} worked on ${Math.round(full * 100) / 100} shared markups but only ${typed} are typed. Type their full count including shared work.`);
         }
       }
+      const touched = new Set();
+      for (const pid of new Set([...body.entries.map((e) => e.projectId), ...Object.keys(sharedOut)]))
+        for (const m2 of projectMembers(pid)) touched.add(`${m2.username}|${pid}`);
+      const before = {};
+      for (const k of touched) { const [un, pid] = k.split('|'); before[k] = doneFor(un, pid, body.date); }
       for (const e of body.entries) {
         const u = e.username === ADMIN_KEY ? { username: ADMIN_KEY, name: 'Admin' } : findUser(e.username);
         if (!u || (u.username !== ADMIN_KEY && u.role !== 'user') || !projectById(e.projectId)) bad('Unknown user or project');
@@ -1164,6 +1290,16 @@ async function api(req, res, url, body) {
       for (const pid of new Set([...body.entries.map((e) => e.projectId), ...Object.keys(sharedOut)])) db.workUpdated[sharedKey(pid, body.date)] = now;
       // keep only recent update times
       for (const k of Object.keys(db.workUpdated)) if (k.split('|')[1] < addDays(todayStr(now), -40)) delete db.workUpdated[k];
+      // tell staff whose credited count changed (not on their leave/off days)
+      for (const k of touched) {
+        const [un, pid] = k.split('|');
+        const after = doneFor(un, pid, body.date);
+        const u = findUser(un);
+        if (after === before[k] || after === null || quietDay(u, body.date)) continue;
+        const w = workForDay(u, body.date, true).find((x) => x.projectId === pid);
+        const shared = w.sharedWith.length ? ` (${w.typed} typed, shared with ${w.sharedWith.flatMap((x) => x.with).join(', ')})` : '';
+        await pushTo([un], { title: `${w.name} count updated`, body: `${after} / ${w.target} ${w.unit}${shared}. Team today ${w.teamDone} / ${w.teamTarget}.`, tag: `count-${pid}`, url: '/' });
+      }
       await saveDb();
       return send(res, 200, { ok: true });
     }
@@ -1245,6 +1381,24 @@ async function api(req, res, url, body) {
       await saveDb();
       return send(res, 200, { ok: true, alerts: lateAlerts(now), outAlerts: punchOutAlerts(now) });
     }
+    if (p === '/api/admin/push/info' && m === 'POST') {
+      pushSetup();
+      await saveDb();
+      const proto = req.headers['x-forwarded-proto'] || 'http';
+      const host = req.headers['x-forwarded-host'] || req.headers.host;
+      const devices = {};
+      for (const x of db.pushSubs) devices[x.username] = (devices[x.username] || 0) + 1;
+      return send(res, 200, {
+        cronUrl: `${proto}://${host}/api/cron?key=${db.cronKey}`, lastCronRun: db.lastCronRun || null,
+        people: db.users.map((u) => ({ username: u.username, name: u.name, role: u.role, devices: devices[u.username] || 0 })),
+      });
+    }
+    if (p === '/api/admin/push/test' && m === 'POST') {
+      const to = body.username ? [body.username] : [me.username];
+      const n = await pushTo(to, { title: 'Test notification', body: 'Notifications are working on this phone.', tag: 'test', url: '/' });
+      await saveDb();
+      return send(res, 200, { sent: n });
+    }
     if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, db.settings);
     if (p === '/api/admin/settings' && m === 'PUT') {
       const s = db.settings;
@@ -1302,7 +1456,7 @@ async function handle(req, res) {
         if (new URL(req.headers.origin).host !== host) throw new HttpError(403, 'Bad origin');
       }
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
-      if (SERVERLESS) await withDb(req.method !== 'GET', () => api(req, res, url, body));
+      if (SERVERLESS) await withDb(req.method !== 'GET' || url.pathname === '/api/cron', () => api(req, res, url, body));
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);
   } catch (e) {
@@ -1317,7 +1471,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

@@ -177,6 +177,7 @@ function renderLogin() {
   };
 }
 async function logout() {
+  try { const sub = await getPushSub(); if (sub) { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); } } catch {}
   try { await api('/api/logout', { method: 'POST' }); } catch {}
   S.me = null; renderLogin();
 }
@@ -200,6 +201,81 @@ function renderShell() {
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; renderShell(); });
   renderView();
   startReminders();
+  swReg(); // keep the background worker installed/updated on every visit
+  setTimeout(askForNotifications, 1200);
+}
+
+/* =================================================================== */
+/* PHONE NOTIFICATIONS (web push)                                       */
+/* =================================================================== */
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+async function swReg() {
+  if (!('serviceWorker' in navigator)) return null;
+  try { return await navigator.serviceWorker.register('/sw.js'); } catch { return null; }
+}
+async function getPushSub() {
+  const reg = await swReg();
+  return reg && reg.pushManager ? reg.pushManager.getSubscription() : null;
+}
+const b64ToBytes = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, (c) => c.charCodeAt(0)); };
+/** Ask permission (must be called from a tap) and register this phone with the server. */
+async function enablePush() {
+  if (!pushSupported()) throw new Error('This browser cannot receive notifications');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error(perm === 'denied' ? 'Notifications are blocked — allow them in the browser settings for this site' : 'Notifications were not allowed');
+  const reg = await swReg();
+  await navigator.serviceWorker.ready;
+  const { publicKey } = await api('/api/push/key', { method: 'POST' });
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+  await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+  return true;
+}
+/** Is this phone registered for notifications? (re-sends the subscription so the server always has it) */
+async function pushStatus() {
+  if (!pushSupported()) return isIOS() && !isStandalone() ? 'ios-home' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  if (Notification.permission !== 'granted') return 'ask';
+  const sub = await getPushSub();
+  if (!sub) return 'ask';
+  try { await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } }); } catch {}
+  return 'on';
+}
+async function askForNotifications(force = false) {
+  if (!S.me) return;
+  const st = await pushStatus();
+  if (st === 'on' || st === 'unsupported') return;
+  let later = false; try { later = sessionStorage.getItem('notifLater') === '1'; } catch {}
+  if (later && !force) return;
+  if (modalOpen() && !force) { setTimeout(askForNotifications, 5000); return; }
+  const who = S.me.role === 'admin'
+    ? 'late punch-ins, forgotten punch-outs, leave requests and reminders to update daily work'
+    : 'your shift start, punch-in/out reminders, hourly work progress, count updates and leave decisions (nothing on your leave or off days)';
+  openModal(`
+    <h2>🔔 Turn on notifications</h2>
+    <p>Get alerts on this phone even when the portal is closed: ${who}.</p>
+    ${st === 'ios-home' ? `<div class="notice warn">On iPhone: tap <b>Share</b> <span aria-hidden="true">⎋</span> → <b>Add to Home Screen</b>, then open the portal from the home-screen icon and tap Allow there.</div>`
+      : st === 'denied' ? `<div class="notice bad">Notifications are blocked for this site. Open the browser's site settings (🔒 next to the address) → Notifications → <b>Allow</b>, then reload.</div>`
+      : '<p class="small muted">Tap <b>Allow</b> below, then <b>Allow</b> again when the phone asks.</p>'}
+    <div class="error" id="nErr"></div>
+    <div class="grid">
+      ${st === 'ask' ? '<button id="nAllow">Allow notifications</button>' : ''}
+      <button class="ghost" id="nLater">Later</button>
+    </div>`, (m) => {
+    m.querySelector('#nLater').onclick = () => { try { sessionStorage.setItem('notifLater', '1'); } catch {} closeModal(); };
+    m.querySelector('#nAllow')?.addEventListener('click', (e) => withBtn(e.target, async () => {
+      try { await enablePush(); closeModal(); toast('🔔 Notifications are on for this phone'); if (S.tab === 'account' || S.tab === 'settings') renderView(); }
+      catch (err) { m.querySelector('#nErr').textContent = err.message; }
+    }));
+  }, 'notif');
+}
+async function notifCard() {
+  const st = await pushStatus();
+  const label = { on: '✅ On for this phone', ask: 'Off', denied: '⛔ Blocked in browser settings', 'ios-home': 'iPhone: add to Home Screen first', unsupported: 'Not supported in this browser' }[st];
+  return `<div class="card"><h2>🔔 Notifications</h2><div class="row between"><span>${label}</span>
+    ${st === 'on' ? '' : '<button class="sm" data-notif>Turn on</button>'}</div></div>`;
 }
 
 /* =================================================================== */
@@ -561,8 +637,10 @@ async function accountView(v) {
       <div class="muted">Username: <b>${esc(S.me.username)}</b></div>
       ${S.me.role === 'user' && S.me.schedule ? `<h3 style="margin-top:.8rem">My weekly schedule</h3><ul class="list">${ORDER.map((i) => `<li class="row between" style="padding:.4rem 0"><b>${WD[i]}</b><span class="${S.me.schedule[i].on ? '' : 'muted'}">${S.me.schedule[i].on ? `${shiftText(S.me.schedule[i])} · ${shiftHours(S.me.schedule[i])}` : 'Off'}</span></li>`).join('')}</ul>` : ''}
     </div>
+    ${await notifCard()}
     ${passwordCard()}
     <button class="secondary block" id="lo">Log out</button>`;
+  v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
   bindPasswordCard(v);
   document.getElementById('lo').onclick = logout;
 }
@@ -1259,8 +1337,26 @@ function resetDay(u, date) {
 }
 
 async function adminSettings(v) {
-  const s = await api('/api/admin/settings');
+  const [s, pi, mine] = await Promise.all([api('/api/admin/settings'), api('/api/admin/push/info', { method: 'POST' }), notifCard()]);
+  const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
   v.innerHTML = `
+    ${mine}
+    <div class="card"><h2>📲 Phone notifications – setup</h2>
+      <p class="small" style="margin-top:0">Everyone is asked to allow notifications when they open the portal. Devices turned on:</p>
+      <ul class="list">${pi.people.map((p) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(p.name)}</b>${p.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</span>
+        <span class="row" style="gap:.4rem">${p.devices ? `<span class="pill present">${p.devices} device${p.devices > 1 ? 's' : ''}</span><button class="ghost sm" data-test="${esc(p.username)}">Test</button>` : '<span class="pill absent">not on</span>'}</span></li>`).join('')}</ul>
+      <h3 style="margin-top:1rem">Timer (needed for shift reminders)</h3>
+      <div class="notice ${ranAgo !== null && ranAgo < 15 ? 'ok' : 'warn'}">${ranAgo === null ? 'The timer has <b>never run</b> yet — set it up below.' : ranAgo < 15 ? `✅ Timer last ran ${ranAgo} min ago.` : `⚠ Timer last ran ${ranAgo} min ago — check it is still on.`}</div>
+      <p class="small">Leave requests, approvals and count updates are sent instantly. Shift reminders need a free timer to open this link every 5 minutes:</p>
+      <div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="cronUrl" readonly value="${esc(pi.cronUrl)}" style="font-size:.8rem"><button class="secondary sm" id="copyCron">Copy</button></div>
+      <ol class="small" style="padding-left:1.2rem">
+        <li>Open <b>cron-job.org</b> and create a free account.</li>
+        <li><b>Create cronjob</b> → paste the link above in <b>URL</b>.</li>
+        <li>Schedule: <b>every 5 minutes</b> → <b>Create</b>.</li>
+      </ol>
+      <p class="small muted">Keep this link private: it contains a secret key.</p>
+    </div>
+    <div class="card"><h2>Attendance rules</h2>
     <div class="card"><h2>Attendance rules</h2>
       <form id="setForm"><div class="fields">
         <div class="full"><label>Company name</label><input name="companyName" value="${esc(s.companyName)}"></div>
@@ -1285,6 +1381,9 @@ async function adminSettings(v) {
       </form>
     </div>
     ${passwordCard()}`;
+  v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
+  v.querySelector('#copyCron').onclick = async () => { try { await navigator.clipboard.writeText(pi.cronUrl); toast('Link copied'); } catch { v.querySelector('#cronUrl').select(); } };
+  v.querySelectorAll('[data-test]').forEach((b) => b.onclick = () => withBtn(b, async () => { const r = await api('/api/admin/push/test', { method: 'POST', body: { username: b.dataset.test } }); toast(r.sent ? `Test sent to ${r.sent} device(s)` : 'Could not reach that device'); }));
   const f = v.querySelector('#setForm');
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
     const d = formData(f);
