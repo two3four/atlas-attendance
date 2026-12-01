@@ -213,3 +213,6 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .sh-share { display: flex; align-items: center; gap: .35rem; margin: 0; font-weight: 500; font-size: .85rem; }
 .sh-share span { flex: 1; } .sh-share input { width: 4.5rem; padding: .35rem .4rem; }
 .day-total { margin-top: .8rem; padding: .6rem .7rem; background: var(--brand-soft); border-radius: 10px; }
+.proj-pick { margin-top: .2rem; }
+.chip-btn { padding: .45rem .8rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--text); font-weight: 600; font-size: .9rem; }
+.chip-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; }

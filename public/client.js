@@ -816,7 +816,9 @@ function addDaysStr(d, n) { const [y, m, dd] = d.split('-').map(Number); return 
 
 async function adminMarkups(v) {
   S.markDate = S.markDate || todayLocal();
-  const [r, projects] = await Promise.all([api('/api/admin/production?date=' + S.markDate), api('/api/admin/projects')]);
+  const r = await api('/api/admin/production?date=' + S.markDate);
+  const sel = r.projects.find((p) => p.id === S.markProj) || r.projects[0];
+  if (sel) S.markProj = sel.id;
   v.innerHTML = `
     <div class="card">
       <div class="row between"><h2>Daily work entry</h2>
@@ -825,10 +827,12 @@ async function adminMarkups(v) {
           <input type="date" id="mdate" value="${esc(S.markDate)}" max="${esc(r.today)}" style="width:auto;padding:.4rem .5rem">
           <button class="secondary sm" data-dd="1" aria-label="Next day" ${S.markDate >= r.today ? 'disabled' : ''}>›</button>
         </div></div>
-      <div class="small muted">Enter how many each person completed on <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>, then tap Save.</div>
+      ${r.projects.length > 1 ? `<label style="margin-top:.6rem">Project</label>
+      <div class="chips proj-pick">${r.projects.map((p) => `<button type="button" class="chip-btn ${p.id === sel.id ? 'on' : ''}" data-pickproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+      <div class="small muted" style="margin-top:.5rem">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
-    ${r.projects.length ? r.projects.map((p) => `
+    ${r.projects.length ? [sel].map((p) => `
     <form class="card prod" data-pid="${esc(p.id)}">
       <div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
       ${progress(p.teamDone, p.teamTarget)}
@@ -839,12 +843,12 @@ async function adminMarkups(v) {
             <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
-          <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} own ${esc(p.unit)}">
-          ${m.sharedPart ? `<div class="small" style="grid-column:1/-1;margin-top:-.3rem">Own ${num(m.own || 0)} + shared ${num(m.sharedPart)} = <b>${num(m.done)}</b></div>` : ''}
+          <input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} total ${esc(p.unit)}">
+          <div class="small" data-detail="${esc(m.username)}" style="grid-column:1/-1;margin-top:-.3rem"></div>
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       ${p.members.length >= 2 ? `<div class="shared-box">
         <div class="row between"><b>🤝 Shared work</b><button type="button" class="secondary sm" data-addsh>+ Add shared</button></div>
-        <div class="small muted">Work done together by 2 or more people. It counts <b>once</b> in the team total and is split between them.</div>
+        <div class="small muted">Markups done together by 2 or more people. They are already in the counts typed above — this records who shared them and splits them, e.g. Gull 5 = 4 own + 1 shared.</div>
         <div class="sh-list">${p.shared.map((e) => sharedEntryHtml(p, e)).join('')}</div>
       </div>` : ''}
       <div class="prod-row admin-row">
@@ -855,14 +859,25 @@ async function adminMarkups(v) {
       </div>
       <div class="day-total" data-daytotal></div>
       <button class="block saveprod" style="margin-top:.7rem">Confirm &amp; save day</button>
+      <button type="button" class="ghost block" data-resetday style="color:var(--bad);margin-top:.3rem">Reset this day for ${esc(p.name)}</button>
     </form>`).join('') : '<div class="card"><p class="muted">No active projects. Add one below.</p></div>'}
     <div class="card row between"><span class="small muted">Add projects, set targets and assign people in the Projects tab.</span><button class="secondary sm" id="goProj">Projects →</button></div>
 `;
   v.querySelector('#mdate').onchange = (e) => { if (e.target.value) { S.markDate = e.target.value; renderView(); } };
   v.querySelectorAll('[data-dd]').forEach((b) => b.onclick = () => { S.markDate = addDaysStr(S.markDate, Number(b.dataset.dd)); renderView(); });
+  v.querySelectorAll('[data-pickproj]').forEach((b) => b.onclick = () => { S.markProj = b.dataset.pickproj; renderView(); });
   v.querySelectorAll('form.prod').forEach((f) => {
     const p = r.projects.find((x) => x.id === f.dataset.pid);
     const recalc = () => updateDayTotal(f, p);
+    f.querySelector('[data-resetday]').onclick = () => openModal(`<h2>Reset ${esc(p.name)} for ${esc(fmtDate(S.markDate))}?</h2>
+      <p>This clears everyone's count, the admin's count and all shared work for this project on this day.</p>
+      <div class="row"><button class="secondary" id="no" style="flex:1">Cancel</button><button class="danger" id="yes" style="flex:1">Reset day</button></div>`, (m) => {
+      m.querySelector('#no').onclick = closeModal;
+      m.querySelector('#yes').onclick = (e) => withBtn(e.target, async () => {
+        await api('/api/admin/production', { method: 'PUT', body: { date: S.markDate, reset: p.id } });
+        closeModal(); toast('Day reset'); renderView();
+      });
+    });
     f.querySelectorAll('.sh-entry').forEach((el) => bindSharedEntry(el, p, recalc));
     f.querySelector('[data-addsh]')?.addEventListener('click', () => {
       const list = f.querySelector('.sh-list');
@@ -885,9 +900,11 @@ async function adminMarkups(v) {
   });
   v.querySelector('#goProj').onclick = () => { S.tab = 'projects'; renderShell(); };
   v.querySelectorAll('[data-incl]').forEach((c) => c.onchange = async () => {
-    c.disabled = true;
-    try { await api('/api/admin/projects/' + c.dataset.incl, { method: 'PUT', body: { includeAdmin: c.checked } }); toast(c.checked ? "Admin's work now counts in team total" : "Admin's work not counted in team total"); renderView(); }
-    catch (e) { toast(e.message, true); c.checked = !c.checked; c.disabled = false; }
+    // save the setting quietly and update the totals in place (typed numbers are kept)
+    const f = c.closest('form'); const p = r.projects.find((x) => x.id === c.dataset.incl);
+    p.includeAdmin = c.checked; updateDayTotal(f, p);
+    try { await api('/api/admin/projects/' + c.dataset.incl, { method: 'PUT', body: { includeAdmin: c.checked } }); toast(c.checked ? "Admin's work counts in team total" : "Admin's work not counted in team total"); }
+    catch (e) { toast(e.message, true); c.checked = !c.checked; p.includeAdmin = c.checked; updateDayTotal(f, p); }
   });
   v.querySelector('#shareRep')?.addEventListener('click', () => shareReport(r));
 }
@@ -972,14 +989,39 @@ function readShared(f) {
   }
   return out;
 }
+/** Each person's share of the shared entries currently in the form. */
+function formShares(f) {
+  const per = {};
+  for (const el of f.querySelectorAll('.sh-entry')) {
+    const count = Number(el.querySelector('[data-shc]').value || 0);
+    const who = [...el.querySelectorAll('[data-shp]:checked')].map((c) => c.dataset.shp);
+    if (!count || who.length < 2) continue;
+    const custom = el.querySelector('[data-shsplit]').value === 'custom';
+    for (const u of who) per[u] = (per[u] || 0) + (custom ? Number(el.querySelector(`[data-shs="${u}"]`).value || 0) : count / who.length);
+  }
+  return per;
+}
 function updateDayTotal(f, p) {
-  const own = [...f.querySelectorAll('[data-user]:not([data-user=admin])')].reduce((x, i) => x + Number(i.value || 0), 0);
+  const typed = [...f.querySelectorAll('[data-user]:not([data-user=admin])')];
+  const people = typed.reduce((x, i) => x + Number(i.value || 0), 0);
   const shared = [...f.querySelectorAll('.sh-entry [data-shc]')].reduce((x, i) => x + Number(i.value || 0), 0);
   const adm = Number(f.querySelector('[data-user=admin]')?.value || 0);
   const inclAdm = f.querySelector('[data-incl]')?.checked;
-  const total = own + shared + (inclAdm ? adm : 0);
-  f.querySelector('[data-daytotal]').innerHTML = `<div class="row between"><span>Day total for team</span><b>${num(total)} / ${num(p.teamTarget)} ${esc(p.unit)}</b></div>
-    <div class="small muted">Individual ${num(own)} + shared ${num(shared)}${adm ? ` + admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>`;
+  const total = people + (inclAdm ? adm : 0);
+  const per = formShares(f);
+  let problem = false;
+  for (const i of typed) {
+    const u = i.dataset.user; const t = Number(i.value || 0); const sh = Math.round((per[u] || 0) * 100) / 100;
+    const box = f.querySelector(`[data-detail="${u}"]`);
+    if (!box) continue;
+    if (!sh) { box.innerHTML = ''; continue; }
+    if (sh > t + 0.001) { problem = true; box.innerHTML = `<span style="color:var(--bad)">Shared part ${num(sh)} is more than the ${num(t)} typed — type the full count incl. shared</span>`; }
+    else box.innerHTML = `<b>${num(t)}</b> = ${num(Math.round((t - sh) * 100) / 100)} own + ${num(sh)} shared`;
+  }
+  f.querySelector('[data-daytotal]').innerHTML = `<div class="row between"><span>Team total</span><b>${num(total)} / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(total, p.teamTarget)}</b></div>
+    <div class="small muted">Staff ${num(people)}${shared ? ` (of which ${num(shared)} shared)` : ''}${adm ? ` · admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>
+    ${problem ? '<div class="small" style="color:var(--bad)">Fix the red line above before saving.</div>' : ''}`;
+  f.querySelector('.saveprod').disabled = problem;
 }
 
 /* ---------------- Daily report (image + text for group chat) ---------------- */

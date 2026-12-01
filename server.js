@@ -460,8 +460,9 @@ function monthlyTargetFor(u, a, month) {
   return ceilUp(monthWorkDays(u, month, a).workWeight);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
-/* Shared work: one piece of work done together by several people. The admin enters the
- * count, who worked on it and each person's share; it is counted once in the team total. */
+/* Shared work: markups done together by several people. The admin types each person's FULL
+ * count (shares already included); a shared entry records which of those were joint and how they
+ * split, so each person's detail reads e.g. "5 = 4 own + 1 shared". It never adds to totals. */
 const sharedKey = (pid, date) => `${pid}|${date}`;
 const sharedFor = (pid, date) => db.shared[sharedKey(pid, date)] || [];
 function sharedShare(username, pid, date) {
@@ -469,12 +470,10 @@ function sharedShare(username, pid, date) {
   for (const e of sharedFor(pid, date)) for (const p of e.people) if (p.username === username) sum += p.share;
   return sum;
 }
-/** Person's total for a day = their own entry + their shares of shared work (null if nothing recorded). */
+/** Person's total for a day = the number the admin typed (shared shares are part of it). */
 function doneFor(username, pid, date) {
-  const own = db.work[workKey(username, pid, date)];
-  const sh = sharedShare(username, pid, date);
-  if (own == null && !sh) return null;
-  return Math.round(((own || 0) + sh) * 100) / 100;
+  const v = db.work[workKey(username, pid, date)];
+  return v == null ? null : v;
 }
 /** Validate shared entries; empty shares are split equally (2 decimals). */
 function validShared(list, pid) {
@@ -1062,6 +1061,13 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/admin/production' && m === 'PUT') {
       if (!isDate(body.date)) bad('Bad date');
+      if (body.reset && projectById(body.reset)) {
+        // clear one project's day: everyone's counts, admin's count and shared entries
+        for (const k of Object.keys(db.work)) { const [, pid, d] = k.split('|'); if (pid === body.reset && d === body.date) delete db.work[k]; }
+        delete db.shared[sharedKey(body.reset, body.date)];
+        await saveDb();
+        return send(res, 200, { ok: true });
+      }
       if (!Array.isArray(body.entries)) bad('No entries');
       // shared work per project: { projectId: [{ count, people: [{ username, share? }] }] } replaces that day's list
       const sharedIn = body.shared && typeof body.shared === 'object' ? body.shared : {};
@@ -1069,6 +1075,16 @@ async function api(req, res, url, body) {
       for (const [pid, list] of Object.entries(sharedIn)) {
         if (!projectById(pid)) bad('Unknown project');
         sharedOut[pid] = validShared(list, pid);
+      }
+      // check first (nothing is changed if this fails): a person's shared part can't exceed their typed total
+      for (const [pid, list] of Object.entries(sharedOut)) {
+        const per = {};
+        for (const e of list) for (const x of e.people) per[x.username] = (per[x.username] || 0) + x.share;
+        for (const [un, sh] of Object.entries(per)) {
+          const inBody = body.entries.find((e) => e.username === un && e.projectId === pid);
+          const typed = inBody ? Number(inBody.done) || 0 : db.work[workKey(un, pid, body.date)] || 0;
+          if (sh > typed + 0.001) bad(`${findUser(un)?.name || un}'s shared part (${Math.round(sh * 100) / 100}) is more than their total (${typed}). Type their full count including shared work.`);
+        }
       }
       for (const e of body.entries) {
         const u = e.username === ADMIN_KEY ? { username: ADMIN_KEY, name: 'Admin' } : findUser(e.username);

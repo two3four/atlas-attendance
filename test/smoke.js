@@ -119,21 +119,24 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] })).status, 200);
   prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
   assert.equal(prod.d.projects[0].teamDone, 170);
-  // Shared work: 3 markups by usman+gull+hamza split equally, 3 more usman 2 / gull 1 -> team counts 6 once
+  // Shared work: typed counts already include shares; shared entry only records the split
   {
-    const sh = await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [
-      { count: 3, people: [{ username: 'usman' }, { username: 'gull' }, { username: 'hamza' }] },
-      { count: 3, people: [{ username: 'usman', share: 2 }, { username: 'gull', share: 1 }] }] } });
-    assert.equal(sh.status, 200);
-    const pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
-    const mU = pp.members.find((x) => x.username === 'usman'), mG = pp.members.find((x) => x.username === 'gull');
-    assert.equal(mU.own, 90); assert.equal(mU.sharedPart, 3); assert.equal(mU.done, 93);
-    assert.equal(mG.done, 82); // 80 + 1 + 1
-    assert.equal(pp.sharedTotal, 6); assert.equal(pp.teamDone, 176, '170 own + 6 shared counted once');
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 5 }, { username: 'gull', projectId: 'markups', done: 5 }, { username: 'hamza', projectId: 'markups', done: 2 }], shared: { markups: [{ count: 2, people: [{ username: 'usman' }, { username: 'gull' }] }] } });
+    let pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    const mU = pp.members.find((x) => x.username === 'usman');
+    assert.equal(mU.done, 5); assert.equal(mU.sharedPart, 1);
+    assert.equal(pp.teamDone, 12, '5 + 5 + 2, shared not added again');
+    // 3 shared -> 1.5 each, total still 12
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 3, people: [{ username: 'usman' }, { username: 'gull' }] }] } });
+    pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    assert.equal(pp.members.find((x) => x.username === 'gull').sharedPart, 1.5); assert.equal(pp.teamDone, 12);
     assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 3, people: [{ username: 'usman', share: 2 }, { username: 'gull', share: 2 }] }] } })).status, 400, 'shares must add up');
-    assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 3, people: [{ username: 'usman' }] }] } })).status, 400, 'needs 2+ people');
-    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [] } });
-    assert.equal((await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].teamDone, 170);
+    assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 12, people: [{ username: 'usman' }, { username: 'hamza' }] }] } })).status, 400, 'share bigger than typed total');
+    // reset the day for this project
+    assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, reset: 'markups' })).status, 200);
+    pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    assert.equal(pp.teamDone, 0); assert.equal(pp.shared.length, 0);
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] });
   }
   // admin's own markups: counted in team total only when the project allows it
   assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'admin', projectId: 'markups', done: 30 }] })).status, 200);
