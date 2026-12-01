@@ -72,6 +72,7 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
   * *Team target per day* – shared: (team target − custom targets) ÷ people on auto.
   * *Per person, per hour* – rate × that day's shift hours (e.g. 12 tasks/h × 8 h = 96).
 * **Project days:** for each person, choose which weekdays they work on each project (e.g. Saturday only on one project). Other days have no target on that project.
+* All targets are **whole numbers rounded up**, so shares always reach the team target (e.g. 350 ÷ 3 = 117 each = 351). The Projects tab shows the split for each project.
 * Off days and holidays have no target.
 * **Leave catch-up:** approved leave days have target 0 but the monthly target stays the same; it is spread over the person's other working days
   (daily target = monthly target ÷ working days not on leave).

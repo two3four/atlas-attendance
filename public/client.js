@@ -692,6 +692,20 @@ async function adminMarkups(v) {
   v.querySelector('#shareRep')?.addEventListener('click', () => shareReport(r));
 }
 
+/** Explains how the team target is shared, e.g. "350 ÷ 3 people = 117 each (team total 351)". */
+function splitLine(p) {
+  const n = p.members.length;
+  if (!n) return '<div class="notice warn small" style="margin:.5rem 0 0">No one is assigned to this project yet.</div>';
+  if (p.targetMode === 'hour') return `<div class="notice small" style="margin:.5rem 0 0"><b>${n} ${n === 1 ? 'person' : 'people'}</b> assigned · each gets ${num(p.ratePerHour)} ${esc(p.unit)} × their shift hours (rounded up)</div>`;
+  const custom = p.members.filter((m) => m.dailyTarget != null);
+  const customSum = custom.reduce((x, m) => x + Number(m.dailyTarget), 0);
+  const autoN = n - custom.length;
+  const total = customSum + p.autoDailyTarget * autoN;
+  const calc = custom.length
+    ? `(${num(p.teamDailyTarget)} − ${num(customSum)} custom) ÷ ${autoN} = <b>${num(p.autoDailyTarget)} each</b>`
+    : `${num(p.teamDailyTarget)} ÷ ${autoN} = <b>${num(p.autoDailyTarget)} each</b>`;
+  return `<div class="notice small" style="margin:.5rem 0 0"><b>${n} ${n === 1 ? 'person' : 'people'}</b> assigned · ${autoN ? calc : 'all custom'} · team total per day <b>${num(total)}</b>${total >= p.teamDailyTarget ? ' ✓' : ` <span style="color:var(--bad)">(below ${num(p.teamDailyTarget)})</span>`}</div>`;
+}
 const targetRule = (p) => (p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `team ${num(p.teamDailyTarget)} ${p.unit}/day`);
 /** Mon..Sun toggles for the days a person works on a project. Days off in their schedule are greyed out. */
 function dayChips(days, schedOn) {
@@ -800,6 +814,7 @@ async function adminProjects(v) {
       <div class="row between"><div><h2 style="margin:0">${esc(p.name)} ${p.active ? '' : '<span class="pill off">Paused</span>'}</h2>
         <div class="small muted">${p.targetMode === 'hour' ? `Target <b>${num(p.ratePerHour)} ${esc(p.unit)}/hour</b> per person` : `Daily target <b>${num(p.teamDailyTarget)}</b> ${esc(p.unit)}`} · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b></div></div>
         <button class="secondary sm" data-proj="${esc(p.id)}">Edit</button></div>
+      ${splitLine(p)}
       <div class="small muted" style="margin-top:.3rem">Admin's own ${esc(p.unit)} this month: ${num(p.adminMonthDone)} · ${p.includeAdmin ? 'counted in team total' : 'not counted in team total'}</div>
       <div class="row between small" style="margin-top:.6rem"><span>${esc(fmtMonth(S.month))} progress</span><span><b>${num(p.monthDone)}</b> / ${num(p.monthTarget)} · ${pctText(p.monthDone, p.monthTarget)}</span></div>
       ${progress(p.monthDone, p.monthTarget)}

@@ -359,6 +359,8 @@ const STATUS_LABEL = {
 const projectById = (id) => db.projects.find((p) => p.id === id);
 const workKey = (username, pid, date) => `${username}|${pid}|${date}`;
 const round1 = (n) => Math.round(n * 10) / 10;
+/** Targets are whole numbers, rounded UP so shares always add up to at least the team target. */
+const ceilUp = (n) => Math.max(0, Math.ceil(n - 1e-9));
 /** Active staff assigned to a project. */
 const projectMembers = (pid) => db.users.filter((u) => u.role === 'user' && u.active && (u.projects || []).some((a) => a.projectId === pid));
 /** Share of the team target for people without a custom target:
@@ -371,7 +373,7 @@ function autoDailyTarget(pid) {
     const a = u.projects.find((x) => x.projectId === pid);
     if (a.dailyTarget != null) custom += a.dailyTarget; else auto++;
   }
-  return auto ? round1(Math.max(0, p.teamDailyTarget - custom) / auto) : 0;
+  return auto ? ceilUp(Math.max(0, p.teamDailyTarget - custom) / auto) : 0;
 }
 const onApprovedLeave = (u, date) => db.leaves.some((l) => l.username === u.username && l.date === date && l.status === 'approved');
 /** The person's normal per-day target (before leave catch-up). */
@@ -380,7 +382,7 @@ const onApprovedLeave = (u, date) => db.leaves.some((l) => l.username === u.user
 function baseTargetOn(u, a, date) {
   if (a.dailyTarget != null) return a.dailyTarget;
   const p = projectById(a.projectId);
-  if (p?.targetMode === 'hour') return round1((p.ratePerHour || 0) * shiftMinutes(daySched(u, date)) / 60);
+  if (p?.targetMode === 'hour') return ceilUp((p.ratePerHour || 0) * shiftMinutes(daySched(u, date)) / 60);
   return autoDailyTarget(a.projectId);
 }
 /** Does the person work on this project on that date? (their schedule + the project's days) */
@@ -407,7 +409,7 @@ function dailyTargetFor(u, a, date) {
   if (!available) return 0;
   const monthly = monthlyTargetFor(u, a, month);
   const base = baseTargetOn(u, a, date);
-  return round1(availWeight ? (monthly * base) / availWeight : monthly / available);
+  return ceilUp(availWeight ? (monthly * base) / availWeight : monthly / available);
 }
 /** Share of the project's fixed monthly target for people without a custom monthly target. */
 function autoMonthlyShare(pid) {
@@ -418,14 +420,14 @@ function autoMonthlyShare(pid) {
     const a = u.projects.find((x) => x.projectId === pid);
     if (a.monthlyTarget != null) custom += a.monthlyTarget; else auto++;
   }
-  return auto ? round1(Math.max(0, p.teamMonthlyTarget - custom) / auto) : 0;
+  return auto ? ceilUp(Math.max(0, p.teamMonthlyTarget - custom) / auto) : 0;
 }
 function monthlyTargetFor(u, a, month) {
   if (a.monthlyTarget != null) return a.monthlyTarget;
   const share = autoMonthlyShare(a.projectId);
   if (share != null) return share;
   // leave days still count here, so the month's total does not drop when leave is taken
-  return round1(monthWorkDays(u, month, a).workWeight);
+  return ceilUp(monthWorkDays(u, month, a).workWeight);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
 /** Markups the admin recorded for themselves on a project. */
