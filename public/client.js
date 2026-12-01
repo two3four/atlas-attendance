@@ -274,7 +274,7 @@ async function radioStations(force) {
 function radioEl() {
   if (RADIO.audio) return RADIO.audio;
   const a = new Audio(); a.preload = 'none';
-  const set = (st) => { RADIO.status = st; radioBar(); radioPanelRefresh(); };
+  const set = (st) => { RADIO.status = st; radioBar(); radioPanelRefresh(); S.onRadio?.(); };
   a.addEventListener('playing', () => set('playing'));
   a.addEventListener('waiting', () => set('loading'));
   a.addEventListener('pause', () => { if (RADIO.status !== 'error') set(RADIO.station ? 'paused' : ''); });
@@ -286,9 +286,9 @@ function radioEl() {
   }
   return (RADIO.audio = a);
 }
-function radioPlay(st) {
+function radioPlay(st, groupId = null) {
   const a = radioEl();
-  RADIO.station = st; RADIO.status = 'loading';
+  RADIO.station = st; RADIO.groupId = groupId; RADIO.status = 'loading';
   lsSet('radioLast', st);
   a.src = st.url; a.play().catch(() => {});
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: st.name, artist: 'Pakistan radio · Atlas Geo Mapping', artwork: st.logo ? [{ src: st.logo }] : [{ src: '/icon.svg' }] });
@@ -298,13 +298,13 @@ function radioPlay(st) {
 function radioResume() { if (!RADIO.station) return; const a = radioEl(); a.src = RADIO.station.url; a.play().catch(() => {}); RADIO.status = 'loading'; radioBar(); radioPanelRefresh(); }
 function radioStop() {
   if (RADIO.audio) { RADIO.audio.pause(); RADIO.audio.removeAttribute('src'); RADIO.audio.load(); }
-  RADIO.station = null; RADIO.status = ''; radioBar(); radioPanelRefresh();
+  RADIO.station = null; RADIO.groupId = null; RADIO.status = ''; radioBar(); radioPanelRefresh(); S.onRadio?.();
 }
 function radioToggle() { if (!RADIO.station) return; if (RADIO.status === 'playing' || RADIO.status === 'loading') RADIO.audio.pause(); else radioResume(); }
 // small "now playing" bar above the bottom tabs
 function radioBar() {
   let bar = document.getElementById('radioBar');
-  if (!RADIO.station || !S.me || !isOwner()) { bar?.remove(); document.body.classList.remove('radio-on'); return; }
+  if (!RADIO.station || !S.me) { bar?.remove(); document.body.classList.remove('radio-on'); return; }
   if (!bar) { bar = document.createElement('div'); bar.id = 'radioBar'; bar.className = 'radio-bar'; document.body.appendChild(bar); }
   document.body.classList.add('radio-on');
   const st = RADIO.status, on = st === 'playing' || st === 'loading';
@@ -328,11 +328,12 @@ function radioPanelPaint() {
         <span class="r-name"><b>${esc(x.name)}</b><small>${esc([x.city, x.tags].filter(Boolean).join(' · ') || 'Pakistan')}</small></span>
         <span class="r-state">${cur ? (RADIO.status === 'playing' ? '🔊' : RADIO.status === 'loading' ? '⏳' : RADIO.status === 'error' ? '⚠️' : '⏸') : '▶️'}</span></button>
         <button class="r-fav" data-fav="${x.id}" aria-label="Favourite">${favs.includes(x.id) ? '⭐' : '☆'}</button></div>`; }).join('');
-  m.querySelector('#rNow').innerHTML = RADIO.station ? `Now: <b>${esc(RADIO.station.name)}</b> <button class="ghost sm" id="rStop">⏹ Stop</button>` : '<span class="muted">Tap a station to play. It keeps playing while you use the app.</span>';
+  m.querySelector('#rNow').innerHTML = RADIO.pick ? '<span class="muted">Tap a station to set it for the whole group.</span>' : RADIO.station ? `Now: <b>${esc(RADIO.station.name)}</b> <button class="ghost sm" id="rStop">⏹ Stop</button>` : '<span class="muted">Tap a station to play. It keeps playing while you use the app.</span>';
   m.querySelector('#rStop')?.addEventListener('click', radioStop);
 }
-async function radioPanel() {
-  openModal(`<div class="row between"><h2 style="margin:0">📻 Pakistan radio</h2><button class="ghost sm" id="rClose">Close</button></div>
+async function radioPanel(pick) {
+  RADIO.pick = typeof pick === 'function' ? pick : null;
+  openModal(`<div class="row between"><h2 style="margin:0">📻 ${RADIO.pick ? 'Pick the group station' : 'Pakistan radio'}</h2><button class="ghost sm" id="rClose">Close</button></div>
     <div class="small" id="rNow" style="margin:.5rem 0"></div>
     <div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="rQ" placeholder="Search: FM 100, Lahore, news, music…" value="${esc(RADIO.q || '')}"><button class="secondary sm" id="rRe" title="Refresh list">↻</button></div>
     <div id="rList" class="r-list"></div>`, (m) => {
@@ -344,6 +345,7 @@ async function radioPanel() {
       if (f) { const favs = lsGet('radioFavs', []); const i = favs.indexOf(f.dataset.fav); i >= 0 ? favs.splice(i, 1) : favs.push(f.dataset.fav); lsSet('radioFavs', favs); return radioPanelPaint(); }
       const b = e.target.closest('[data-play]'); if (!b) return;
       const st = RADIO.list.find((x) => x.id === b.dataset.play);
+      if (RADIO.pick) { const f = RADIO.pick; RADIO.pick = null; closeModal(); return f(st); }
       if (RADIO.station?.id === st.id && RADIO.status !== 'error') radioToggle(); else radioPlay(st);
     };
   }, 'radio');
@@ -2326,6 +2328,7 @@ async function chatRoom(v) {
       ${groupDp(g, 40)}
       <div style="flex:1;min-width:0"><b>${esc(g.name)}</b><div class="small muted cl-last">${esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
       ${g.canManage ? '<button class="ghost sm" id="gSet" aria-label="Group settings">⚙️</button>' : ''}
+      <div class="g-radio" id="gRadio"></div>
     </div>
     <div class="chat-msgs" id="msgs"></div>
     <form class="composer" id="comp">
@@ -2343,6 +2346,43 @@ async function chatRoom(v) {
   chatNotifBanner(v);
   v.querySelector('#gSet')?.addEventListener('click', () => groupModal(g));
   const box = v.querySelector('#msgs');
+  // ---- group radio: shared station, "set by", lock (owner/admin)
+  let gr = { station: null, locked: false };
+  const rBox = v.querySelector('#gRadio');
+  const mgr = S.me.role === 'owner' || S.me.role === 'admin';
+  const paintRadio = () => {
+    if (!document.body.contains(rBox)) { S.onRadio = null; return; }
+    const st = gr.station, mine = st && RADIO.groupId === gid && RADIO.station?.url === st.url;
+    const on = mine && (RADIO.status === 'playing' || RADIO.status === 'loading');
+    const canSet = !gr.locked || mgr;
+    rBox.innerHTML = `<span class="gr-ico ${mine && RADIO.status === 'playing' ? 'live' : ''}">📻</span>
+      <div class="gr-txt">${st ? `<b>${esc(st.name)}</b><small>Set by ${esc(st.byName)}${gr.locked ? ` · 🔒 locked by ${esc(gr.lockedByName || '')}` : ''}</small>`
+        : `<b class="muted">Group radio is off</b><small>${gr.locked ? `🔒 locked by ${esc(gr.lockedByName || '')}` : canSet ? 'Pick a station for everyone' : ''}</small>`}</div>
+      ${st ? `<button class="sm ${on ? 'secondary' : ''}" id="grPlay">${on ? (RADIO.status === 'loading' ? '⏳' : '⏸') : '▶️ Listen'}</button>` : ''}
+      ${canSet ? `<button class="ghost sm" id="grSet" title="Change station">${st ? 'Change' : 'Set'}</button>` : ''}
+      ${mgr ? `<button class="ghost sm" id="grLock" title="${gr.locked ? 'Unlock: staff can change it' : 'Lock: only owner/admin can change it'}">${gr.locked ? '🔒' : '🔓'}</button>` : ''}`;
+    rBox.querySelector('#grPlay')?.addEventListener('click', () => { if (on) RADIO.audio.pause(); else radioPlay({ ...st }, gid); });
+    rBox.querySelector('#grSet')?.addEventListener('click', () => radioPanel(async (pickSt) => {
+      try { gr = await api(`/api/chat/groups/${gid}/radio`, { method: 'PUT', body: { station: pickSt } }); radioPlay({ ...gr.station }, gid); paintRadio(); fetchNew(); }
+      catch (err) { toast(err.message, true); }
+    }));
+    rBox.querySelector('#grLock')?.addEventListener('click', async (e) => {
+      try { gr = await api(`/api/chat/groups/${gid}/radio`, { method: 'PUT', body: { locked: !gr.locked } }); paintRadio(); fetchNew(); toast(gr.locked ? '🔒 Only owner/admin can change the group radio now' : '🔓 Group members can change the radio'); }
+      catch (err) { toast(err.message, true); }
+    });
+  };
+  const gotRadio = (nr) => {
+    if (!nr) return;
+    const prev = gr.station; gr = nr;
+    // listening to this group's radio and someone changed/turned it off -> follow along
+    if (RADIO.groupId === gid && prev && RADIO.station) {
+      if (!nr.station) radioStop();
+      else if (nr.station.url !== RADIO.station.url) radioPlay({ ...nr.station }, gid);
+    }
+    paintRadio();
+  };
+  S.onRadio = paintRadio;
+  paintRadio();
   let msgs = await chatDB.msgs(gid);
   const seen = new Set(msgs.map((x) => x.id));
   let reads = [];
@@ -2383,7 +2423,7 @@ async function chatRoom(v) {
       const confirmed = msgs.filter((x) => !x.pending && !x.failed);
       const after = full || !confirmed.length ? 0 : confirmed[confirmed.length - 1].at;
       const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
-      reads = res.reads || reads; updateTicks();
+      reads = res.reads || reads; updateTicks(); gotRadio(res.radio);
       const fresh = res.messages.filter((x) => !seen.has(x.id));
       if (full && res.messages.length) { const ids = new Set(res.messages.map((x) => x.id)); msgs = msgs.filter((x) => !ids.has(x.id)); }
       if (fresh.length || full) {

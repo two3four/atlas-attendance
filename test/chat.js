@@ -77,6 +77,22 @@ const app = require('../server.js');
   assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'x' })).status, 403);
   assert.equal((await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'Markups crew', members: ['usman', 'gull', 'hamza'] })).status, 200);
   assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.groups.length, 2, 'hamza added');
+  // group radio: member sets it, owner locks it, staff blocked while locked, unlock, http links refused
+  const st = { id: 's1', name: 'FM 100', url: 'https://stream.test/fm100', logo: 'javascript:x', city: 'Lahore' };
+  const r1 = await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: st });
+  assert.equal(r1.status, 200); assert.equal(r1.d.station.byName, 'Usman'); assert.equal(r1.d.station.logo, '', 'unsafe logo dropped');
+  assert.equal((await call('admin', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: st })).status, 404, 'admin not in group');
+  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { locked: true })).status, 403, 'staff cannot lock');
+  assert.equal((await call('sidd', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { locked: true })).d.locked, true);
+  const blocked = await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, name: 'Other' } });
+  assert.equal(blocked.status, 403); assert.match(blocked.d.error, /locked by Sidd/);
+  assert.equal((await call('sidd', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, name: 'Radio Pakistan' } })).d.station.byName, 'Sidd');
+  await call('sidd', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { locked: false });
+  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, url: 'http://plain.test/x' } })).status, 400, 'http refused');
+  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}/radio`, { station: { ...st, name: 'City FM' } })).status, 200, 'unlocked again');
+  const grm = await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`);
+  assert.equal(grm.d.radio.station.name, 'City FM'); assert.equal(grm.d.radio.station.byName, 'Gull'); assert.equal(grm.d.radio.locked, false);
+  assert.ok(grm.d.messages.some((x) => x.text === '🔒 locked the group radio'), 'radio changes are posted in the chat');
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));

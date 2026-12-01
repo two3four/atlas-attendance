@@ -1174,6 +1174,8 @@ const chatStore = {
   },
 };
 const canSeeGroup = (g, me) => me.role === 'owner' || g.members.includes(me.username);
+const groupRadio = (g) => ({ station: g.radio ? { ...g.radio, byName: displayName(g.radio.by).split(' (')[0] } : null, locked: !!g.radioLocked,
+  lockedByName: g.radioLocked && g.radioLockedBy ? displayName(g.radioLockedBy).split(' (')[0] : null });
 const canManageGroup = (g, me) => me.role === 'owner' || g.createdBy === me.username;
 const displayName = (un) => { const u = findUser(un); return u ? (u.role === 'owner' ? `${u.name} (Owner)` : u.role === 'admin' ? `${u.name} (Admin)` : u.name) : un; };
 function cleanPhoto(v) {
@@ -1371,7 +1373,7 @@ async function api(req, res, url, body) {
     await saveDb();
     return send(res, 200, g);
   }
-  const cg = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)(\/messages|\/read)?$/);
+  const cg = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)(\/messages|\/read|\/radio)?$/);
   if (cg) {
     const g = db.chatGroups.find((x) => x.id === cg[1]);
     if (!g || !canSeeGroup(g, me)) throw new HttpError(404, 'Group not found');
@@ -1394,6 +1396,37 @@ async function api(req, res, url, body) {
       await saveDb();
       return send(res, 200, { ok: true });
     }
+    // group radio: one shared station per group. Any member may change it unless the owner/admin locked it.
+    if (cg[2] === '/radio' && m === 'PUT') {
+      if (!g.members.includes(me.username) && me.role !== 'owner') throw new HttpError(403, 'Only group members can use the group radio');
+      const mgr = isManager(me);
+      let note = '';
+      if (body.locked !== undefined) {
+        if (!mgr) throw new HttpError(403, 'Only the owner or admin can lock the group radio');
+        g.radioLocked = !!body.locked; g.radioLockedBy = me.username;
+        note = g.radioLocked ? '🔒 locked the group radio' : '🔓 unlocked the group radio';
+      }
+      if (body.station !== undefined) {
+        if (g.radioLocked && !mgr) throw new HttpError(403, `The group radio is locked by ${displayName(g.radioLockedBy).split(' (')[0]}`);
+        if (body.station === null) { g.radio = null; note = '📻 turned the group radio off'; }
+        else {
+          const st = body.station || {};
+          const url = String(st.url || '');
+          if (!/^https:\/\/[^\s"'<>]{4,500}$/.test(url)) bad('This station has no secure link');
+          const name = String(st.name || '').trim().slice(0, 80); if (!name) bad('Station needs a name');
+          const logo = /^https:\/\/[^\s"'<>]{4,500}$/.test(String(st.logo || '')) ? String(st.logo) : '';
+          g.radio = { id: String(st.id || '').slice(0, 64), name, url, logo, city: String(st.city || '').slice(0, 60), by: me.username, at: now };
+          note = `📻 set the group radio to ${name}`;
+        }
+      }
+      if (note) {
+        const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text: note, image: null, imageType: null, at: now, mentions: [] };
+        await chatStore.insert(msg);
+        g.lastAt = now; g.lastText = note; g.lastAuthor = me.username;
+      }
+      await saveDb();
+      return send(res, 200, groupRadio(g));
+    }
     if (cg[2] === '/read' && m === 'POST') {
       db.chatRead[`${me.username}|${g.id}`] = Math.max(db.chatRead[`${me.username}|${g.id}`] || 0, Number(body.at) || now);
       await chatPatch(g.id, null, `${me.username}|${g.id}`, db.chatRead[`${me.username}|${g.id}`]);
@@ -1404,7 +1437,7 @@ async function api(req, res, url, body) {
       const list = await chatStore.list(g.id, after);
       // when each member last read this group -> "seen" ticks and "seen by" lists
       const reads = g.members.map((u) => ({ username: u, name: displayName(u), at: db.chatRead[`${u}|${g.id}`] || 0 }));
-      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), reads, serverTime: now });
+      return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), reads, serverTime: now, radio: groupRadio(g) });
     }
     if (cg[2] === '/messages' && m === 'POST') {
       const text = String(body.text || '').trim().slice(0, 2000);

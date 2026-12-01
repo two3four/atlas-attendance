@@ -453,4 +453,12 @@ body.radio-on main { padding-bottom: 9.5rem; }
 .r-name b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r-name small { color: var(--muted); font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r-fav { background: transparent; border: 0; font-size: 1.2rem; padding: .4rem; color: var(--text); }
-body.in-chat .radio-bar { bottom: auto; top: calc(4.2rem + env(safe-area-inset-top)); }
+
+.chat-head { flex-wrap: wrap; }
+.g-radio { flex-basis: 100%; display: flex; align-items: center; gap: .45rem; padding-top: .45rem; border-top: 1px solid var(--line); }
+body.in-chat .radio-bar { display: none; }
+.g-radio .gr-ico { font-size: 1.3rem; }
+.g-radio .gr-ico.live { animation: rbPulse 1.4s ease-in-out infinite; }
+.g-radio .gr-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.g-radio .gr-txt b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-radio .gr-txt small { color: var(--muted); font-size: .75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
