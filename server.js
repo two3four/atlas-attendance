@@ -105,6 +105,8 @@ function migrate(state) {
   }
   state.projectsInit = true;
   if (state.settings.alertAfterMinutes === undefined) state.settings.alertAfterMinutes = 30;
+  if (state.settings.workReminderMinutes === undefined) state.settings.workReminderMinutes = 60;
+  if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {}; // "projectId|date" -> last save time
   if (state.settings.hourlyReminder === undefined) state.settings.hourlyReminder = true;
   if (!state.alerts || typeof state.alerts !== 'object') state.alerts = {};
   // One-time shift setup requested by the admin (Dec 2026). Runs once; later edits in the portal are kept.
@@ -156,6 +158,7 @@ function seed() {
       startDate: localParts(Date.now(), tz).date,
       graceMinutes: 0,
       alertAfterMinutes: 30,  // admin pop-up when someone hasn't punched in this long after shift start
+      workReminderMinutes: 60, // remind admin to update daily work this often while staff are on shift (0 = off)
       hourlyReminder: true,   // staff pop-up every hour of their shift with work done / left
       paidLeavesPerMonth: 2,
       lateLimit: 3,
@@ -522,11 +525,36 @@ function adminMonthDone(pid, month) {
   for (let i = 1; i <= daysInMonth(month); i++) sum += db.work[workKey(ADMIN_KEY, pid, `${month}-${pad(i)}`)] || 0;
   return sum;
 }
-function workForDay(u, date) {
+/** Team's credited total and target for a project on a day. */
+function teamDay(pid, date) {
+  const p = projectById(pid);
+  let done = 0, target = 0;
+  for (const u of projectMembers(pid)) {
+    const a = u.projects.find((x) => x.projectId === pid);
+    done += doneFor(u.username, pid, date) || 0;
+    target += dailyTargetFor(u, a, date);
+  }
+  if (p?.includeAdmin) done += adminDone(pid, date) || 0;
+  return { done: Math.round(done * 100) / 100, target };
+}
+function workForDay(u, date, detail = false) {
   return userAssignments(u).map((a) => {
     const p = projectById(a.projectId);
     const done = doneFor(u.username, a.projectId, date);
-    return { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null };
+    const w = { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null };
+    if (detail) {
+      const sf = sharedFull(u.username, p.id, date);
+      w.typed = db.work[workKey(u.username, p.id, date)] ?? null;
+      w.sharedFull = sf.full; w.partnerPart = sf.partners; w.sharedPart = sharedShare(u.username, p.id, date);
+      w.sharedWith = sharedFor(p.id, date).filter((e) => e.people.some((x) => x.username === u.username)).map((e) => ({
+        count: e.count, share: e.people.find((x) => x.username === u.username).share,
+        with: e.people.filter((x) => x.username !== u.username).map((x) => findUser(x.username)?.name || x.username),
+      }));
+      const t = teamDay(p.id, date);
+      w.teamDone = t.done; w.teamTarget = t.target;
+      w.updatedAt = db.workUpdated[sharedKey(p.id, date)] || null;
+    }
+    return w;
   });
 }
 function workForMonth(u, month) {
@@ -559,6 +587,29 @@ function lateAlerts(now = Date.now()) {
     out.push({ username: u.username, name: u.name, date, shiftStart: daySched(u, date).start, minutesLate: Math.floor((now - start) / 60000), pendingLeave: pending ? pending.reason : null });
   }
   return out;
+}
+
+/** Remind the admin to update daily work: someone is on shift now and today's numbers
+ *  haven't been saved for workReminderMinutes (and the reminder isn't snoozed). */
+function workReminder(now = Date.now()) {
+  const every = (db.settings.workReminderMinutes ?? 60) * 60000;
+  if (!every) return null;
+  const working = [];
+  for (const u of db.users) {
+    if (u.role !== 'user' || !u.active || !userAssignments(u).length) continue;
+    const date = shiftDateFor(u, now);
+    const rec = db.attendance[recKey(u.username, date)];
+    if (rec?.in && !rec.out) working.push({ name: u.name, date, since: rec.in });
+  }
+  if (!working.length) return null;
+  const st = db.alerts['work|reminder'];
+  if (st?.snoozeUntil > now) return null;
+  const dates = [...new Set(working.map((w) => w.date))];
+  let last = 0;
+  for (const p of db.projects) for (const d of dates) last = Math.max(last, db.workUpdated[sharedKey(p.id, d)] || 0);
+  const earliest = Math.min(...working.map((w) => w.since));
+  if (now - Math.max(last, earliest) < every) return null; // updated recently, or shift just started
+  return { lastUpdate: last || null, working: working.map((w) => w.name), date: dates[0] };
 }
 
 /** Staff still punched in OUT_ALERT_MIN after their shift ended (forgot to punch out). */
@@ -819,7 +870,7 @@ async function api(req, res, url, body) {
       return send(res, 200, {
         serverTime: now, shiftDate: sd, shiftStart: daySched(me, sd).start, shiftEnd: daySched(me, sd).end,
         record: rec, open: open ? { date: open.date, in: open.rec.in, shiftEndTs: shiftBounds(me, open.date).end, shiftEnd: daySched(me, open.date).end } : null,
-        isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd),
+        isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd, true),
         canPunchIn: !rec?.in && !open, canPunchOut: !!open,
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
         shiftStartTs: shiftBounds(me, sd).start, shiftEndTs: shiftBounds(me, sd).end,
@@ -1076,6 +1127,7 @@ async function api(req, res, url, body) {
         // clear one project's day: everyone's counts, admin's count and shared entries
         for (const k of Object.keys(db.work)) { const [, pid, d] = k.split('|'); if (pid === body.reset && d === body.date) delete db.work[k]; }
         delete db.shared[sharedKey(body.reset, body.date)];
+        db.workUpdated[sharedKey(body.reset, body.date)] = now;
         await saveDb();
         return send(res, 200, { ok: true });
       }
@@ -1109,6 +1161,9 @@ async function api(req, res, url, body) {
       for (const [pid, list] of Object.entries(sharedOut)) {
         if (list.length) db.shared[sharedKey(pid, body.date)] = list; else delete db.shared[sharedKey(pid, body.date)];
       }
+      for (const pid of new Set([...body.entries.map((e) => e.projectId), ...Object.keys(sharedOut)])) db.workUpdated[sharedKey(pid, body.date)] = now;
+      // keep only recent update times
+      for (const k of Object.keys(db.workUpdated)) if (k.split('|')[1] < addDays(todayStr(now), -40)) delete db.workUpdated[k];
       await saveDb();
       return send(res, 200, { ok: true });
     }
@@ -1156,7 +1211,12 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true });
     }
     /* ----- late punch-in alerts ----- */
-    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), serverTime: now });
+    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), workReminder: workReminder(now), serverTime: now });
+    if (p === '/api/admin/alerts' && m === 'POST' && body.action === 'work-snooze') {
+      db.alerts['work|reminder'] = { snoozeUntil: now + (Number(body.minutes) || 15) * 60000 };
+      await saveDb();
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/admin/alerts' && m === 'POST') {
       const u = findUser(body.username);
       if (!u || u.role !== 'user') bad('Unknown user');
@@ -1195,7 +1255,7 @@ async function api(req, res, url, body) {
       }
       if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
       if (body.hourlyReminder !== undefined) s.hourlyReminder = !!body.hourlyReminder;
-      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes']) {
+      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes', 'workReminderMinutes']) {
         if (body[k] !== undefined) { const v = Number(body[k]); if (!Number.isInteger(v) || v < 0 || v > 600) bad(`Bad ${k}`); s[k] = v; }
       }
       if (body.weeklyOff !== undefined) {
@@ -1257,7 +1317,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts });
+Object.assign(handle, { loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

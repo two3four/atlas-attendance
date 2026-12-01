@@ -216,3 +216,6 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .proj-pick { margin-top: .2rem; }
 .chip-btn { padding: .45rem .8rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--text); font-weight: 600; font-size: .9rem; }
 .chip-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.work-remind { padding: .7rem; border-radius: 12px; background: var(--info-soft); margin-bottom: .8rem; }
+.my-work { margin-top: .6rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+.my-work:first-of-type { border-top: 0; }

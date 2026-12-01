@@ -123,6 +123,8 @@ const app = require('../server.js');
   {
     await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 5 }, { username: 'gull', projectId: 'markups', done: 5 }, { username: 'hamza', projectId: 'markups', done: 2 }], shared: { markups: [{ count: 3, people: [{ username: 'usman' }, { username: 'gull' }] }] } });
     let pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    const ut = (await call('usman', 'GET', '/api/user/today')).d.work.find((w) => w.projectId === 'markups');
+    assert.equal(ut.typed, 5); assert.equal(ut.done, 3.5); assert.deepEqual(ut.sharedWith[0].with, ['Gull']); assert.ok(ut.updatedAt);
     const mU = pp.members.find((x) => x.username === 'usman');
     assert.equal(mU.own, 5); assert.equal(mU.sharedPart, 1.5); assert.equal(mU.partnerPart, 1.5); assert.equal(mU.done, 3.5);
     assert.equal(pp.teamDone, 9, '3.5 + 3.5 + 2: each shared markup counted once');
@@ -258,6 +260,18 @@ const app = require('../server.js');
     assert.equal((await call('admin', 'POST', '/api/admin/alerts', { username: 'gull', date: d, action: 'out-set' })).status, 200);
     assert.equal(db.attendance['gull|' + d].out, T('18:00'));
     delete db.attendance['gull|' + d];
+  }
+  // Work-update reminder for admin: someone on shift and no update for 60 min
+  {
+    const tz2 = db.settings.timezone; const d = '2026-12-17'; const T = (t) => app.zonedToUtc(d, t, tz2);
+    const g = db.users.find((x) => x.username === 'gull');
+    db.attendance['gull|' + d] = { in: T('09:00'), out: null };
+    assert.equal(app.workReminder(T('09:30')), null, 'shift just started');
+    assert.ok(app.workReminder(T('10:05')), 'no update for over an hour');
+    db.workUpdated['markups|' + d] = T('10:10');
+    assert.equal(app.workReminder(T('10:40')), null, 'updated recently');
+    assert.ok(app.workReminder(T('11:15')), 'remind again an hour after last update');
+    delete db.attendance['gull|' + d]; void g;
   }
   // "On leave" action from the alert creates an approved leave for today
   const al = await call('admin', 'POST', '/api/admin/alerts', { username: 'siddtest', date: today, action: 'leave' });

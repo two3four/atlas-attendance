@@ -229,10 +229,14 @@ function bindNotifyButton(m) {
 async function checkLateAlerts() {
   if (!S.me || S.me.role !== 'admin') return;
   if (modalOpen() && S.modalKind !== 'late') return; // don't interrupt something the admin is doing
+  if (S.tab === 'markups' && document.activeElement && document.activeElement.matches('input, select, textarea')) return; // typing counts
   let r;
   try { r = await api('/api/admin/alerts'); } catch { return; }
   const outs = r.outAlerts || [];
-  if (!r.alerts.length && !outs.length) { if (S.modalKind === 'late') closeModal(); return; }
+  // no work reminder while the admin is already on the Daily work screen
+  const wr = S.tab === 'markups' ? null : r.workReminder;
+  if (!r.alerts.length && !outs.length && !wr) { if (S.modalKind === 'late') closeModal(); return; }
+  const ago = (ts) => { const m = Math.floor((Date.now() + S.clockOffset - ts) / 60000); return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; };
   const wasOpen = S.modalKind === 'late';
   openModal(`
     ${r.alerts.length ? `<h2>⏰ Not punched in yet</h2>
@@ -247,6 +251,13 @@ async function checkLateAlerts() {
           <button class="ghost sm" data-act="snooze">⏰ 5 min</button>
         </div>
       </li>`).join('')}</ul>` : ''}
+    ${wr ? `<div class="work-remind">
+      <h2 style="margin:0 0 .3rem">📝 Time to update daily work</h2>
+      <div class="small">${wr.lastUpdate ? `Last update <b>${ago(wr.lastUpdate)}</b>` : '<b>Not updated yet</b> this shift'} · working now: ${esc(wr.working.join(', '))}</div>
+      <div class="alert-actions" style="grid-template-columns:1fr 1fr">
+        <button class="ok sm" id="wrNow">Update now</button>
+        <button class="ghost sm" id="wrLater">⏰ Remind me in 15 min</button>
+      </div></div>` : ''}
     ${outs.length ? `<h2 style="margin-top:${r.alerts.length ? '1rem' : '0'}">🔔 Still punched in after shift end</h2>
     <p class="small muted" style="margin-top:0">They probably forgot to punch out.</p>
     <ul class="list">${outs.map((a) => `
@@ -260,21 +271,26 @@ async function checkLateAlerts() {
         </div>
       </li>`).join('')}</ul>` : ''}
     ${notifyButton()}
-    <button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>`, (m) => {
+    ${r.alerts.length || outs.length ? '<button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>' : '<button class="ghost block" id="lateAllSnooze">Close</button>'}`, (m) => {
     bindNotifyButton(m);
+    m.querySelector('#wrNow')?.addEventListener('click', () => { m.querySelector('.work-remind').remove(); if (!m.querySelector('[data-alert]')) closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
+    m.querySelector('#wrLater')?.addEventListener('click', async () => {
+      try { await api('/api/admin/alerts', { method: 'POST', body: { action: 'work-snooze', minutes: 15 } }); toast('Will remind you in 15 minutes'); } catch (e) { toast(e.message, true); }
+      m.querySelector('.work-remind').remove(); if (!m.querySelector('[data-alert]')) closeModal();
+    });
     const act = async (li, action) => {
       li.querySelectorAll('button').forEach((b) => (b.disabled = true));
       try {
         await api('/api/admin/alerts', { method: 'POST', body: { username: li.dataset.alert, date: li.dataset.date, action } });
         toast(action === 'leave' ? 'Leave added for that day' : action === 'out-set' ? 'Punch-out set to shift end' : action.endsWith('snooze') ? 'Will remind you in 5 minutes' : 'Marked as reminded');
         li.remove();
-        if (!m.querySelector('[data-alert]')) { closeModal(); if (S.tab === 'dashboard' || S.tab === 'leaves') renderView(); }
+        if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) { closeModal(); if (S.tab === 'dashboard' || S.tab === 'leaves') renderView(); }
       } catch (e) { toast(e.message, true); li.querySelectorAll('button').forEach((b) => (b.disabled = false)); }
     };
     m.querySelectorAll('[data-alert]').forEach((li) => li.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(li, b.dataset.act)));
-    m.querySelector('#lateAllSnooze').onclick = async () => { for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : 'snooze'); };
+    m.querySelector('#lateAllSnooze').onclick = async () => { if (!m.querySelector('[data-alert]')) return closeModal(); for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : 'snooze'); };
   }, 'late');
-  if (!wasOpen) systemNotify(r.alerts.length ? 'Staff not punched in' : 'Staff forgot to punch out', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
+  if (!wasOpen) systemNotify(r.alerts.length ? 'Staff not punched in' : outs.length ? 'Staff forgot to punch out' : 'Update daily work', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
 }
 
 /** Staff: shift is over but still punched in -> ask to punch out (again every 15 min). */
@@ -307,17 +323,34 @@ function punchOutReminder(d) {
 const shownHours = new Set();
 function hourShown(key) { try { return localStorage.getItem(key) === '1' || shownHours.has(key); } catch { return shownHours.has(key); } }
 function markHour(key) { shownHours.add(key); try { localStorage.setItem(key, '1'); } catch {} }
+/** Short text describing one project's count for a staff member. */
+function workDetail(w) {
+  if (w.typed === null || w.typed === undefined) return 'Not updated yet';
+  const parts = [];
+  if (w.partnerPart) parts.push(`typed ${num(w.typed)} − ${num(w.partnerPart)} partner's part`);
+  for (const e of w.sharedWith || []) parts.push(`shared ${num(e.count)} with ${e.with.join(', ')} (your share ${num(e.share)})`);
+  return parts.join(' · ');
+}
 async function checkHourly() {
   if (!S.me || S.me.role !== 'user') return;
-  if (modalOpen()) return;
-  if (S.settings.hourlyReminder === false) {
-    // hourly pop-ups are off, but still remind about a forgotten punch-out
-    try { const d = await api('/api/user/today'); if (d.open && Date.now() + S.clockOffset > d.open.shiftEndTs) punchOutReminder(d); } catch {}
-    return;
-  }
   let d;
   try { d = await api('/api/user/today'); } catch { return; }
+  // live count updates from the admin
+  const sig = JSON.stringify((d.work || []).map((w) => [w.projectId, w.typed, w.done, w.sharedFull, w.updatedAt]));
+  const changed = S.workSig !== undefined && sig !== S.workSig;
+  S.workSig = sig;
+  if (changed) {
+    if (S.tab === 'today' && !modalOpen()) renderView();
+    const upd = (d.work || []).filter((w) => w.typed !== null && w.typed !== undefined);
+    if (upd.length) {
+      const txt = upd.map((w) => `${w.name}: ${num(w.done)} / ${num(w.target)} ${w.unit}`).join(', ');
+      toast('📊 Count updated — ' + txt);
+      systemNotify('Your count was updated', txt);
+    }
+  }
+  if (modalOpen()) return;
   if (d.open && Date.now() + S.clockOffset > d.open.shiftEndTs) return punchOutReminder(d);
+  if (S.settings.hourlyReminder === false) return;
   if (!d.canPunchOut || !d.work || !d.work.some((w) => w.target)) return; // only while punched in with targets
   const n = Date.now() + S.clockOffset;
   const hour = Math.floor((n - d.shiftStartTs) / 3600000);
@@ -412,8 +445,14 @@ async function userToday(v) {
         <div><div class="small muted">Worked</div><div class="v" id="worked">${rec.in && rec.out ? dur(Math.round((rec.out - rec.in) / 60000)) : '—'}</div></div>
       </div>
     </div>
-    ${d.work && d.work.length ? `<div class="card"><h2>🎯 My targets</h2>
-      ${d.work.map((w) => `<div style="margin-top:.5rem"><div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}</span></div>${progress(w.done || 0, w.target)}</div>`).join('')}
+    ${d.work && d.work.length ? `<div class="card"><div class="row between"><h2 style="margin:0">🎯 My targets</h2><span class="small muted">live</span></div>
+      ${d.work.map((w) => `<div class="my-work">
+        <div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}${w.done !== null ? ` · ${pctText(w.done, w.target)}` : ''}</span></div>
+        ${progress(w.done || 0, w.target)}
+        ${w.typed !== null && (w.partnerPart || (w.sharedWith || []).length) ? `<div class="small">${esc(workDetail(w))} = <b>${num(w.done)} credited</b></div>` : ''}
+        <div class="small muted">Team today: <b>${num(w.teamDone)}</b> / ${num(w.teamTarget)} (${pctText(w.teamDone, w.teamTarget)})${w.updatedAt ? ` · updated ${fmtTime(w.updatedAt)}` : ''}</div>
+        ${progress(w.teamDone || 0, w.teamTarget)}
+      </div>`).join('')}
       ${workBlock(mon.work, 'This month')}
       <p class="small muted" style="margin-bottom:0">Completed ${esc(d.work[0].unit)} are updated by the admin. If you take leave, that day's target is shared over your other working days this month.</p></div>` : ''}
     <div class="card">
@@ -1231,6 +1270,7 @@ async function adminSettings(v) {
         <div><label>Lates allowed before half day</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
         <div><label>Admin alert if not punched in after (min)</label><input type="number" min="1" max="600" name="alertAfterMinutes" value="${s.alertAfterMinutes ?? 30}" inputmode="numeric"></div>
+        <div><label>Remind admin to update daily work every (min, 0 = off)</label><input type="number" min="0" max="600" name="workReminderMinutes" value="${s.workReminderMinutes ?? 60}" inputmode="numeric"></div>
         <div><label>Hourly reminder to staff</label><select name="hourlyReminder"><option value="1" ${s.hourlyReminder !== false ? 'selected' : ''}>On</option><option value="0" ${s.hourlyReminder === false ? 'selected' : ''}>Off</option></select></div>
         <div class="full"><label>Off days for newly added staff</label><div class="checks">${WD.map((w, i) => `<label><input type="checkbox" name="wo" value="${i}" ${s.weeklyOff.includes(i) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
       </div>
@@ -1248,7 +1288,7 @@ async function adminSettings(v) {
   const f = v.querySelector('#setForm');
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
     const d = formData(f);
-    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
+    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
     const r = await api('/api/admin/settings', { method: 'PUT', body });
     Object.assign(S.settings, r); toast('Settings saved'); renderShell();
   }); };

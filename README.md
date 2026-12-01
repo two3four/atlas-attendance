@@ -85,6 +85,8 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
   (not off, not on leave). Per person: **✓ I reminded them**, **🌴 On leave** (adds an approved leave for that day) or **⏰ 5 min** (asks again in 5 minutes).
 * **Forgot to punch out:** when the shift end passes, staff get *“Your shift has ended – Punch out now / Still working (remind in 15 min)”*, repeated every 15 min.
   If still punched in 60 min after shift end, the admin pop-up lists them with **Punch out at shift end**, **✓ I reminded them** or **⏰ 5 min**.
+* **Update daily work:** while staff are on shift, the admin is reminded every **60 min** (Settings) if daily work hasn't been saved: **Update now** or **Remind me in 15 min**. The admin can save as often as they like.
+* **Live counts for staff:** the Today screen refreshes every minute; when the admin saves, staff get *“Count updated”* and see typed − partner's part = credited, who they shared with, the team's total today and the update time.
 * **Staff:** every hour of their shift (while punched in) a pop-up shows each project's work done so far and what is left for the day. Can be turned off in Settings.
 * Pop-ups appear while the portal is open; allowing browser notifications also shows them when the tab is in the background.
 
