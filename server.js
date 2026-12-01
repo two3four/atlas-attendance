@@ -169,6 +169,12 @@ function migrate(state) {
   if (!state.salaryMonth || typeof state.salaryMonth !== 'object') state.salaryMonth = {}; // "username|YYYY-MM" -> salary for that month only
   if (!state.monthFigures || typeof state.monthFigures !== 'object') state.monthFigures = {}; // owner's whole-month figures (old months)
   if (!state.salaryPays || typeof state.salaryPays !== 'object') state.salaryPays = {}; // "username|YYYY-MM" -> [payment parts]
+  // the admin login is used by Raheel: show it as "Raheel" instead of "Administrator"
+  if (!state.adminNameRaheel && process.env.SKIP_COMPANY_DATA !== '1') {
+    const a = state.users.find((u) => u.username === 'admin');
+    if (a && (a.name === 'Administrator' || a.name === 'Admin')) a.name = 'Raheel';
+    state.adminNameRaheel = true;
+  }
   if (!state.raheelSplit2026 && process.env.SKIP_COMPANY_DATA !== '1') {
     // Raheel's salary this month: 40k from a third party + 90k from the owner, both still due
     const mo = localParts(Date.now(), state.settings.timezone || 'Asia/Karachi').date.slice(0, 7);
@@ -1183,7 +1189,7 @@ const canSeeGroup = (g, me) => me.role === 'owner' || g.members.includes(me.user
 const groupRadio = (g) => ({ station: g.radio ? { ...g.radio, byName: displayName(g.radio.by).split(' (')[0] } : null, locked: !!g.radioLocked,
   lockedByName: g.radioLocked && g.radioLockedBy ? displayName(g.radioLockedBy).split(' (')[0] : null });
 const canManageGroup = (g, me) => me.role === 'owner' || g.createdBy === me.username;
-const displayName = (un) => { const u = findUser(un); return u ? (u.role === 'owner' ? `${u.name} (Owner)` : u.role === 'admin' ? `${u.name} (Admin)` : u.name) : un; };
+const displayName = (un) => { const u = findUser(un); return u ? u.name : un; }; // just the name (no "(Owner)" / "(Admin)")
 function cleanPhoto(v) {
   if (v === null || v === '') return null;
   if (typeof v !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) bad('Bad picture');

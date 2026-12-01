@@ -72,7 +72,7 @@ const app = require('../server.js');
   assert.equal(gullRead.name, 'Gull');
   // owner posts in a staff-only group (shown as Owner)
   await call('sidd', 'POST', `/api/chat/groups/${g2.d.id}/messages`, { text: 'Hello team' });
-  assert.equal((await call('hamza', 'GET', `/api/chat/groups/${g2.d.id}/messages`)).d.messages[0].authorName, 'Sidd (Owner)');
+  assert.equal((await call('hamza', 'GET', `/api/chat/groups/${g2.d.id}/messages`)).d.messages[0].authorName, 'Sidd');
   // manage: gull (not creator) cannot rename; usman can; owner can
   assert.equal((await call('gull', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'x' })).status, 403);
   assert.equal((await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}`, { name: 'Markups crew', members: ['usman', 'gull', 'hamza'] })).status, 200);

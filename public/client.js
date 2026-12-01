@@ -391,7 +391,7 @@ function renderShell() {
   $app.innerHTML = `
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
-      <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${isOwner() ? 'Owner' : S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
+      <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)}${S.me.role === 'user' ? ' · Staff' : ''}</small></div>
       ${isOwner() ? '<button class="sm radio-btn" id="radioBtn" aria-label="Radio" title="Pakistan radio">📻</button>' : ''}
       <button class="sm" id="logoutBtn">Log out</button>
     </header>
