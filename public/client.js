@@ -2453,7 +2453,7 @@ async function chatRoom(v) {
     <form class="composer" id="comp">
       <label class="att" title="Add picture" aria-label="Add picture">📎<input type="file" accept="image/*" id="att" hidden></label>
       <button type="button" class="emo-btn" id="emoBtn" aria-label="Emojis">😊</button>
-      <div class="comp-mid"><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
+      <div class="comp-mid"><div id="replyPrev"></div><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
       <div class="emo-panel hidden" id="emoPanel"></div>
       <div class="mention-pop hidden" id="menPop" role="listbox" aria-label="Mention someone"></div>
       <button type="button" class="mic" id="micBtn" aria-label="Record voice note">🎤</button>
@@ -2521,6 +2521,7 @@ async function chatRoom(v) {
   const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
   const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}">
       ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
+      ${x.reply ? `<div class="quote" data-jump="${esc(x.reply.id)}"><b>${x.reply.author === S.me.username ? 'You' : esc((x.reply.authorName || x.reply.author).split(' (')[0])}</b><span>${x.reply.kind === 'voice' ? '🎤 Voice note' : x.reply.kind === 'photo' && !x.reply.text ? '📷 Photo' : (x.reply.kind === 'photo' ? '📷 ' : '') + esc(x.reply.text)}</span></div>` : ''}
       ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
@@ -2531,21 +2532,61 @@ async function chatRoom(v) {
     box.dataset.painted = '1';
     box.querySelectorAll('[data-img]').forEach(loadChatImg);
     box.querySelectorAll('[data-aud]').forEach(loadChatAudio);
-    box.querySelectorAll('.msg.me').forEach((el) => el.addEventListener('click', (ev) => {
+    box.querySelectorAll('.msg').forEach((el) => el.addEventListener('click', (ev) => {
       if (ev.target.closest('audio, img')) return;
+      if (el.dataset.swiped) { delete el.dataset.swiped; return; }
+      const q = ev.target.closest('[data-jump]');
+      if (q) { const o = box.querySelector(`.msg[data-id="${CSS.escape(q.dataset.jump)}"]`); if (o) { o.scrollIntoView({ behavior: 'smooth', block: 'center' }); o.classList.remove('flash'); void o.offsetWidth; o.classList.add('flash'); } else toast('That message is too old to show here'); return; }
       const m0 = msgs.find((x) => x.id === el.dataset.id); if (!m0 || m0.pending) return;
       if (m0.failed) return sendNow(m0);
+      if (!m0.mine) {
+        return openModal(`<div class="msg" style="max-width:100%;margin-bottom:.7rem"><div class="who">${esc(m0.authorName)}</div>${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">${chatTime(m0.at)}</div></div>
+          <div class="grid"><button id="mxReply">↩️ Reply</button>${m0.text ? '<button class="secondary" id="mxCopy">📋 Copy text</button>' : ''}</div>
+          <button class="ghost block" id="cx" style="margin-top:.5rem">Close</button>`, (m) => {
+          m.querySelector('#cx').onclick = closeModal;
+          m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); };
+          m.querySelector('#mxCopy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(m0.text); toast('Copied'); } catch { toast('Could not copy', true); } closeModal(); });
+        });
+      }
       const t = tickFor(m0, reads);
       const row = (r) => `<li class="row between"><span>${esc(r.name)}</span><span class="small muted">${r.at >= m0.at ? 'seen ' + chatTime(r.at) : 'not seen yet'}</span></li>`;
       openModal(`<h2>Message info</h2>
         <div class="msg me" style="max-width:100%;margin-bottom:.6rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
         <h3>✓✓ Seen by (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map(row).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
         <h3 style="margin-top:.8rem">✓ Not seen yet (${t.unseen.length})</h3>${t.unseen.length ? `<ul class="list">${t.unseen.map(row).join('')}</ul>` : '<p class="small muted">Everyone has seen it.</p>'}
-        <button class="secondary block" id="cx" style="margin-top:.7rem">Close</button>`, (m) => { m.querySelector('#cx').onclick = closeModal; });
+        <div class="grid" style="margin-top:.7rem"><button id="mxReply">↩️ Reply</button><button class="secondary" id="cx">Close</button></div>`, (m) => { m.querySelector('#cx').onclick = closeModal; m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); }; });
     }));
     if (atBottom) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
   };
   paint();
+  // ---- reply to a message: swipe it right (or tap it → Reply)
+  let replyTo = null;
+  const replyPrev = v.querySelector('#replyPrev');
+  const setReply = (m0) => {
+    replyTo = m0;
+    if (!m0) { replyPrev.innerHTML = ''; return; }
+    const who = m0.mine ? 'You' : m0.authorName.split(' (')[0];
+    replyPrev.innerHTML = `<div class="reply-prev"><div class="quote"><b>↩️ Replying to ${esc(who)}</b><span>${m0.text ? esc(m0.text.slice(0, 140)) : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}</span></div><button type="button" class="ghost sm" id="replyX" aria-label="Cancel reply">✕</button></div>`;
+    replyPrev.querySelector('#replyX').onclick = () => setReply(null);
+    v.querySelector('#txt').focus();
+  };
+  let sw = null;
+  box.addEventListener('touchstart', (e) => { const el = e.target.closest('.msg'); if (!el || e.touches.length > 1 || e.target.closest('audio')) return; sw = { el, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null }; }, { passive: true });
+  box.addEventListener('touchmove', (e) => {
+    if (!sw) return;
+    const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+    if (sw.lock === null && Math.hypot(dx, dy) > 10) sw.lock = Math.abs(dx) > Math.abs(dy) * 1.3 && dx > 0 ? 'x' : 'y';
+    if (sw.lock !== 'x') return;
+    sw.dx = Math.max(0, Math.min(80, dx));
+    sw.el.style.transform = `translateX(${sw.dx}px)`; sw.el.classList.toggle('swipe-ready', sw.dx > 55);
+  }, { passive: true });
+  const swEnd = () => {
+    if (!sw) return; const { el, dx, lock } = sw; sw = null;
+    el.style.transform = ''; el.classList.remove('swipe-ready');
+    if (lock === 'x') { el.dataset.swiped = '1'; setTimeout(() => delete el.dataset.swiped, 400); }
+    if (lock === 'x' && dx > 55) { const m0 = msgs.find((x) => x.id === el.dataset.id); if (m0 && !m0.pending && !m0.failed) { setReply(m0); try { navigator.vibrate?.(30); } catch {} } }
+  };
+  box.addEventListener('touchend', swEnd); box.addEventListener('touchcancel', swEnd);
   const fetchNew = async (full = false) => {
     try {
       const confirmed = msgs.filter((x) => !x.pending && !x.failed);
@@ -2643,7 +2684,7 @@ async function chatRoom(v) {
       if (blob.size > 2.4e6) return toast('Voice note is too long', true);
       const dataUrl = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
       try {
-        const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { audio: dataUrl } });
+        const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { audio: dataUrl, replyTo: replyTo?.id || null } }); setReply(null);
         chatDB.putImg(m2.id, blob);
         if (!seen.has(m2.id)) { seen.add(m2.id); msgs.push(m2); chatDB.putMsgs([m2]); box.dataset.painted = ''; paint(); }
       } catch (e2) { toast(e2.message, true); }
@@ -2661,7 +2702,7 @@ async function chatRoom(v) {
   const sendNow = async (tmp) => {
     tmp.failed = false; tmp.pending = true; box.dataset.painted = ''; paint();
     try {
-      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text: tmp.text, image: tmp.localSrc || null, mentions: tmp.mentions } });
+      const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { text: tmp.text, image: tmp.localSrc || null, mentions: tmp.mentions, replyTo: tmp.reply?.id || null } });
       if (tmp.localSrc) { const bl = await (await fetch(tmp.localSrc)).blob(); chatDB.putImg(m2.id, bl); }
       const i = msgs.indexOf(tmp);
       if (seen.has(m2.id)) msgs.splice(i, 1); else { seen.add(m2.id); msgs[i] = m2; chatDB.putMsgs([m2]); }
@@ -2673,7 +2714,9 @@ async function chatRoom(v) {
     const text = txt.value.trim();
     if (!text && !pending) return;
     emoPanel.classList.add('hidden'); menPop.classList.add('hidden');
-    const tmp = { id: 'tmp-' + Math.random().toString(36).slice(2), mine: true, pending: true, text, localSrc: pending, hasImage: !!pending, mentions: mentionsIn(text), at: Date.now() + S.clockOffset, authorName: S.me.name };
+    const tmp = { id: 'tmp-' + Math.random().toString(36).slice(2), mine: true, pending: true, text, localSrc: pending, hasImage: !!pending, mentions: mentionsIn(text), at: Date.now() + S.clockOffset, authorName: S.me.name,
+      reply: replyTo ? { id: replyTo.id, author: replyTo.author || (replyTo.mine ? S.me.username : ''), authorName: replyTo.authorName, text: (replyTo.text || '').slice(0, 140), kind: replyTo.hasAudio ? 'voice' : replyTo.hasImage ? 'photo' : 'text' } : null };
+    setReply(null);
     picked.clear();
     txt.value = ''; txt.style.height = 'auto'; pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = '';
     msgs.push(tmp); txt.focus();

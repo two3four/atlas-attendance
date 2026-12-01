@@ -93,6 +93,15 @@ const app = require('../server.js');
   const grm = await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`);
   assert.equal(grm.d.radio.station.name, 'City FM'); assert.equal(grm.d.radio.station.byName, 'Gull'); assert.equal(grm.d.radio.locked, false);
   assert.ok(grm.d.messages.some((x) => x.text === '🔒 locked the group radio'), 'radio changes are posted in the chat');
+  // reply to a message: quoted copy is kept, the replied person gets it as a mention
+  const orig = (await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Is the Rosor file ready?' })).d;
+  const rep = await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Yes, uploaded', replyTo: orig.id });
+  assert.equal(rep.status, 200); assert.equal(rep.d.reply.id, orig.id); assert.equal(rep.d.reply.text, 'Is the Rosor file ready?'); assert.equal(rep.d.reply.authorName, 'Gull');
+  assert.ok(rep.d.mentions.includes('gull'), 'replied person is notified');
+  const other = (await call('sidd', 'POST', `/api/chat/groups/${g2.d.id}/messages`, { text: 'other group' })).d;
+  assert.equal((await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'x', replyTo: other.id })).d.reply, null, 'cannot quote another group');
+  const listed = (await call('hamza', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d.messages.find((x) => x.id === rep.d.id);
+  assert.equal(listed.reply.text, 'Is the Rosor file ready?');
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));

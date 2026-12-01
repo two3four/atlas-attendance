@@ -488,3 +488,15 @@ body[data-tab="chat"] .chat-head-bubble { display: none; }
 .chat-panel .badge { position: static; }
 @media (prefers-reduced-motion: reduce) { .chat-head-bubble, .chat-head-bubble.mention, .chat-head-bubble.bump { animation: none; transition: none; } }
 .g-radio button.sm { padding-left: .55rem; padding-right: .55rem; flex: none; }
+
+/* replies */
+.msg { transition: transform .18s ease; position: relative; }
+.msg.swipe-ready::before { content: '↩️'; position: absolute; left: -2rem; top: 50%; transform: translateY(-50%); font-size: 1.1rem; }
+.msg .quote, .reply-prev .quote { display: flex; flex-direction: column; border-left: 3px solid var(--brand); background: #0000000d; border-radius: 6px; padding: .25rem .5rem; margin: .15rem 0 .3rem; cursor: pointer; min-width: 0; }
+.msg .quote b, .reply-prev .quote b { font-size: .75rem; color: var(--brand); }
+.msg .quote span, .reply-prev .quote span { font-size: .8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-prev { display: flex; align-items: center; gap: .3rem; margin-bottom: .3rem; }
+.reply-prev .quote { flex: 1; margin: 0; cursor: default; }
+.msg.flash { animation: msgFlash 1.4s ease; }
+@keyframes msgFlash { 0%, 60% { box-shadow: 0 0 0 3px #f2a600; } 100% { box-shadow: var(--shadow); } }
+.msg { cursor: pointer; }
