@@ -183,7 +183,7 @@ async function logout() {
 }
 
 /* ---------------- shell ---------------- */
-const USER_TABS = [['today', '⏱', 'Today'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
+const USER_TABS = [['today', '⏱', 'Today'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
@@ -504,7 +504,7 @@ async function renderView() {
   window.scrollTo(0, 0);
   try {
     const views = {
-      today: userToday, leave: userLeave, history: userHistory, account: accountView,
+      today: userToday, team: userTeam, leave: userLeave, history: userHistory, account: accountView,
       dashboard: adminDashboard, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
     };
     await views[S.tab](v);
@@ -1360,6 +1360,112 @@ function shareReport(r) {
   });
 }
 
+/* ---------------- Project charts (who is doing what) ---------------- */
+// Categorical slots in fixed order (validated: CVD-safe adjacent pairs); colour follows the person, not rank.
+const SERIES = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+const ADMIN_COLOR = '#8a9693';
+const svgEl = (w, h, body, label) => `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="${esc(label)}" style="display:block;overflow:visible">${body}</svg>`;
+const niceMax = (v) => { if (v <= 0) return 10; const p = 10 ** Math.floor(Math.log10(v)); const f = v / p; return ([1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((s2) => f <= s2)) * p; };
+/** Rounded-top rectangle (4px data end, square at the baseline). */
+const topRounded = (x, y, w, h, r = 4) => { r = Math.min(r, h, w / 2); return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`; };
+
+async function chartCard(v, opts = {}) {
+  S.chartProj = S.chartProj || null;
+  const d = await api(`/api/chart?month=${S.month}${S.chartProj ? '&projectId=' + encodeURIComponent(S.chartProj) : ''}`);
+  if (!d.project) { v.insertAdjacentHTML('beforeend', '<div class="card"><p class="muted">You are not on any project yet.</p></div>'); return; }
+  S.chartProj = d.project.id;
+  const series = d.people.map((p, i) => ({ key: p.username, name: p.name, color: SERIES[i % SERIES.length] }));
+  if (d.adminMonth && d.project.includeAdmin) series.push({ key: '__admin', name: 'Admin', color: ADMIN_COLOR });
+  const val = (day, k) => (k === '__admin' ? day.admin : day.per[k] || 0);
+  const unit = d.project.unit;
+  const card = document.createElement('div');
+  card.className = 'card chart-card';
+  card.innerHTML = `
+    <div class="row between"><h2 style="margin:0">📈 ${esc(d.project.name)}</h2>${opts.monthPicker ? monthPicker('c') : `<span class="small muted">${esc(fmtMonth(d.month))}</span>`}</div>
+    ${d.projects.length > 1 ? `<div class="chips proj-pick" style="margin-top:.5rem">${d.projects.map((p) => `<button type="button" class="chip-btn ${p.id === d.project.id ? 'on' : ''}" data-chartproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+    <div class="hero-row"><div><div class="hero">${num(d.monthDone)}</div><div class="small muted">team ${esc(unit)} this month</div></div>
+      <div style="text-align:right"><div class="hero-sub">${pctText(d.monthDone, d.monthTarget)}</div><div class="small muted">of ${num(d.monthTarget)} target</div></div></div>
+    ${progress(d.monthDone, d.monthTarget)}
+    <h3 style="margin:1rem 0 .2rem">Team per day — who did what</h3>
+    <div class="legend">${series.map((x) => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join('')}<span><i class="tline"></i>Team target</span></div>
+    <div class="chart-wrap" data-c1></div>
+    <h3 style="margin:1rem 0 .2rem">Each person this month</h3>
+    <div class="chart-wrap" data-c2></div>
+    <details class="small" style="margin-top:.6rem"><summary>Show as table</summary>
+      <div class="table-wrap"><table><thead><tr><th>Day</th>${series.map((x) => `<th>${esc(x.name)}</th>`).join('')}<th>Total</th><th>Target</th></tr></thead>
+      <tbody>${d.days.slice().reverse().map((day) => `<tr><td>${esc(fmtDate(day.date))}</td>${series.map((x) => `<td>${num(val(day, x.key))}</td>`).join('')}<td><b>${num(day.total)}</b></td><td>${num(day.target)}</td></tr>`).join('')}</tbody></table></div>
+    </details>`;
+  v.appendChild(card);
+  card.querySelectorAll('[data-chartproj]').forEach((b) => b.onclick = () => { S.chartProj = b.dataset.chartproj; renderView(); });
+  if (opts.monthPicker) bindMonthPicker(card, renderView);
+
+  // ---- chart 1: stacked columns per day + team target step line
+  const wrap1 = card.querySelector('[data-c1]');
+  const W = Math.max(280, wrap1.clientWidth || 320), H = 210, L = 34, R = 6, T = 8, B = 22;
+  const nDays = daysInMonthStr(d.month);
+  const band = (W - L - R) / nDays;
+  const bw = Math.max(3, Math.min(24, band - 2));
+  const maxV = niceMax(Math.max(1, ...d.days.map((x) => Math.max(x.total, x.target))));
+  const y = (vv) => T + (H - T - B) * (1 - vv / maxV);
+  let g = '';
+  for (let i = 0; i <= 4; i++) { const vv = (maxV / 4) * i; g += `<line x1="${L}" x2="${W - R}" y1="${y(vv)}" y2="${y(vv)}" class="grid"/><text x="${L - 5}" y="${y(vv) + 3.5}" class="axis" text-anchor="end">${num(vv)}</text>`; }
+  for (const dd of [1, 5, 10, 15, 20, 25, nDays]) { if (dd > nDays) continue; g += `<text x="${L + band * (dd - 0.5)}" y="${H - 6}" class="axis" text-anchor="middle">${dd}</text>`; }
+  let bars = '', hits = '';
+  for (const day of d.days) {
+    const i = Number(day.date.slice(8)) - 1; const x = L + band * i + (band - bw) / 2;
+    let acc = 0; const segs = series.map((sr) => ({ sr, v: val(day, sr.key) })).filter((z) => z.v > 0);
+    segs.forEach((z, k) => {
+      const y0 = y(acc), y1 = y(acc + z.v); acc += z.v;
+      const top = k === segs.length - 1;
+      const h = Math.max(0, y0 - y1 - (k > 0 ? 2 : 0)); // 2px surface gap between stacked segments
+      bars += top ? `<path d="${topRounded(x, y1, bw, h)}" fill="${z.sr.color}"/>` : `<rect x="${x}" y="${y1 + (k > 0 ? 0 : 0)}" width="${bw}" height="${h}" fill="${z.sr.color}"/>`;
+    });
+    hits += `<rect x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}" fill="transparent" data-day="${day.date}"/>`;
+  }
+  // target as a step line on the same axis
+  let tl = '';
+  // one short dash per working day (no connectors, so days with no target show nothing)
+  d.days.forEach((day) => { if (!day.target) return; const i = Number(day.date.slice(8)) - 1; tl += `M${L + band * i + 1},${y(day.target)}H${L + band * (i + 1) - 1}`; });
+  const line = tl ? `<path d="${tl}" class="tline-svg"/>` : '';
+  wrap1.innerHTML = svgEl(W, H, `${g}<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" class="base"/>${bars}${line}<g class="hits">${hits}</g>`, `${d.project.name} team ${unit} per day`) + '<div class="tip hidden"></div>';
+  const tip = wrap1.querySelector('.tip');
+  wrap1.querySelectorAll('[data-day]').forEach((r) => {
+    const show = (ev) => {
+      const day = d.days.find((z) => z.date === r.dataset.day);
+      tip.innerHTML = `<b>${esc(fmtDate(day.date))}</b>${series.map((x) => `<div class="tt-row"><i style="background:${x.color}"></i><span>${esc(x.name)}</span><b>${num(val(day, x.key))}</b></div>`).join('')}<div class="tt-row tt-total"><span>Team</span><b>${num(day.total)} / ${num(day.target)}</b></div>`;
+      tip.classList.remove('hidden');
+      const bx = wrap1.getBoundingClientRect(); const px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - bx.left;
+      tip.style.left = Math.min(Math.max(4, px - tip.offsetWidth / 2), bx.width - tip.offsetWidth - 4) + 'px';
+      wrap1.querySelectorAll('.hl').forEach((z) => z.classList.remove('hl')); r.classList.add('hl');
+    };
+    r.addEventListener('pointerenter', show); r.addEventListener('pointermove', show); r.addEventListener('click', show);
+  });
+  wrap1.addEventListener('pointerleave', () => { tip.classList.add('hidden'); wrap1.querySelectorAll('.hl').forEach((z) => z.classList.remove('hl')); });
+
+  // ---- chart 2: horizontal bars per person (month done) with target tick
+  const wrap2 = card.querySelector('[data-c2]');
+  const rows = series.map((sr) => sr.key === '__admin' ? { ...sr, done: d.adminMonth, target: 0 } : { ...sr, ...d.people.find((p) => p.username === sr.key) });
+  const W2 = Math.max(280, wrap2.clientWidth || 320), rowH = 34, LBL = 78, VAL = 104;
+  const max2 = niceMax(Math.max(1, ...rows.map((x) => Math.max(x.done, x.target))));
+  const xs = (vv) => LBL + (W2 - LBL - VAL) * (vv / max2);
+  let b2 = '';
+  rows.forEach((x, i) => {
+    const cy = i * rowH + rowH / 2; const w = Math.max(x.done > 0 ? 2 : 0, xs(x.done) - LBL);
+    b2 += `<text x="0" y="${cy + 4}" class="lbl">${esc(x.name.length > 11 ? x.name.slice(0, 10) + '…' : x.name)}</text>`;
+    b2 += `<rect x="${LBL}" y="${cy - 9}" width="${W2 - LBL - VAL}" height="18" class="track"/>`;
+    if (w) b2 += `<path d="${(() => { const r = Math.min(4, w / 2); const x0 = LBL, y0 = cy - 9, h = 18; return `M${x0},${y0}H${x0 + w - r}Q${x0 + w},${y0} ${x0 + w},${y0 + r}V${y0 + h - r}Q${x0 + w},${y0 + h} ${x0 + w - r},${y0 + h}H${x0}Z`; })()}" fill="${x.color}"/>`;
+    if (x.target) b2 += `<line x1="${xs(x.target)}" x2="${xs(x.target)}" y1="${cy - 13}" y2="${cy + 13}" class="tick"/>`;
+    b2 += `<text x="${W2}" y="${cy + 4}" class="val" text-anchor="end">${num(x.done)}${x.target ? ` / ${num(x.target)} · ${pctText(x.done, x.target)}` : ''}</text>`;
+  });
+  wrap2.innerHTML = svgEl(W2, rows.length * rowH, b2, `${d.project.name}: ${unit} by person this month`) + `<div class="small muted" style="margin-top:.2rem">Bar = done this month · <span class="tick-key"></span> = monthly target</div>`;
+}
+const daysInMonthStr = (m) => { const [yy, mm] = m.split('-').map(Number); return new Date(Date.UTC(yy, mm, 0)).getUTCDate(); };
+
+async function userTeam(v) {
+  v.innerHTML = '';
+  await chartCard(v, { monthPicker: true });
+}
+
 /* ---------------- Projects tab ---------------- */
 async function adminProjects(v) {
   const [projects, overview] = await Promise.all([api('/api/admin/projects?month=' + S.month), api('/api/admin/overview?month=' + S.month)]);
@@ -1388,6 +1494,9 @@ async function adminProjects(v) {
       <div class="table-wrap"><table class="grid-assign"><thead><tr><th>Staff</th>${projects.map((p) => `<th>${esc(p.name)}</th>`).join('')}</tr></thead>
       <tbody>${staff.map((u) => `<tr><td><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="pill absent">Disabled</span>'}</td>${projects.map((p) => `<td><input type="checkbox" data-a-user="${esc(u.username)}" data-a-proj="${esc(p.id)}" ${p.members.some((m) => m.username === u.username) || (u.projects || []).some((a) => a.projectId === p.id) ? 'checked' : ''} aria-label="${esc(u.name)} on ${esc(p.name)}"></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>` : ''}`;
   bindMonthPicker(v, renderView);
+  const holder = document.createElement('div');
+  v.prepend(holder);
+  await chartCard(holder);
   v.querySelector('#addProj').onclick = () => projectModal(null, staff);
   v.querySelectorAll('[data-proj]').forEach((b) => b.onclick = () => projectModal(projects.find((p) => p.id === b.dataset.proj), staff));
   v.querySelectorAll('[data-a-user]').forEach((c) => c.onchange = async () => {

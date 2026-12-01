@@ -330,6 +330,20 @@ const app = require('../server.js');
     delete db.attendance['hamza|2026-12-21']; h2.schedule = keep;
   }
 
+  // Project chart: staff see only their projects; numbers per person per day
+  {
+    const ch = await call('usman', 'GET', '/api/chart?projectId=markups&month=' + today.slice(0, 7));
+    assert.equal(ch.status, 200); assert.equal(ch.d.project.id, 'markups');
+    const d0 = ch.d.days.find((d) => d.date === today);
+    assert.equal(d0.per.usman, 90); assert.ok(ch.d.people.some((p) => p.username === 'gull'));
+    const tp = await call('admin', 'POST', '/api/admin/projects', { name: 'Secret', unit: 'tasks', teamDailyTarget: 10, members: ['gull'] });
+    const ch2 = await call('usman', 'GET', '/api/chart?projectId=' + tp.d.id);
+    assert.notEqual(ch2.d.project.id, tp.d.id, 'usman cannot open a project he is not on');
+    assert.ok(!ch2.d.projects.some((x) => x.id === tp.d.id));
+    assert.equal((await call('admin', 'GET', '/api/chart?projectId=' + tp.d.id)).d.project.id, tp.d.id, 'admin sees all');
+    await call('admin', 'DELETE', '/api/admin/projects/' + tp.d.id);
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

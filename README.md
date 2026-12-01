@@ -81,6 +81,10 @@ All the numbers above (leaves per month, late limit, grace minutes, weekly off d
   Monthly target = project's team monthly target shared the same way, or (if not set) the sum of the person's daily targets for the month. Admin can override daily and/or monthly target per person (Staff → Manage).
 * Staff see today's target, what's been recorded, and month progress on their Today screen.
 
+## Project charts (who is doing what)
+* Staff → **📈 Team** tab; admin → top of **Projects**. Staff only see projects they are on; the admin sees every project.
+* Month total vs target, a **stacked column per day** (each person's credited count, admin if counted, dashed team target), and **each person's month** vs their target. Tap/hover a day for the breakdown; *Show as table* lists every number.
+
 ## Shift countdown
 * Staff Today screen: *Shift starts in 3h 43m* → *Shift ends in 1h 20m* while punched in → next shift (*Next shift Mon 10:00 PM · starts in 1d 4h*) after the shift, on off days and on approved leave.
 * Admin dashboard cards show the same (*starts in*, *started … ago*, *ends in*, *next …*).

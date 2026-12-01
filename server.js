@@ -790,6 +790,37 @@ function nextShift(u, now = Date.now()) {
   }
   return null;
 }
+/** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
+function projectChart(pr, month, now = Date.now()) {
+  const today = todayStr(now);
+  const members = projectMembers(pr.id);
+  const days = [];
+  for (let i = 1; i <= daysInMonth(month); i++) {
+    const date = `${month}-${pad(i)}`;
+    if (date > today || date < db.settings.startDate) continue;
+    const per = {};
+    let total = 0, target = 0;
+    for (const u of members) {
+      const a = u.projects.find((x) => x.projectId === pr.id);
+      const v = doneFor(u.username, pr.id, date) || 0;
+      per[u.username] = v; total += v; target += dailyTargetFor(u, a, date);
+    }
+    const adm = adminDone(pr.id, date) || 0;
+    if (pr.includeAdmin) total += adm;
+    days.push({ date, per, admin: adm, total: Math.round(total * 100) / 100, target });
+  }
+  const people = members.map((u) => {
+    const w = workForMonth(u, month).find((x) => x.projectId === pr.id);
+    return { username: u.username, name: u.name, done: w.done, target: w.target };
+  });
+  const adminMonth = adminMonthDone(pr.id, month);
+  return {
+    project: { id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, includeAdmin: pr.includeAdmin },
+    month, today, days, people, adminMonth,
+    monthDone: Math.round((people.reduce((x, p2) => x + p2.done, 0) + (pr.includeAdmin ? adminMonth : 0)) * 100) / 100,
+    monthTarget: pr.teamMonthlyTarget ?? Math.round(people.reduce((x, p2) => x + p2.target, 0)),
+  };
+}
 /** Staff whose shift starts within adminPreShiftMinutes (or has just started), not on leave/off,
  *  not punched in, and not handled/snoozed by the admin. After alertAfterMinutes the late alert takes over. */
 function startingSoon(now = Date.now()) {
@@ -1020,6 +1051,16 @@ async function api(req, res, url, body) {
     Object.assign(me, hashPassword(body.next));
     await saveDb();
     return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- project chart (admin: any project; staff: only their own projects) ---------------- */
+  if (p === '/api/chart' && m === 'GET') {
+    const mine = me.role === 'admin' ? db.projects : db.projects.filter((x) => (me.projects || []).some((a) => a.projectId === x.id));
+    const pr = mine.find((x) => x.id === url.searchParams.get('projectId')) || mine.find((x) => x.active) || mine[0];
+    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    if (!isMonth(month)) bad('Bad month');
+    if (!pr) return send(res, 200, { projects: [], project: null });
+    return send(res, 200, { projects: mine.map((x) => ({ id: x.id, name: x.name })), ...projectChart(pr, month, now) });
   }
 
   /* ---------------- user routes ---------------- */
