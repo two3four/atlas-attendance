@@ -230,7 +230,129 @@ function renderLogin() {
 async function logout() {
   try { const sub = await getPushSub(); if (sub) { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); } } catch {}
   try { await api('/api/logout', { method: 'POST' }); } catch {}
+  radioStop();
   S.me = null; history.replaceState(null, '', location.pathname); renderLogin();
+}
+
+/* =================================================================== */
+/* RADIO (owner only for now): live Pakistani stations from the free    */
+/* Radio Browser directory. Keeps playing while you switch tabs or lock */
+/* the phone (lock-screen controls via Media Session).                  */
+/* =================================================================== */
+const RADIO = { audio: null, station: null, list: null, loading: false, status: '' };
+const RADIO_APIS = ['https://all.api.radio-browser.info', 'https://de1.api.radio-browser.info', 'https://de2.api.radio-browser.info', 'https://fi1.api.radio-browser.info', 'https://nl1.api.radio-browser.info'];
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+async function radioFetch(path) {
+  for (const base of RADIO_APIS) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch(base + path, { signal: ctl.signal }); clearTimeout(t);
+      if (r.ok) return await r.json();
+    } catch {}
+  }
+  throw new Error('Could not reach the radio directory. Check the internet and try again.');
+}
+async function radioStations(force) {
+  const cached = lsGet('radioList', null);
+  if (!force && RADIO.list) return RADIO.list;
+  if (!force && cached && Date.now() - cached.at < 3 * 86400000) return (RADIO.list = cached.list);
+  try {
+    const raw = await radioFetch('/json/stations/bycountrycodeexact/PK?hidebroken=true&order=clickcount&reverse=true&limit=300');
+    const seen = new Set(); let list = [];
+    for (const x of raw) {
+      const url = x.url_resolved || x.url; const key = (x.name || '').trim().toLowerCase();
+      if (!url || !key || seen.has(key)) continue; seen.add(key);
+      list.push({ id: x.stationuuid, name: x.name.trim(), url, logo: x.favicon || '', city: x.state || '', tags: (x.tags || '').split(',').slice(0, 3).join(', '), codec: x.codec, kbps: x.bitrate, secure: url.startsWith('https:') });
+    }
+    // the app is https, so phones only play https streams; keep plain-http ones only if nothing else is available
+    const sec = list.filter((x) => x.secure); if (sec.length >= 5) list = sec;
+    lsSet('radioList', { at: Date.now(), list });
+    return (RADIO.list = list);
+  } catch (e) { if (cached) return (RADIO.list = cached.list); throw e; }
+}
+function radioEl() {
+  if (RADIO.audio) return RADIO.audio;
+  const a = new Audio(); a.preload = 'none';
+  const set = (st) => { RADIO.status = st; radioBar(); radioPanelRefresh(); };
+  a.addEventListener('playing', () => set('playing'));
+  a.addEventListener('waiting', () => set('loading'));
+  a.addEventListener('pause', () => { if (RADIO.status !== 'error') set(RADIO.station ? 'paused' : ''); });
+  a.addEventListener('error', () => { if (RADIO.station) { set('error'); toast(`📻 ${RADIO.station.name} is not working right now – try another station`, true); } });
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.setActionHandler('play', () => radioResume());
+    navigator.mediaSession.setActionHandler('pause', () => a.pause());
+    navigator.mediaSession.setActionHandler('stop', () => radioStop());
+  }
+  return (RADIO.audio = a);
+}
+function radioPlay(st) {
+  const a = radioEl();
+  RADIO.station = st; RADIO.status = 'loading';
+  lsSet('radioLast', st);
+  a.src = st.url; a.play().catch(() => {});
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: st.name, artist: 'Pakistan radio · Atlas Geo Mapping', artwork: st.logo ? [{ src: st.logo }] : [{ src: '/icon.svg' }] });
+  fetch(`${RADIO_APIS[0]}/json/url/${st.id}`).catch(() => {}); // tells the directory the station was played (keeps the list well ranked)
+  radioBar(); radioPanelRefresh();
+}
+function radioResume() { if (!RADIO.station) return; const a = radioEl(); a.src = RADIO.station.url; a.play().catch(() => {}); RADIO.status = 'loading'; radioBar(); radioPanelRefresh(); }
+function radioStop() {
+  if (RADIO.audio) { RADIO.audio.pause(); RADIO.audio.removeAttribute('src'); RADIO.audio.load(); }
+  RADIO.station = null; RADIO.status = ''; radioBar(); radioPanelRefresh();
+}
+function radioToggle() { if (!RADIO.station) return; if (RADIO.status === 'playing' || RADIO.status === 'loading') RADIO.audio.pause(); else radioResume(); }
+// small "now playing" bar above the bottom tabs
+function radioBar() {
+  let bar = document.getElementById('radioBar');
+  if (!RADIO.station || !S.me || !isOwner()) { bar?.remove(); document.body.classList.remove('radio-on'); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'radioBar'; bar.className = 'radio-bar'; document.body.appendChild(bar); }
+  document.body.classList.add('radio-on');
+  const st = RADIO.status, on = st === 'playing' || st === 'loading';
+  bar.innerHTML = `<button class="rb-main" data-rb="open"><span class="rb-ico ${st === 'playing' ? 'live' : ''}">📻</span><span class="rb-txt"><b>${esc(RADIO.station.name)}</b><small>${st === 'loading' ? 'Connecting…' : st === 'playing' ? '● Live' : st === 'error' ? 'Not working – pick another' : 'Paused'}</small></span></button>
+    <button class="rb-btn" data-rb="toggle" aria-label="${on ? 'Pause' : 'Play'}">${on ? '⏸' : '▶️'}</button><button class="rb-btn" data-rb="stop" aria-label="Stop">⏹</button>`;
+  bar.onclick = (e) => { const b = e.target.closest('[data-rb]'); if (!b) return; ({ open: radioPanel, toggle: radioToggle, stop: radioStop })[b.dataset.rb](); };
+}
+function radioPanelRefresh() { if (S.modalKind === 'radio') radioPanelPaint(); }
+function radioPanelPaint() {
+  const m = $modal.querySelector('.sheet'); if (!m) return;
+  const q = (RADIO.q || '').toLowerCase(), favs = lsGet('radioFavs', []);
+  const list = (RADIO.list || []).filter((x) => !q || `${x.name} ${x.city} ${x.tags}`.toLowerCase().includes(q));
+  list.sort((a, b) => favs.includes(b.id) - favs.includes(a.id));
+  const box = m.querySelector('#rList');
+  box.innerHTML = RADIO.loading ? loaderHTML('Finding Pakistani stations…')
+    : RADIO.err ? `<div class="notice bad">${esc(RADIO.err)}</div>`
+    : !list.length ? '<p class="muted">No station matches.</p>'
+    : list.map((x) => { const cur = RADIO.station?.id === x.id;
+      return `<div class="r-item ${cur ? 'cur' : ''}"><button class="r-play" data-play="${x.id}">
+        ${x.logo ? `<img src="${esc(x.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'r-noimg',textContent:'📻'}))">` : '<span class="r-noimg">📻</span>'}
+        <span class="r-name"><b>${esc(x.name)}</b><small>${esc([x.city, x.tags].filter(Boolean).join(' · ') || 'Pakistan')}</small></span>
+        <span class="r-state">${cur ? (RADIO.status === 'playing' ? '🔊' : RADIO.status === 'loading' ? '⏳' : RADIO.status === 'error' ? '⚠️' : '⏸') : '▶️'}</span></button>
+        <button class="r-fav" data-fav="${x.id}" aria-label="Favourite">${favs.includes(x.id) ? '⭐' : '☆'}</button></div>`; }).join('');
+  m.querySelector('#rNow').innerHTML = RADIO.station ? `Now: <b>${esc(RADIO.station.name)}</b> <button class="ghost sm" id="rStop">⏹ Stop</button>` : '<span class="muted">Tap a station to play. It keeps playing while you use the app.</span>';
+  m.querySelector('#rStop')?.addEventListener('click', radioStop);
+}
+async function radioPanel() {
+  openModal(`<div class="row between"><h2 style="margin:0">📻 Pakistan radio</h2><button class="ghost sm" id="rClose">Close</button></div>
+    <div class="small" id="rNow" style="margin:.5rem 0"></div>
+    <div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="rQ" placeholder="Search: FM 100, Lahore, news, music…" value="${esc(RADIO.q || '')}"><button class="secondary sm" id="rRe" title="Refresh list">↻</button></div>
+    <div id="rList" class="r-list"></div>`, (m) => {
+    m.querySelector('#rClose').onclick = closeModal;
+    m.querySelector('#rQ').oninput = (e) => { RADIO.q = e.target.value; radioPanelPaint(); };
+    m.querySelector('#rRe').onclick = () => load(true);
+    m.querySelector('#rList').onclick = (e) => {
+      const f = e.target.closest('[data-fav]');
+      if (f) { const favs = lsGet('radioFavs', []); const i = favs.indexOf(f.dataset.fav); i >= 0 ? favs.splice(i, 1) : favs.push(f.dataset.fav); lsSet('radioFavs', favs); return radioPanelPaint(); }
+      const b = e.target.closest('[data-play]'); if (!b) return;
+      const st = RADIO.list.find((x) => x.id === b.dataset.play);
+      if (RADIO.station?.id === st.id && RADIO.status !== 'error') radioToggle(); else radioPlay(st);
+    };
+  }, 'radio');
+  const load = async (force) => {
+    RADIO.loading = true; RADIO.err = ''; radioPanelPaint();
+    try { await radioStations(force); } catch (e) { RADIO.err = e.message; }
+    RADIO.loading = false; radioPanelPaint();
+  };
+  load(false);
 }
 
 /* ---------------- shell ---------------- */
@@ -248,11 +370,14 @@ function renderShell() {
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
       <div class="title">${esc(S.settings.companyName)}<small>${esc(S.me.name)} · ${isOwner() ? 'Owner' : S.me.role === 'admin' ? 'Admin' : 'Staff'}</small></div>
+      ${isOwner() ? '<button class="sm radio-btn" id="radioBtn" aria-label="Radio" title="Pakistan radio">📻</button>' : ''}
       <button class="sm" id="logoutBtn">Log out</button>
     </header>
     <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}${k === 'chat' ? '<span class="badge hidden" id="chatBadge"></span>' : ''}</button>`).join('')}</nav>
     <main id="view"></main>`;
   document.getElementById('logoutBtn').onclick = logout;
+  document.getElementById('radioBtn')?.addEventListener('click', radioPanel);
+  radioBar();
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.staffUser = null; S.chatGroup = null; renderShell(); });
   renderView();
   startReminders();

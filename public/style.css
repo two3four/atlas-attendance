@@ -430,3 +430,27 @@ body.in-chat main { padding-bottom: 7rem; }
 .fs-row { gap: .6rem; margin-bottom: .5rem; }
 .fs-btn { min-width: 3.4rem; font-weight: 700; }
 .fs-mid { text-align: center; flex: 1; }
+
+/* radio */
+.topbar .radio-btn { font-size: 1.1rem; padding: .35rem .55rem; }
+.radio-bar { position: fixed; left: .6rem; right: .6rem; bottom: calc(4.4rem + env(safe-area-inset-bottom)); z-index: 40; display: flex; align-items: center; gap: .3rem;
+  background: var(--brand); color: #fff; border-radius: 14px; padding: .35rem .4rem; box-shadow: 0 6px 20px #0004; max-width: 640px; margin: 0 auto; }
+.radio-bar button { background: transparent; color: #fff; border: 0; padding: .35rem; }
+.radio-bar .rb-main { flex: 1; min-width: 0; display: flex; justify-content: flex-start; align-items: center; gap: .5rem; text-align: left; font-weight: 400; }
+.radio-bar .rb-txt { min-width: 0; display: flex; flex-direction: column; }
+.radio-bar .rb-txt b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.radio-bar .rb-txt small { opacity: .85; font-size: .75rem; }
+.radio-bar .rb-btn { font-size: 1.15rem; width: 2.4rem; }
+.rb-ico.live { animation: rbPulse 1.4s ease-in-out infinite; }
+@keyframes rbPulse { 50% { transform: scale(1.18); } }
+body.radio-on main { padding-bottom: 9.5rem; }
+.r-list { margin-top: .6rem; max-height: 60vh; overflow-y: auto; }
+.r-item { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.r-item.cur { background: color-mix(in srgb, var(--brand) 10%, transparent); border-radius: 10px; }
+.r-play { flex: 1; min-width: 0; display: flex; align-items: center; gap: .6rem; background: transparent; color: var(--text); border: 0; padding: .55rem .3rem; text-align: left; font-weight: 400; }
+.r-play img, .r-noimg { width: 2.4rem; height: 2.4rem; border-radius: 8px; object-fit: cover; background: var(--line); display: grid; place-items: center; flex: none; }
+.r-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.r-name b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r-name small { color: var(--muted); font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r-fav { background: transparent; border: 0; font-size: 1.2rem; padding: .4rem; color: var(--text); }
+body.in-chat .radio-bar { bottom: auto; top: calc(4.2rem + env(safe-area-inset-top)); }
