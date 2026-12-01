@@ -325,6 +325,19 @@ async function withDb(write, fn) {
   } finally { client.release(); }
 }
 
+/** Chat fast path: update just this group's "last message" and the reader's mark in one small query,
+ *  instead of locking and re-saving the whole company record (a normal save waits for this row, so nothing is lost). */
+async function chatPatch(groupId, fields, readKey, readAt) {
+  const store = als.getStore();
+  if (!store?.client) return saveDb();
+  await store.client.query(`UPDATE app_state SET data = jsonb_set(data, '{chatGroups}', COALESCE((
+      SELECT jsonb_agg(CASE WHEN e->>'id' = $1 THEN e || $2::jsonb ELSE e END ORDER BY i)
+      FROM jsonb_array_elements(data->'chatGroups') WITH ORDINALITY t(e, i)), '[]'::jsonb))
+    || jsonb_build_object('chatRead', COALESCE(data->'chatRead', '{}'::jsonb) || jsonb_build_object($3::text,
+       GREATEST($4::bigint, COALESCE((data->'chatRead'->>$3)::bigint, 0))))
+    WHERE id = 1`, [groupId, JSON.stringify(fields || {}), readKey, Math.round(readAt)]);
+}
+
 async function loadDb() {
   if (DATABASE_URL) {
     getPool(); await tableReady;
@@ -1383,7 +1396,7 @@ async function api(req, res, url, body) {
     }
     if (cg[2] === '/read' && m === 'POST') {
       db.chatRead[`${me.username}|${g.id}`] = Math.max(db.chatRead[`${me.username}|${g.id}`] || 0, Number(body.at) || now);
-      await saveDb();
+      await chatPatch(g.id, null, `${me.username}|${g.id}`, db.chatRead[`${me.username}|${g.id}`]);
       return send(res, 200, { ok: true });
     }
     if (cg[2] === '/messages' && m === 'GET') {
@@ -1421,7 +1434,7 @@ async function api(req, res, url, body) {
       if (mentions.length) pushLater(mentions, { title: `📣 ${me.name} mentioned you in ${g.name}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
       pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
       if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
-      await saveDb();
+      await chatPatch(g.id, { lastAt: g.lastAt, lastText: g.lastText, lastAuthor: g.lastAuthor }, `${me.username}|${g.id}`, now);
       return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(',') }), authorName: displayName(me.username), mine: true });
     }
   }
@@ -2293,7 +2306,9 @@ async function handle(req, res) {
         if (new URL(req.headers.origin).host !== host) throw new HttpError(403, 'Bad origin');
       }
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
-      if (SERVERLESS) await withDb(req.method !== 'GET' || url.pathname === '/api/cron', () => api(req, res, url, body));
+      // sending a chat message / marking read skips the big lock (see chatPatch) -> the ✓ comes back faster
+      const light = req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read)$/.test(url.pathname);
+      if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body));
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);
   } catch (e) {
