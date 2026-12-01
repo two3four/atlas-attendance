@@ -312,9 +312,11 @@ async function checkLateAlerts() {
   updateReportBadge((r.reports || []).length);
   S.seenReports ||= new Set();
   const newReps = S.tab === 'markups' ? [] : (r.reports || []).filter((x) => !S.seenReports.has(x.id));
+  S.seenStarting ||= new Set();
+  const starting = (r.starting || []).filter((x) => !S.seenStarting.has(x.username + '|' + x.date));
   // no work reminder while the admin is already on the Daily work screen
   const wr = S.tab === 'markups' ? null : r.workReminder;
-  if (!r.alerts.length && !outs.length && !wr && !newReps.length) { if (S.modalKind === 'late') closeModal(); return; }
+  if (!r.alerts.length && !outs.length && !wr && !newReps.length && !starting.length) { if (S.modalKind === 'late') closeModal(); return; }
   const ago = (ts) => { const m = Math.floor((Date.now() + S.clockOffset - ts) / 60000); return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; };
   const wasOpen = S.modalKind === 'late';
   openModal(`
@@ -330,6 +332,10 @@ async function checkLateAlerts() {
           <button class="ghost sm" data-act="snooze">⏰ 5 min</button>
         </div>
       </li>`).join('')}</ul>` : ''}
+    ${starting.length ? `<div class="work-remind starting">
+      <h2 style="margin:0 0 .3rem">⏰ Shift starting soon</h2>
+      ${starting.map((x) => `<div class="small">• <b>${esc(x.name)}</b> starts at <b>${t12(x.shiftStart)}</b> · in ${x.minutes} min</div>`).join('')}
+      <button class="ok sm block" id="stOk" style="margin-top:.5rem">OK</button></div>` : ''}
     ${newReps.length ? `<div class="work-remind">
       <h2 style="margin:0 0 .3rem">📥 Work reported by staff</h2>
       ${newReps.map((x) => `<div class="small">• <b>${esc(x.name)}</b>: ${num(x.count)} ${esc(x.unit)} (${esc(x.project)})${x.note ? ` – “${esc(x.note)}”` : ''} · ${fmtTime(x.at)}</div>`).join('')}
@@ -360,6 +366,10 @@ async function checkLateAlerts() {
     ${r.alerts.length || outs.length ? '<button class="ghost block" id="lateAllSnooze">Remind me about all in 5 min</button>' : '<button class="ghost block" id="lateAllSnooze">Close</button>'}`, (m) => {
     bindNotifyButton(m);
     const repSeen = () => newReps.forEach((x) => S.seenReports.add(x.id));
+    m.querySelector('#stOk')?.addEventListener('click', () => {
+      starting.forEach((x) => S.seenStarting.add(x.username + '|' + x.date));
+      m.querySelector('.starting').remove(); if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) closeModal();
+    });
     m.querySelector('#repGo')?.addEventListener('click', () => { repSeen(); const x = newReps[0]; S.markDate = x.date; S.markProj = x.projectId; closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
     m.querySelector('#repLater')?.addEventListener('click', () => { repSeen(); m.querySelector('#repLater').closest('.work-remind').remove(); if (!m.querySelector('[data-alert]') && !m.querySelector('.work-remind')) closeModal(); });
     m.querySelector('#wrNow')?.addEventListener('click', () => { m.querySelector('.work-remind').remove(); if (!m.querySelector('[data-alert]')) closeModal(); S.tab = 'markups'; S.staffUser = null; renderShell(); });
@@ -379,7 +389,7 @@ async function checkLateAlerts() {
     m.querySelectorAll('[data-alert]').forEach((li) => li.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(li, b.dataset.act)));
     m.querySelector('#lateAllSnooze').onclick = async () => { if (!m.querySelector('[data-alert]')) return closeModal(); for (const li of [...m.querySelectorAll('[data-alert]')]) await act(li, li.querySelector('[data-act=out-set]') ? 'out-snooze' : 'snooze'); };
   }, 'late');
-  if (!wasOpen) systemNotify(newReps.length ? 'Work reported by staff' : r.alerts.length ? 'Staff not punched in' : outs.length ? 'Staff forgot to punch out' : 'Update daily work', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
+  if (!wasOpen) systemNotify(starting.length ? 'Shift starting soon' : newReps.length ? 'Work reported by staff' : r.alerts.length ? 'Staff not punched in' : outs.length ? 'Staff forgot to punch out' : 'Update daily work', [...r.alerts.map((a) => `${a.name} (${a.minutesLate} min late)`), ...outs.map((a) => `${a.name} still punched in`)].join(', '));
 }
 
 /** Staff: shift is over but still punched in -> ask to punch out (again every 15 min). */
@@ -1483,6 +1493,7 @@ async function adminSettings(v) {
         <div><label>Lates allowed before half day</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
         <div><label>Admin alert if not punched in after (min)</label><input type="number" min="1" max="600" name="alertAfterMinutes" value="${s.alertAfterMinutes ?? 30}" inputmode="numeric"></div>
+        <div><label>Tell admin before each shift starts (min, 0 = off)</label><input type="number" min="0" max="120" name="adminPreShiftMinutes" value="${s.adminPreShiftMinutes ?? 10}" inputmode="numeric"></div>
         <div><label>Remind admin to update daily work every (min, 0 = off)</label><input type="number" min="0" max="600" name="workReminderMinutes" value="${s.workReminderMinutes ?? 60}" inputmode="numeric"></div>
         <div><label>Hourly reminder to staff</label><select name="hourlyReminder"><option value="1" ${s.hourlyReminder !== false ? 'selected' : ''}>On</option><option value="0" ${s.hourlyReminder === false ? 'selected' : ''}>Off</option></select></div>
         <div class="full"><label>Off days for newly added staff</label><div class="checks">${WD.map((w, i) => `<label><input type="checkbox" name="wo" value="${i}" ${s.weeklyOff.includes(i) ? 'checked' : ''}>${w}</label>`).join('')}</div></div>
@@ -1504,7 +1515,7 @@ async function adminSettings(v) {
   const f = v.querySelector('#setForm');
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
     const d = formData(f);
-    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
+    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), adminPreShiftMinutes: Number(d.adminPreShiftMinutes ?? 10), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
     const r = await api('/api/admin/settings', { method: 'PUT', body });
     Object.assign(S.settings, r); toast('Settings saved'); renderShell();
   }); };

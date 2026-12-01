@@ -309,6 +309,20 @@ const app = require('../server.js');
     h2.schedule = keep;
   }
 
+  // Admin "shift starting soon": 10 min before, not on leave, not punched in
+  {
+    const tz2 = db.settings.timezone; const T = (d, t) => app.zonedToUtc(d, t, tz2);
+    const h2 = db.users.find((x) => x.username === 'hamza'); const keep = h2.schedule;
+    h2.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '22:00', end: '02:00' }));
+    const names = (ts) => app.startingSoon(ts).map((x) => x.username);
+    assert.ok(!names(T('2026-12-21', '21:45')).includes('hamza'), '15 min before: not yet');
+    assert.ok(names(T('2026-12-21', '21:51')).includes('hamza'), '9 min before: yes');
+    assert.ok(!names(T('2026-12-09', '21:55')).includes('hamza'), 'on approved leave 9 Dec: no');
+    db.attendance['hamza|2026-12-21'] = { in: T('2026-12-21', '21:50') };
+    assert.ok(!names(T('2026-12-21', '21:55')).includes('hamza'), 'already punched in: no');
+    delete db.attendance['hamza|2026-12-21']; h2.schedule = keep;
+  }
+
   // CSV export
   const csv = await call('admin', 'GET', '/api/admin/export?month=2026-12');
   assert.equal(csv.status, 200); assert.ok(String(csv.d).includes('Usman'));

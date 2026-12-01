@@ -46,7 +46,7 @@ const b64u = (b) => Buffer.from(b).toString('base64url');
   db.leaves.push({ id: 'lv1', username: 'gull', name: 'Gull', date: '2026-12-18', reason: 'x', status: 'approved', createdAt: 0 });
   const D = '2026-12-18';
   const run = async (t) => { received.length = 0; await app.runNotifications(t); await new Promise((r) => setTimeout(r, 100)); return received.slice().sort(); };
-  assert.deepEqual(await run(T(D, '21:50')), ['usman'], 'shift starts soon (only usman, gull on leave)');
+  assert.deepEqual(await run(T(D, '21:50')), ['admin', 'usman'], 'shift starts soon: usman told, admin told 10 min before (gull on leave: nothing)');
   assert.deepEqual(await run(T(D, '21:55')), [], 'no repeat');
   assert.deepEqual(await run(T(D, '22:35')), ['admin', 'usman'], 'late: usman told, admin told');
   db.attendance[`usman|${D}`] = { in: T(D, '22:40') };

@@ -106,6 +106,7 @@ function migrate(state) {
   state.projectsInit = true;
   if (state.settings.alertAfterMinutes === undefined) state.settings.alertAfterMinutes = 30;
   if (state.settings.workReminderMinutes === undefined) state.settings.workReminderMinutes = 60;
+  if (state.settings.adminPreShiftMinutes === undefined) state.settings.adminPreShiftMinutes = 10;
   if (!state.workUpdated || typeof state.workUpdated !== 'object') state.workUpdated = {};
   if (!Array.isArray(state.pushSubs)) state.pushSubs = [];          // phone/browser subscriptions
   if (!Array.isArray(state.reports)) state.reports = [];            // work reported by staff, waiting for admin
@@ -162,6 +163,7 @@ function seed() {
       graceMinutes: 0,
       alertAfterMinutes: 30,  // admin pop-up when someone hasn't punched in this long after shift start
       workReminderMinutes: 60, // remind admin to update daily work this often while staff are on shift (0 = off)
+      adminPreShiftMinutes: 10, // tell admin this many minutes before each person's shift starts (0 = off)
       hourlyReminder: true,   // staff pop-up every hour of their shift with work done / left
       paidLeavesPerMonth: 2,
       lateLimit: 3,
@@ -788,6 +790,20 @@ function nextShift(u, now = Date.now()) {
   }
   return null;
 }
+/** Staff whose shift starts within adminPreShiftMinutes (not on leave/off, not punched in yet). */
+function startingSoon(now = Date.now()) {
+  const within = (db.settings.adminPreShiftMinutes ?? 10) * 60000;
+  if (!within) return [];
+  const out = [];
+  for (const u of db.users) {
+    if (u.role !== 'user' || !u.active) continue;
+    const nx = nextShift(u, now);
+    if (!nx || nx.start - now > within) continue;
+    if (db.attendance[recKey(u.username, nx.date)]?.in) continue; // already punched in early
+    out.push({ username: u.username, name: u.name, date: nx.date, start: nx.start, shiftStart: daySched(u, nx.date).start, minutes: Math.ceil((nx.start - now) / 60000) });
+  }
+  return out;
+}
 /** Staff member is not to be disturbed that day: off day, holiday, approved leave, not started yet. */
 const quietDay = (u, date) => date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
 
@@ -822,6 +838,8 @@ async function runNotifications(now = Date.now()) {
   }
   // admin
   const admins = adminNames();
+  for (const a of startingSoon(now))
+    sent += await pushOnce(`apre|${a.username}|${a.date}`, admins, { title: `${a.name}'s shift starts in ${a.minutes} min`, body: `Shift starts at ${fmtClock(a.start)}. Not punched in yet.`, tag: `apre-${a.username}`, url: '/' }, now);
   for (const a of lateAlerts(now))
     sent += await pushOnce(`alate|${a.username}|${a.date}`, admins, { title: `${a.name} hasn't punched in`, body: `${a.minutesLate} min late (shift ${a.shiftStart}). Open to mark reminded or on leave.`, tag: `alate-${a.username}`, url: '/' }, now);
   for (const a of punchOutAlerts(now))
@@ -1393,7 +1411,7 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true });
     }
     /* ----- late punch-in alerts ----- */
-    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), workReminder: workReminder(now), reports: db.reports.filter((r) => r.status === 'pending').map(reportOut), serverTime: now });
+    if (p === '/api/admin/alerts' && m === 'GET') return send(res, 200, { alerts: lateAlerts(now), outAlerts: punchOutAlerts(now), workReminder: workReminder(now), reports: db.reports.filter((r) => r.status === 'pending').map(reportOut), starting: startingSoon(now), serverTime: now });
     if (p === '/api/admin/reports' && m === 'GET') {
       const date = url.searchParams.get('date');
       return send(res, 200, db.reports.filter((r) => (date ? r.date === date : true) && (url.searchParams.get('all') ? true : r.status === 'pending')).sort((a, b) => a.at - b.at).map(reportOut));
@@ -1482,7 +1500,7 @@ async function api(req, res, url, body) {
       }
       if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
       if (body.hourlyReminder !== undefined) s.hourlyReminder = !!body.hourlyReminder;
-      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes', 'workReminderMinutes']) {
+      for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes', 'workReminderMinutes', 'adminPreShiftMinutes']) {
         if (body[k] !== undefined) { const v = Number(body[k]); if (!Number.isInteger(v) || v < 0 || v > 600) bad(`Bad ${k}`); s[k] = v; }
       }
       if (body.weeklyOff !== undefined) {
@@ -1544,7 +1562,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
