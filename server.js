@@ -149,7 +149,7 @@ function migrate(state) {
   }
   // One-time figures given by the owner (Dec 2026): salaries, monthly expenses, previous overdue
   if (!state.dataDec2026 && process.env.SKIP_COMPANY_DATA !== '1') {
-    const sal = { hamza: 7333, zubair: 31000, usman: 12000, gull: 18000, raheel: 140000 };
+    const sal = { hamza: 7333, zubair: 31000, usman: 12000, gull: 18000, raheel: 130000 };
     for (const [un, v] of Object.entries(sal)) { const u = state.users.find((x) => x.username === un); if (u) u.salary = v; }
     const tz = state.settings.timezone || 'Asia/Karachi';
     const cur = localParts(Date.now(), tz).date.slice(0, 7);
@@ -176,6 +176,12 @@ function migrate(state) {
       ];
     }
     state.raheelSplit2026 = true;
+  }
+  if (!state.raheel130k && process.env.SKIP_COMPANY_DATA !== '1') {
+    // correction from the owner: Raheel's salary is 130,000 (40k third party + 90k owner)
+    const r = state.users.find((u) => u.username === 'raheel');
+    if (r && r.salary === 140000) r.salary = 130000;
+    state.raheel130k = true;
   }
   if (!state.exemptZubairRaheel) {
     for (const un of ['zubair', 'raheel']) { const u = state.users.find((x) => x.username === un); if (u) u.noAttendance = true; }
