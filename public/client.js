@@ -2013,8 +2013,49 @@ const chatTime = (ts) => { const d = new Date(ts + 0); const same = new Intl.Dat
 const groupDp = (g, size = 44) => g.photo ? `<img class="dp" src="${esc(g.photo)}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(g.name))}</span>`;
 function startChatBadge() {
   if (S.chatBadgeTimer) return;
-  const tick = async () => { try { const r = await api('/api/chat/groups'); const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); } } catch {} };
-  tick(); S.chatBadgeTimer = setInterval(tick, 30000);
+  S.chatSeenLast = null;
+  const tick = async () => {
+    try {
+      const r = await api('/api/chat/groups');
+      const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
+      // pop-up at the top for a new message (not for the chat you are reading, not on the first check)
+      const newest = r.groups.filter((g) => g.unread && g.lastAuthor !== S.me.username).sort((a, b2) => b2.lastAt - a.lastAt)[0];
+      if (S.chatSeenLast !== null && newest && newest.lastAt > S.chatSeenLast && !(S.tab === 'chat' && S.chatGroup === newest.id)) showTopPop(newest);
+      S.chatSeenLast = Math.max(S.chatSeenLast || 0, ...r.groups.map((g) => g.lastAt || 0));
+    } catch {}
+  };
+  tick(); S.chatBadgeTimer = setInterval(tick, 15000);
+}
+/** Bar that slides down from the top for a new chat message; tap to open the chat. */
+function showTopPop(g) {
+  let el = document.getElementById('topPop');
+  if (!el) { el = document.createElement('div'); el.id = 'topPop'; el.className = 'top-pop'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.classList.toggle('mention', !!g.mentioned);
+  el.innerHTML = `${groupDp(g, 38)}<div style="min-width:0;flex:1"><b>${g.mentioned ? '📣 ' : '💬 '}${esc(g.name)}</b><div class="small cl-last">${g.mentioned ? 'You were mentioned · ' : ''}${g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || '')}</div></div><button class="ghost sm" aria-label="Close">✕</button>`;
+  requestAnimationFrame(() => el.classList.add('show'));
+  clearTimeout(S.topPopT); S.topPopT = setTimeout(() => el.classList.remove('show'), 6500);
+  el.onclick = (e) => {
+    el.classList.remove('show');
+    if (e.target.closest('button')) return;
+    S.tab = 'chat'; S.chatGroup = g.id; S.staffUser = null; renderShell();
+  };
+  try { navigator.vibrate?.(g.mentioned ? [120, 60, 120] : 80); } catch {}
+}
+/** Banner at the top of Chat asking to turn notifications on (only while they are off). */
+async function chatNotifBanner(v) {
+  const st = await pushStatus();
+  let later = false; try { later = sessionStorage.getItem('chatNotifLater') === '1'; } catch {}
+  if (st === 'on' || st === 'unsupported' || later) return;
+  const msg = st === 'ios-home' ? 'On iPhone: tap <b>Share → Add to Home Screen</b>, open the app from the home screen, then turn notifications on.'
+    : st === 'denied' ? 'Notifications are blocked. Open the site settings (🔒 next to the address) → Notifications → <b>Allow</b>, then reload.'
+    : 'Get new messages and <b>@mentions</b> on this phone, even when the app is closed.';
+  v.insertAdjacentHTML('afterbegin', `<div class="notif-banner" id="nBan"><span style="font-size:1.4rem">🔔</span><div style="flex:1"><b>Turn on notifications</b><div class="small">${msg}</div></div>
+    <div class="nb-actions">${st === 'ask' ? '<button class="sm" id="nbOn">Turn on</button>' : ''}<button class="ghost sm" id="nbLater">Later</button></div></div>`);
+  v.querySelector('#nbLater').onclick = () => { try { sessionStorage.setItem('chatNotifLater', '1'); } catch {} v.querySelector('#nBan').remove(); };
+  v.querySelector('#nbOn')?.addEventListener('click', (e) => withBtn(e.target, async () => {
+    try { await enablePush(); v.querySelector('#nBan')?.remove(); toast('🔔 Notifications are on for this phone'); }
+    catch (err) { toast(err.message, true); }
+  }));
 }
 /** Shrink a picture before sending (max side px, JPEG). */
 async function shrinkImage(file, max = 1600, q = 0.8) {
@@ -2089,6 +2130,7 @@ async function chatList(v) {
     </div>`;
   v.querySelectorAll('[data-g]').forEach((li) => li.onclick = () => { S.chatGroup = li.dataset.g; renderView(); });
   v.querySelector('#newGroup').onclick = () => groupModal(null);
+  chatNotifBanner(v);
 }
 
 async function groupModal(g) {
@@ -2128,6 +2170,7 @@ async function chatRoom(v) {
   const g = r.groups.find((x) => x.id === gid);
   if (!g) { S.chatGroup = null; return chatList(v); }
   document.body.classList.add('in-chat');
+  S.chatSeenLast = Math.max(S.chatSeenLast || 0, g.lastAt || 0);
   v.innerHTML = `
     <div class="chat-head card">
       <button class="ghost sm" id="back" aria-label="Back to chats">‹</button>
@@ -2148,6 +2191,7 @@ async function chatRoom(v) {
         <button type="button" class="ghost sm" id="recCancel" aria-label="Cancel recording">✕</button><button type="button" class="send" id="recSend" aria-label="Send voice note">➤</button></div>
     </form>`;
   v.querySelector('#back').onclick = () => { S.chatGroup = null; renderView(); };
+  chatNotifBanner(v);
   v.querySelector('#gSet')?.addEventListener('click', () => groupModal(g));
   const box = v.querySelector('#msgs');
   let msgs = await chatDB.msgs(gid);

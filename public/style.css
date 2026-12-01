@@ -413,3 +413,14 @@ body.in-chat main { padding-bottom: 7rem; }
 .mention-pop button:hover, .mention-pop button:focus-visible { background: var(--bg); }
 .mention-pop .small { margin-left: auto; }
 .mention-pop button { justify-content: flex-start; }
+/* chat: notifications banner + top pop-up */
+.notif-banner { display: flex; gap: .6rem; align-items: center; padding: .7rem .8rem; margin-bottom: .8rem; border-radius: 14px; background: linear-gradient(135deg, #e3f1ee, #fdf1dc); border: 1px solid #d9e9e4; }
+.notif-banner .nb-actions { display: flex; flex-direction: column; gap: .25rem; align-items: stretch; }
+.top-pop { position: fixed; left: 50%; top: 0; z-index: 70; width: min(520px, calc(100% - 20px)); transform: translate(-50%, -120%);
+  display: flex; align-items: center; gap: .6rem; padding: .65rem .7rem; margin-top: calc(8px + env(safe-area-inset-top));
+  background: #17211f; color: #fff; border-radius: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.25); cursor: pointer; transition: transform .3s cubic-bezier(.2,.9,.3,1.2); }
+.top-pop.show { transform: translate(-50%, 0); }
+.top-pop .small { color: #cfe7e1; }
+.top-pop.mention { background: #8a5a00; }
+.top-pop button { color: #fff; }
+@media (prefers-reduced-motion: reduce) { .top-pop { transition: none; } }
