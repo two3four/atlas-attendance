@@ -55,6 +55,8 @@ Render's free plan sleeps after 15 minutes without visitors, so the first open a
 Usernames are not case-sensitive.
 
 ## Owner (Sidd)
+* Tabs: Home · Owner · Work · Projects · Staff · Leaves · Settings. The **Owner** tab has sections: 💰 Profit · 📈 Reports · 💸 Expenses · 💵 Salary payments · 🧮 Income & calculator · 👥 People & admin.
+* The page address remembers the tab/section (e.g. `#owner/reports`, `#staff/usman`), so refresh and the Back button keep you in place.
 * Can do everything, sees all salaries, manages every profile and **chooses who is admin** (Owner → People & admin → *Make admin / Make staff*). Sets the admin's salary and password, can block the admin's login.
 * **👑 Owner → Costs & profit:** salaries are **not calculated** – the owner types the salaries paid for each month (✏️ Figures), and split/tracked salaries (e.g. Raheel) come from **💵 Salary payments** (paid / not paid yet). Tick what counts in the total (salaries typed, split salaries paid / not paid, office expenses paid / due, earlier dues, each expense type) and see **Project income** and **Profit**. For old months the owner can simply type the **profit**. Project income = tasks × Rs per task or hours × Rs per hour + fixed monthly amount (owner only).
 * **📈 Reports (owner):** *Profit by month* – income, costs and profit per month as a chart with a filter (last 3/6/12 months, this year, custom range) and group totals/average. *Backup money* – what it costs to run the office with no project income for N months (default 3): tick each salary and monthly expense, *half salary for staff* option, other costs, cash in hand → needed amount, shortfall/extra and months covered, with a month-by-month chart.

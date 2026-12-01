@@ -343,3 +343,15 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
   .contour { stroke-dashoffset: 0; }
   .ripple { display: none; }
 }
+.owner-nav { display: flex; gap: .4rem; overflow-x: auto; padding: .1rem 0 .8rem; scrollbar-width: none; position: sticky; top: 56px; z-index: 5; background: var(--bg); }
+.owner-nav::-webkit-scrollbar { display: none; }
+.owner-nav .chip-btn { white-space: nowrap; box-shadow: var(--shadow); }
+@media (min-width: 760px) { .owner-nav { top: 104px; } }
+details.fold > summary { cursor: pointer; list-style: none; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: '▸ '; color: var(--muted); }
+details.fold[open] > summary::before { content: '▾ '; }
+details.fold[open] > summary { margin-bottom: .6rem; }
+.howto { margin-top: .5rem; }
+.howto > summary { cursor: pointer; color: var(--brand); font-weight: 600; font-size: .88rem; }
+.howto[open] > summary { margin-bottom: .3rem; }

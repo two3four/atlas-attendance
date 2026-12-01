@@ -157,7 +157,24 @@ function setMe(r) {
   S.month = r.today.slice(0, 7);
   S.perms = r.perms || {};
   S.tab = isMgr() ? 'dashboard' : 'today';
+  routeFromHash();
 }
+const currentTabs = () => (isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS.filter(([k]) => !(S.me.noAttendance && k === 'leave')));
+/** Read "#tab/extra" from the address so a refresh or the Back button keeps you where you were. */
+function routeFromHash() {
+  const [tab, extra] = decodeURIComponent(location.hash.replace(/^#/, '')).split('/');
+  if (!S.me || !tab) return;
+  if (!currentTabs().some(([k]) => k === tab)) return;
+  S.tab = tab;
+  S.staffUser = tab === 'staff' && extra ? extra : null;
+  if (tab === 'owner') S.ownerSub = OWNER_SECTIONS.some(([k]) => k === extra) ? extra : (S.ownerSub || 'money');
+}
+function writeHash() {
+  const extra = S.tab === 'staff' ? S.staffUser : S.tab === 'owner' ? S.ownerSub : null;
+  const h = '#' + [S.tab, extra].filter(Boolean).map(encodeURIComponent).join('/');
+  if (location.hash !== h) history.pushState(null, '', h);
+}
+window.addEventListener('popstate', () => { if (!S.me) return; const before = S.tab; routeFromHash(); if (S.tab !== before) renderShell(); else renderView(); });
 function adminTabs() {
   const t = ADMIN_TABS.filter(([k]) => k !== 'projects' || can('projects')); // projects are owner-only unless allowed
   if (can('expenses')) t.splice(t.length - 1, 0, ['expenses', '💸', 'Expenses']);
@@ -199,17 +216,20 @@ function renderLogin() {
 async function logout() {
   try { const sub = await getPushSub(); if (sub) { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); } } catch {}
   try { await api('/api/logout', { method: 'POST' }); } catch {}
-  S.me = null; renderLogin();
+  S.me = null; history.replaceState(null, '', location.pathname); renderLogin();
 }
 
 /* ---------------- shell ---------------- */
 const USER_TABS = [['today', '⏱', 'Today'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
-const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['reports', '📈', 'Reports'], ['expenses', '💸', 'Expenses'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
+const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
+// sections inside the owner's tab (one shown at a time)
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
   document.title = 'Atlas Geo Mapping';
-  const tabs = isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS.filter(([k]) => !(S.me.noAttendance && k === 'leave'));
+  const tabs = currentTabs();
+  if (!tabs.some(([k]) => k === S.tab)) S.tab = tabs[0][0];
   $app.innerHTML = `
     <header class="topbar">
       <img class="logo" src="/icon.svg" alt="">
@@ -520,6 +540,7 @@ function updateBadge(n) {
 }
 async function renderView() {
   clearInterval(S.clockTimer);
+  writeHash();
   const v = document.getElementById('view');
   v.innerHTML = loaderHTML();
   window.scrollTo(0, 0);
@@ -1078,7 +1099,7 @@ async function adminMarkups(v) {
       ${r.projects.length > 1 ? `<label style="margin-top:.6rem">Project</label>
       <div class="chips proj-pick">${r.projects.map((p) => `<button type="button" class="chip-btn ${p.id === sel.id ? 'on' : ''}" data-pickproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${S.markDate < r.editableFrom ? `<div class="notice bad small" style="margin-top:.5rem">🔒 This day is locked. The admin can change this month only — ask the owner.</div>` : ''}
-      <div class="small muted" style="margin-top:.5rem">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div>
+      <details class="howto"><summary>How it works</summary>      <div class="small muted">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div></details>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
     ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).length ? `<div class="notice warn small">📥 Other reports waiting: ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).map((x) => `<button type="button" class="ghost sm" data-goreport="${esc(x.id)}">${esc(x.name)} ${num(x.count)} · ${esc(x.project)} · ${esc(fmtDate(x.date))}</button>`).join(' ')}</div>` : ''}
@@ -1107,7 +1128,7 @@ async function adminMarkups(v) {
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       ${p.members.length >= 2 ? `<div class="shared-box">
         <div class="row between"><b>🤝 Shared work</b><button type="button" class="secondary sm" data-addsh>+ Add shared</button></div>
-        <div class="small muted">Markups done together by 2 or more people. Type them in <b>each</b> person's count above; the partner's part is then taken off so they count once — e.g. Gull typed 5, shared 3 with Usman → Gull 5 − 1.5 = <b>3.5</b>.</div>
+        <details class="howto"><summary class="small">What is shared work?</summary><div class="small muted">Markups done together by 2 or more people. Type them in <b>each</b> person's count above; the partner's part is then taken off so they count once — e.g. Gull typed 5, shared 3 with Usman → Gull 5 − 1.5 = <b>3.5</b>.</div></details>
         <div class="sh-list">${p.shared.map((e) => sharedEntryHtml(p, e)).join('')}</div>
       </div>` : ''}
       <div class="prod-row admin-row">
@@ -1713,6 +1734,19 @@ async function expensesView(v) {
 /* OWNER (Sidd)                                                         */
 /* =================================================================== */
 async function ownerView(v) {
+  S.ownerSub = S.ownerSub || 'money';
+  const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
+  const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
+  if (S.ownerSub === 'reports' || S.ownerSub === 'expenses') {
+    v.innerHTML = chips + '<div id="osub"></div>'; bindChips();
+    return (S.ownerSub === 'reports' ? ownerReports : expensesView)(v.querySelector('#osub'));
+  }
+  await ownerMain(v);
+  v.insertAdjacentHTML('afterbegin', chips); bindChips();
+  // show only the chosen section
+  v.querySelectorAll('[data-sec]').forEach((el) => el.classList.toggle('hidden', el.dataset.sec !== S.ownerSub));
+}
+async function ownerMain(v) {
   const [pm, c, people, sp] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people'), api('/api/owner/salary-pays?month=' + S.month)]);
   let f0 = { salEntered: true, partsPaid: true, partsDue: false, expPaid: true, expDue: true, dues: false };
   try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter3') || '{}') }; } catch {}
@@ -1720,7 +1754,7 @@ async function ownerView(v) {
   try { excl = { ...excl, ...JSON.parse(localStorage.getItem('ownerCostExclude') || '{}') }; } catch {}
   const admins = people.filter((p) => p.role === 'admin');
   v.innerHTML = `
-    <div class="card">
+    <div class="card" data-sec="money">
       <div class="row between"><h2 style="margin:0">💰 Costs &amp; profit</h2>${monthPicker('o')}</div>
       ${c.profitEntered != null ? `<div class="notice ok" style="margin-top:.6rem">Profit for ${esc(fmtMonth(S.month))} was typed in: <b>${c.profitEntered < 0 ? '−' : ''}${money(Math.abs(c.profitEntered))}</b> (shown below instead of a calculation).</div>` : ''}
       <div class="cost-filter">
@@ -1761,7 +1795,7 @@ async function ownerView(v) {
       </details>
       <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
     </div>
-    <div class="card"><div class="row between"><h2 style="margin:0">💵 Salary payments</h2><span class="small muted">${esc(fmtMonth(S.month))}</span></div>
+    <div class="card" data-sec="salaries"><div class="row between"><h2 style="margin:0">💵 Salary payments</h2>${monthPicker('o2')}</div>
       <p class="small muted">For salaries paid in parts or tracked separately (e.g. Raheel: part from a third party, part from you). Tick each part when it is paid.</p>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap;margin-bottom:.4rem"><select id="splitWho">${people.filter((p) => p.role !== 'owner').map((p) => `<option value="${esc(p.username)}">${esc(p.name)}</option>`).join('')}</select><button class="secondary sm" id="splitAdd" style="white-space:nowrap">+ Track salary</button></div>
       <div class="grid stats"><div class="stat ok"><div class="v money">${money(sp.paid)}</div><div class="l">Paid</div></div><div class="stat ${sp.due ? 'warn' : ''}"><div class="v money">${money(sp.due)}</div><div class="l">Still due</div></div></div>
@@ -1776,7 +1810,7 @@ async function ownerView(v) {
         <button class="ghost sm" data-addpart="${esc(x.username)}" data-left="${x.parts.length ? x.unplanned : x.net}">+ Add / split payment</button>
       </div>`).join('') || '<p class="muted">No split salaries this month.</p>'}
     </div>
-    <div class="card"><h2>📁 Project income (only you see this)</h2>
+    <div class="card" data-sec="income"><h2>📁 Project income (only you see this)</h2>
       <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct the daily work of any past month (Daily work tab).</p>
       ${c.projects.map((p) => `<form class="proj-inc" data-pid="${esc(p.id)}">
         <div class="row between"><b>${esc(p.name)}</b><span class="small">${num(p.units)} ${esc(p.unit)} · ${num(p.hours)} h → <b>${money(p.revenue)}</b></span></div>
@@ -1787,7 +1821,7 @@ async function ownerView(v) {
           <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div></div>
         <button class="secondary sm" style="margin-top:.4rem">Save</button></form>`).join('') || '<p class="muted">No projects yet.</p>'}
     </div>
-    <div class="card"><h2>🧮 Profit calculator</h2>
+    <div class="card" data-sec="income"><h2>🧮 Profit calculator</h2>
       <p class="small muted" style="margin-top:0">Try numbers to predict profit. Uses each project's rate. Nothing is saved.</p>
       <div class="calc-rows">${c.projects.map((p) => `<div class="calc-row" data-cp="${esc(p.id)}">
         <div><b>${esc(p.name)}</b><div class="small muted">${p.billing === 'hour' ? `Rs ${num(p.incomePerHour)}/hour` : `Rs ${num(p.incomePerUnit)}/${esc(p.unit.replace(/s$/, ''))}`}${p.monthlyIncome ? ` + Rs ${num(p.monthlyIncome)}/month` : ''}</div></div>
@@ -1800,19 +1834,19 @@ async function ownerView(v) {
       </div>
       <div class="grid stats" style="margin-top:.6rem"><div class="stat info"><div class="v money" id="calcInc">Rs 0</div><div class="l">Income</div></div><div class="stat" id="calcPBox"><div class="v money" id="calcProfit">Rs 0</div><div class="l">Predicted profit</div></div></div>
     </div>
-    <div class="card"><h2>👥 People &amp; admin</h2>
+    <div class="card" data-sec="people"><h2>👥 People &amp; admin</h2>
       <p class="small muted" style="margin-top:0">Choose who is the admin. Staff salaries are set in Staff → Manage; admin salary here.</p>
       <ul class="list">${people.map((p) => `<li class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">@${esc(p.username)}</span><br><span class="pill ${p.role === 'admin' ? 'in' : 'off'}">${p.role === 'admin' ? 'admin' : 'staff'}</span></span>
         <button class="${p.role === 'admin' ? 'ghost' : 'secondary'} sm" data-role="${esc(p.username)}" data-to="${p.role === 'admin' ? 'user' : 'admin'}">${p.role === 'admin' ? 'Make staff' : 'Make admin'}</button></li>`).join('')}</ul>
     </div>
-    ${admins.map((adm) => `<div class="card"><h2>👤 Admin: ${esc(adm.name)}</h2>
+    ${admins.map((adm) => `<div class="card" data-sec="people"><h2>👤 Admin: ${esc(adm.name)}</h2>
       <div class="row between"><span>@${esc(adm.username)} · ${adm.active ? '<span class="pill present">active</span>' : '<span class="pill absent">blocked</span>'}</span>
         <button class="secondary sm" data-admtoggle="${esc(adm.username)}" data-active="${adm.active ? 1 : 0}">${adm.active ? 'Block login' : 'Allow login'}</button></div>
       <form class="adm-form" data-u="${esc(adm.username)}" style="margin-top:.6rem"><div class="fields">
         <div><label>Monthly salary (Rs)</label><input type="number" name="salary" min="0" step="1" value="${adm.salary || 0}"></div>
         <div><label>New password</label><input name="password" minlength="6" autocomplete="new-password" placeholder="leave empty to keep"></div></div>
         <button class="block" style="margin-top:.5rem">Save admin</button></form></div>`).join('')}
-    <div class="card"><h2>🛡 What the admin can do</h2>
+    <div class="card" data-sec="people"><h2>🛡 What the admin can do</h2>
       <p class="small muted" style="margin-top:0">Untick anything the admin should not do. Projects and profit are yours only unless you tick “projects”. You can always do everything.</p>
       <div class="perm-list">${Object.entries(pm.labels).map(([k, label]) => `<label class="perm"><input type="checkbox" data-perm="${k}" ${pm.perms[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
     </div>`;
@@ -1848,7 +1882,7 @@ async function ownerView(v) {
       m.querySelector('#msReset')?.addEventListener('click', (e) => withBtn(e.target, async () => { await api('/api/owner/month-salary', { method: 'PUT', body: { username: x.username, month: S.month, amount: null } }); closeModal(); toast('Back to normal salary'); renderView(); }));
     });
   });
-  v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
+  v.querySelector('#goExp').onclick = () => { S.ownerSub = 'expenses'; renderView(); };
   // profit calculator (remembered on this device, not saved to the server)
   const calcKey = 'ownerProfitCalc';
   let cs = {}; try { cs = JSON.parse(localStorage.getItem(calcKey) || '{}'); } catch {}
@@ -2091,8 +2125,8 @@ async function adminSettings(v) {
   const [s, pi, mine] = await Promise.all([api('/api/admin/settings'), api('/api/admin/push/info', { method: 'POST' }), notifCard()]);
   const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
   v.innerHTML = `
-    ${mine}
-    <div class="card"><h2>📲 Phone notifications – setup</h2>
+    ${isOwner() ? '' : mine}
+    <details class="card fold" ${ranAgo === null || ranAgo >= 15 ? '' : ''}><summary><h2 style="display:inline">📲 Phone notifications – setup</h2> <span class="small muted">${ranAgo !== null && ranAgo < 15 ? '✅ timer running' : '⚠ timer not set up'}</span></summary>
       <p class="small" style="margin-top:0">Everyone is asked to allow notifications when they open the portal. Devices turned on:</p>
       <ul class="list">${pi.people.map((p) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(p.name)}</b>${p.role !== 'user' ? ` <span class="pill off">${esc(p.role)}</span>` : ''}</span>
         <span class="row" style="gap:.4rem">${p.devices ? `<span class="pill present">${p.devices} device${p.devices > 1 ? 's' : ''}</span><button class="ghost sm" data-test="${esc(p.username)}">Test</button>` : '<span class="pill absent">not on</span>'}</span></li>`).join('')}</ul>
@@ -2106,7 +2140,7 @@ async function adminSettings(v) {
         <li>Schedule: <b>every 5 minutes</b> → <b>Create</b>.</li>
       </ol>
       <p class="small muted">Keep this link private: it contains a secret key.</p>
-    </div>
+    </details>
     <div class="card"><h2>Attendance rules</h2>
       <form id="setForm"><div class="fields">
         <div class="full"><label>Company name</label><input name="companyName" value="${esc(s.companyName)}"></div>
