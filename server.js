@@ -1082,7 +1082,7 @@ function chatFile() {
   return chatMem;
 }
 const chatFileSave = () => { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(CHAT_FILE, JSON.stringify(chatMem)); };
-const msgOut = (r) => ({ id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image, imagePurged: !!r.image_purged, at: Number(r.created_at) });
+const msgOut = (r) => ({ id: r.id, groupId: r.group_id, author: r.author, text: r.body, hasImage: !!r.has_image && !String(r.image_type || '').startsWith('audio/'), hasAudio: String(r.image_type || '').startsWith('audio/'), mediaType: r.image_type || null, imagePurged: !!r.image_purged, at: Number(r.created_at) });
 const chatStore = {
   async insert(m) {
     if (DATABASE_URL) {
@@ -1098,8 +1098,8 @@ const chatStore = {
     if (DATABASE_URL) {
       const pool = getPool(); await tableReady;
       const r = after
-        ? await pool.query('SELECT id, group_id, author, body, has_image, image_purged, created_at FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
-        : await pool.query('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_purged, created_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
+        ? await pool.query('SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 AND created_at > $2 ORDER BY created_at ASC LIMIT $3', [gid, after, limit])
+        : await pool.query('SELECT * FROM (SELECT id, group_id, author, body, has_image, image_type, image_purged, created_at FROM chat_messages WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2) t ORDER BY created_at ASC', [gid, limit]);
       return r.rows.map(msgOut);
     }
     const all = chatFile().filter((x) => x.group_id === gid && x.created_at > after).sort((a, b) => a.created_at - b.created_at);
@@ -1372,16 +1372,23 @@ async function api(req, res, url, body) {
         if (!mm) bad('Bad picture');
         image = Buffer.from(mm[2], 'base64'); imageType = mm[1];
         if (image.length > 2.5e6) bad('Picture is too big');
+      } else if (body.audio) {
+        // voice note (stored like a picture; kept on the server for CHAT_IMAGE_DAYS)
+        const am = /^data:(audio\/(?:webm|ogg|mp4|mpeg|aac|x-m4a|wav))(?:;codecs=[^;,]+)?;base64,([A-Za-z0-9+/=]+)$/.exec(String(body.audio));
+        if (!am) bad('Bad voice note');
+        image = Buffer.from(am[2], 'base64'); imageType = am[1];
+        if (image.length > 2.5e6) bad('Voice note is too long');
       }
       if (!text && !image) bad('Type a message or add a picture');
       const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image, imageType, at: now };
       await chatStore.insert(msg);
-      g.lastAt = now; g.lastText = text || '📷 Photo'; g.lastAuthor = me.username;
+      const mediaLabel = imageType && imageType.startsWith('audio/') ? '🎤 Voice note' : '📷 Photo';
+      g.lastAt = now; g.lastText = text || mediaLabel; g.lastAuthor = me.username;
       db.chatRead[`${me.username}|${g.id}`] = now;
-      await pushTo(g.members.filter((u) => u !== me.username), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : '📷 Photo'}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
+      await pushTo(g.members.filter((u) => u !== me.username), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
       if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
       await saveDb();
-      return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, created_at: now }), authorName: displayName(me.username), mine: true });
+      return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now }), authorName: displayName(me.username), mine: true });
     }
   }
   const ci = p.match(/^\/api\/chat\/img\/([a-f0-9]+)$/);
@@ -1389,7 +1396,7 @@ async function api(req, res, url, body) {
     const im = await chatStore.image(ci[1]);
     const g = im && db.chatGroups.find((x) => x.id === im.groupId);
     if (!im || !g || !canSeeGroup(g, me)) throw new HttpError(404, 'Not found');
-    if (!im.data) throw new HttpError(410, 'This picture was removed from the server after 30 days');
+    if (!im.data) throw new HttpError(410, 'This picture or voice note was removed from the server after 30 days');
     res.writeHead(200, { 'Content-Type': im.type || 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' });
     return res.end(im.data);
   }

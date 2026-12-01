@@ -542,6 +542,7 @@ function updateBadge(n) {
 }
 async function renderView() {
   clearInterval(S.clockTimer); clearInterval(S.chatPoll); document.body.classList.remove('in-chat');
+  if (S.stopRec) { S.stopRec(); S.stopRec = null; } // never keep the microphone on after leaving a chat
   writeHash();
   const v = document.getElementById('view');
   v.innerHTML = loaderHTML();
@@ -2028,6 +2029,21 @@ async function loadChatImg(el) {
   el.onclick = () => openModal(`<img src="${el.src}" alt="" style="width:100%;border-radius:12px"><button class="secondary block" id="cx" style="margin-top:.6rem">Close</button>`, (m) => { m.querySelector('#cx').onclick = closeModal; });
 }
 
+/** Voice note: play from the phone's copy, or download once and keep it. */
+async function loadChatAudio(el) {
+  const id = el.dataset.aud;
+  let blob = await chatDB.img(id);
+  if (!blob) {
+    try {
+      const r = await fetch('/api/chat/img/' + id, { credentials: 'same-origin' });
+      if (r.status === 410) { el.parentElement.outerHTML = '<div class="small muted">🎤 Voice note removed from the server (older than 30 days)</div>'; return; }
+      if (!r.ok) throw new Error();
+      blob = await r.blob(); chatDB.putImg(id, blob);
+    } catch { el.parentElement.insertAdjacentHTML('beforeend', '<span class="small muted">not available offline</span>'); return; }
+  }
+  el.src = URL.createObjectURL(blob);
+}
+
 async function chatList(v) {
   const r = await api('/api/chat/groups');
   const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
@@ -2093,7 +2109,10 @@ async function chatRoom(v) {
     <form class="composer" id="comp">
       <label class="att" title="Add picture" aria-label="Add picture">📎<input type="file" accept="image/*" id="att" hidden></label>
       <div class="comp-mid"><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
+      <button type="button" class="mic" id="micBtn" aria-label="Record voice note">🎤</button>
       <button class="send" id="sendBtn" aria-label="Send">➤</button>
+      <div class="rec-bar hidden" id="recBar"><span class="rec-dot"></span><b id="recTime">0:00</b><span class="small muted" style="flex:1">Recording… (max 2 min)</span>
+        <button type="button" class="ghost sm" id="recCancel" aria-label="Cancel recording">✕</button><button type="button" class="send" id="recSend" aria-label="Send voice note">➤</button></div>
     </form>`;
   v.querySelector('#back').onclick = () => { S.chatGroup = null; renderView(); };
   v.querySelector('#gSet')?.addEventListener('click', () => groupModal(g));
@@ -2103,6 +2122,7 @@ async function chatRoom(v) {
   const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''}" data-id="${x.id}">
       ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
       ${x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
+      ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${esc(x.text).replace(/\n/g, '<br>')}</div>` : ''}
       <div class="t">${chatTime(x.at)}</div></div>`;
   const paint = () => {
@@ -2110,6 +2130,7 @@ async function chatRoom(v) {
     box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
     box.dataset.painted = '1';
     box.querySelectorAll('[data-img]').forEach(loadChatImg);
+    box.querySelectorAll('[data-aud]').forEach(loadChatAudio);
     if (atBottom) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
   };
   paint();
@@ -2141,6 +2162,41 @@ async function chatRoom(v) {
     v.querySelector('#attPrev').innerHTML = `<div class="att-prev"><img src="${pending}" alt=""><button type="button" class="ghost sm" id="attX">✕</button></div>`;
     v.querySelector('#attX').onclick = () => { pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = ''; };
   };
+  // ---- voice notes (MediaRecorder; webm/opus on Android/Chrome, mp4 on iPhone)
+  const recBar = v.querySelector('#recBar');
+  let rec = null, chunks = [], recTimer = null, recStart = 0, sendAfterStop = false;
+  const pickType = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+  const stopTracks = () => { try { rec && rec.stream.getTracks().forEach((t) => t.stop()); } catch {} };
+  const endRec = () => { clearInterval(recTimer); recBar?.classList.add('hidden'); v.querySelector('#comp')?.classList.remove('recording'); };
+  v.querySelector('#micBtn').onclick = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Voice notes are not supported in this browser', true);
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { return toast('Microphone not allowed — allow it in the browser settings for this site', true); }
+    const type = pickType();
+    rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+    chunks = []; sendAfterStop = false;
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = async () => {
+      stopTracks(); endRec();
+      if (!sendAfterStop || !chunks.length) return;
+      const blob = new Blob(chunks, { type: (rec.mimeType || type || 'audio/webm').split(';')[0] });
+      if (blob.size > 2.4e6) return toast('Voice note is too long', true);
+      const dataUrl = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+      try {
+        const m2 = await api(`/api/chat/groups/${gid}/messages`, { method: 'POST', body: { audio: dataUrl } });
+        chatDB.putImg(m2.id, blob);
+        if (!seen.has(m2.id)) { seen.add(m2.id); msgs.push(m2); chatDB.putMsgs([m2]); box.dataset.painted = ''; paint(); }
+      } catch (e2) { toast(e2.message, true); }
+    };
+    rec.start(1000); recStart = Date.now();
+    recBar.classList.remove('hidden'); v.querySelector('#comp').classList.add('recording');
+    const tick = () => { const sec = Math.floor((Date.now() - recStart) / 1000); v.querySelector('#recTime').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; if (sec >= 120) { sendAfterStop = true; rec.state !== 'inactive' && rec.stop(); } };
+    tick(); recTimer = setInterval(tick, 250);
+  };
+  S.stopRec = () => { sendAfterStop = false; try { if (rec && rec.state !== 'inactive') rec.stop(); } catch {} stopTracks(); };
+  v.querySelector('#recSend').onclick = () => { sendAfterStop = true; if (rec && rec.state !== 'inactive') rec.stop(); };
+  v.querySelector('#recCancel').onclick = () => { sendAfterStop = false; if (rec && rec.state !== 'inactive') rec.stop(); else { stopTracks(); endRec(); } };
   txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(min-width: 760px)').matches) { e.preventDefault(); v.querySelector('#comp').requestSubmit(); } });
   v.querySelector('#comp').onsubmit = (e) => {
     e.preventDefault();

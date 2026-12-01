@@ -40,8 +40,16 @@ const app = require('../server.js');
   const pic = await call('gull', 'GET', `/api/chat/img/${m2.d.id}`);
   assert.equal(pic.status, 200); assert.equal(pic.d.toString(), 'JPEGDATA'); assert.equal(pic.type, 'image/jpeg');
   assert.equal((await call('hamza', 'GET', `/api/chat/img/${m2.d.id}`)).status, 404, 'non-member cannot load picture');
+  // voice note
+  const voice = 'data:audio/webm;codecs=opus;base64,' + Buffer.from('OPUSDATA').toString('base64');
+  const m3 = await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { audio: voice });
+  assert.equal(m3.status, 200); assert.equal(m3.d.hasAudio, true); assert.equal(m3.d.hasImage, false);
+  const au = await call('gull', 'GET', `/api/chat/img/${m3.d.id}`);
+  assert.equal(au.type, 'audio/webm'); assert.equal(au.d.toString(), 'OPUSDATA');
+  assert.equal((await call('gull', 'GET', '/api/chat/groups')).d.groups.find((x) => x.id === g1.d.id).lastText, '🎤 Voice note');
+  assert.equal((await call('usman', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { audio: 'data:text/html;base64,AAAA' })).status, 400);
   // newer-than polling
-  const after = msgs[1].at;
+  const after = (await call('gull', 'GET', `/api/chat/groups/${g1.d.id}/messages`)).d.messages.slice(-1)[0].at;
   await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages`, { text: 'Great!' });
   const newer = (await call('usman', 'GET', `/api/chat/groups/${g1.d.id}/messages?after=${after}`)).d.messages;
   assert.equal(newer.length, 1); assert.equal(newer[0].text, 'Great!');
