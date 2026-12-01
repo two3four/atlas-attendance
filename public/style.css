@@ -292,3 +292,8 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
 .pick input { width: 1.15rem; height: 1.15rem; }
 .pick:has(input:not(:checked)) > span, .pick:has(input:not(:checked)) > .money { opacity: .45; text-decoration: line-through; }
 .pick.dim { opacity: .5; cursor: default; }
+.calc-row { display: grid; grid-template-columns: 1fr 4.6rem 4rem 5.6rem; gap: .4rem; align-items: end; padding: .45rem 0; border-bottom: 1px solid var(--line); }
+.calc-row label { margin: 0; font-weight: 500; }
+.calc-row span { display: block; font-size: .66rem; color: var(--muted); text-transform: uppercase; text-align: center; }
+.calc-row input { text-align: center; padding: .45rem .25rem; }
+.calc-row [data-amt] { text-align: right; align-self: center; font-size: .9rem; }

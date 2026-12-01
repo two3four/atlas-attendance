@@ -952,7 +952,7 @@ function salaryPayments(month, now = Date.now()) {
     const planned = r2(parts.reduce((a, x) => a + x.amount, 0));
     const unplanned = r2(Math.max(0, net - planned));
     return { username: u.username, name: u.name, role: u.role === 'admin' ? 'admin' : 'staff', net, parts, paid, due: r2(Math.max(0, net - paid)), planned, unplanned };
-  }).filter((x) => x.net || x.parts.length);
+  }).filter((x) => x.parts.length); // only salaries the owner split / tracks (e.g. Raheel)
 }
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
 function projectChart(pr, month, now = Date.now()) {
@@ -1465,8 +1465,13 @@ async function api(req, res, url, body) {
       const salaryPaid = r2(sp2.reduce((a, x) => a + x.paid, 0));
       // per person: what is paid and still due (for the owner's tick boxes)
       for (const st of staff) { const x = sp2.find((y) => y.username === st.username); st.paid = x ? x.paid : 0; st.due = r2(Math.max(0, st.net - st.paid)); }
+      // salaries the owner typed for the month + split payments (e.g. Raheel) ticked paid / still due
+      const parts = Object.entries(db.salaryPays).filter(([k]) => k.endsWith('|' + month)).flatMap(([, l]) => l);
+      const partsPaid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
+      const partsDue = r2(parts.filter((x) => x.status !== 'paid').reduce((a, x) => a + x.amount, 0));
       return send(res, 200, {
         month, staff, payroll, payrollCalc, figures: mfig, ...es, extraExpenses: extraExp, extraIncome,
+        salariesEntered: Number(mfig.salaries) || 0, partsPaid, partsDue, profitEntered: mfig.profit ?? null,
         monthTotal: r2(es.monthTotal + extraExp),
         expPaid: r2(es.monthPaid + extraExp), expDue: es.monthUnpaid, // extra whole-month expenses count as paid
         salaryPaid, salaryDue: r2(Math.max(0, payroll - salaryPaid)),
@@ -1502,6 +1507,30 @@ async function api(req, res, url, body) {
       }
       if (m === 'DELETE') { list.splice(list.indexOf(part), 1); await saveDb(); return send(res, 200, { ok: true }); }
     }
+    if (p === '/api/owner/move-work' && m === 'POST') {
+      // move a day's work (counts, hours, shared work, admin count) to another date, e.g. typed in December but belongs to November
+      if (!isDate(body.from) || !isDate(body.to) || body.from === body.to) bad('Pick two different dates');
+      if (body.to > todayStr(now)) bad('That date is in the future');
+      const pids = body.projectId ? [body.projectId] : db.projects.map((x) => x.id);
+      let moved = 0;
+      for (const store of [db.work, db.hours]) {
+        for (const [k, v] of Object.entries(store)) {
+          const [un, pid, d] = k.split('|');
+          if (d !== body.from || !pids.includes(pid)) continue;
+          const nk = `${un}|${pid}|${body.to}`;
+          store[nk] = r2((store[nk] || 0) + v);
+          delete store[k]; moved++;
+        }
+      }
+      for (const pid of pids) {
+        const fk = sharedKey(pid, body.from), tk = sharedKey(pid, body.to);
+        if (db.shared[fk]) { db.shared[tk] = [...(db.shared[tk] || []), ...db.shared[fk]]; delete db.shared[fk]; moved++; }
+        if (db.workUpdated[fk]) { db.workUpdated[tk] = now; delete db.workUpdated[fk]; }
+      }
+      for (const r of db.reports) if (r.date === body.from && pids.includes(r.projectId)) r.date = body.to;
+      await saveDb();
+      return send(res, 200, { ok: true, moved });
+    }
     if (p === '/api/owner/month-salary' && m === 'PUT') {
       const u = findUser(body.username);
       if (!u || u.role === 'owner') bad('Unknown person');
@@ -1516,12 +1545,14 @@ async function api(req, res, url, body) {
       if (!isMonth(body.month)) bad('Bad month');
       const num0 = (v, label) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e9) bad(`Bad ${label}`); return r2(n); };
       const f = { projects: {}, salaries: num0(body.salaries, 'salaries'), expenses: num0(body.expenses, 'expenses'), extraIncome: num0(body.extraIncome, 'income') };
+      // profit typed directly (old months where only the profit is known); may be negative
+      if (body.profit !== undefined && body.profit !== null && body.profit !== '') { const pv = Number(body.profit); if (!Number.isFinite(pv) || Math.abs(pv) > 1e10) bad('Bad profit'); f.profit = r2(pv); }
       for (const [pid, v] of Object.entries(body.projects || {})) {
         if (!projectById(pid)) continue;
         const units = num0(v.units, 'tasks'), hours = num0(v.hours, 'hours');
         if (units || hours) f.projects[pid] = { units: units || 0, hours: hours || 0 };
       }
-      const empty = !Object.keys(f.projects).length && f.salaries == null && f.expenses == null && f.extraIncome == null;
+      const empty = !Object.keys(f.projects).length && f.salaries == null && f.expenses == null && f.extraIncome == null && f.profit == null;
       if (empty) delete db.monthFigures[body.month]; else db.monthFigures[body.month] = f;
       await saveDb();
       return send(res, 200, { ok: true });

@@ -1107,6 +1107,7 @@ async function adminMarkups(v) {
       </div>
       <div class="day-total" data-daytotal></div>
       <button class="block saveprod" style="margin-top:.7rem" ${S.markDate < r.editableFrom ? 'disabled' : ''}>Confirm &amp; save day</button>
+      ${isOwner() ? `<button type="button" class="ghost block" data-moveday style="margin-top:.3rem">📅 Move this day's work to another date…</button>` : ''}
       <button type="button" class="ghost block" data-resetday style="color:var(--bad);margin-top:.3rem">Reset this day for ${esc(p.name)}</button>
     </form>`).join('') : '<div class="card"><p class="muted">No active projects. Add one below.</p></div>'}
     <div class="card row between"><span class="small muted">Add projects, set targets and assign people in the Projects tab.</span><button class="secondary sm" id="goProj">Projects →</button></div>
@@ -1137,6 +1138,19 @@ async function adminMarkups(v) {
   v.querySelectorAll('form.prod').forEach((f) => {
     const p = r.projects.find((x) => x.id === f.dataset.pid);
     const recalc = () => updateDayTotal(f, p);
+    f.querySelector('[data-moveday]')?.addEventListener('click', () => openModal(`<h2>Move work from ${esc(fmtDate(S.markDate, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</h2>
+      <p class="small muted">For work typed on the wrong day (e.g. in December but it belongs to November). Counts, hours, shared work and admin count move to the new date and are added to anything already there.</p>
+      <form id="mvf"><label>Move to date</label><input type="date" name="to" max="${esc(r.today)}" required>
+        <label class="inline-check" style="margin-top:.5rem"><input type="checkbox" name="all"> All projects on this day (not only ${esc(p.name)})</label>
+        <div class="row" style="margin-top:.7rem"><button type="button" class="secondary" id="cx" style="flex:1">Cancel</button><button style="flex:1">Move</button></div></form>`, (m) => {
+      m.querySelector('#cx').onclick = closeModal;
+      const mf2 = m.querySelector('#mvf');
+      mf2.onsubmit = (e) => { e.preventDefault(); withBtn(mf2.querySelector('button:not([type=button])'), async () => {
+        const x = formData(mf2);
+        await api('/api/owner/move-work', { method: 'POST', body: { from: S.markDate, to: x.to, projectId: x.all ? null : p.id } });
+        closeModal(); toast('Moved to ' + fmtDate(x.to)); S.markDate = x.to; renderView();
+      }); };
+    }));
     f.querySelector('[data-resetday]').onclick = () => openModal(`<h2>Reset ${esc(p.name)} for ${esc(fmtDate(S.markDate))}?</h2>
       <p>This clears everyone's count, the admin's count and all shared work for this project on this day.</p>
       <div class="row"><button class="secondary" id="no" style="flex:1">Cancel</button><button class="danger" id="yes" style="flex:1">Reset day</button></div>`, (m) => {
@@ -1689,18 +1703,20 @@ async function expensesView(v) {
 /* =================================================================== */
 async function ownerView(v) {
   const [pm, c, people, sp] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people'), api('/api/owner/salary-pays?month=' + S.month)]);
-  let f0 = { salPaid: true, salDue: true, expPaid: true, expDue: true, dues: false };
-  try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter2') || '{}') }; } catch {}
+  let f0 = { salEntered: true, partsPaid: true, partsDue: false, expPaid: true, expDue: true, dues: false };
+  try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter3') || '{}') }; } catch {}
   let excl = { sal: [], cat: [] };
   try { excl = { ...excl, ...JSON.parse(localStorage.getItem('ownerCostExclude') || '{}') }; } catch {}
   const admins = people.filter((p) => p.role === 'admin');
   v.innerHTML = `
     <div class="card">
       <div class="row between"><h2 style="margin:0">💰 Costs &amp; profit</h2>${monthPicker('o')}</div>
+      ${c.profitEntered != null ? `<div class="notice ok" style="margin-top:.6rem">Profit for ${esc(fmtMonth(S.month))} was typed in: <b>${c.profitEntered < 0 ? '−' : ''}${money(Math.abs(c.profitEntered))}</b> (shown below instead of a calculation).</div>` : ''}
       <div class="cost-filter">
         <div class="small muted">Count in the total:</div>
-        <label class="cf"><input type="checkbox" data-f="salPaid" ${f0.salPaid ? 'checked' : ''}><span>Salaries paid</span><b>${money(c.salaryPaid)}</b></label>
-        <label class="cf"><input type="checkbox" data-f="salDue" ${f0.salDue ? 'checked' : ''}><span>Salaries still due</span><b>${money(c.salaryDue)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="salEntered" ${f0.salEntered ? 'checked' : ''}><span>Salaries paid (typed for this month)</span><b>${money(c.salariesEntered)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="partsPaid" ${f0.partsPaid ? 'checked' : ''}><span>Split salaries paid (e.g. Raheel)</span><b>${money(c.partsPaid)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="partsDue" ${f0.partsDue ? 'checked' : ''}><span>Split salaries not paid yet</span><b>${money(c.partsDue)}</b></label>
         <label class="cf"><input type="checkbox" data-f="expPaid" ${f0.expPaid ? 'checked' : ''}><span>Office expenses paid</span><b>${money(c.expPaid)}</b></label>
         <label class="cf"><input type="checkbox" data-f="expDue" ${f0.expDue ? 'checked' : ''}><span>Office expenses due (this month)</span><b>${money(c.expDue)}</b></label>
         <label class="cf"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}><span>Dues from earlier months</span><b>${money(c.olderDuesTotal)}</b></label>
@@ -1708,15 +1724,10 @@ async function ownerView(v) {
       <div class="grid stats" style="margin-top:.7rem">
         <div class="stat"><div class="v money" id="costTotal"></div><div class="l">Total cost (ticked)</div></div>
         <div class="stat info"><div class="v money">${money(c.revenue)}</div><div class="l">Project income</div></div>
-        <div class="stat" id="profitBox"><div class="v money" id="profit"></div><div class="l">Profit</div></div>
-        <div class="stat ${c.duesTotal ? 'warn' : ''}"><div class="v money">${money(c.duesTotal)}</div><div class="l">All dues (${c.duesCount})</div></div>
+        <div class="stat" id="profitBox"><div class="v money" id="profit"></div><div class="l" id="profitLbl">Profit</div></div>
+        <div class="stat ${c.duesTotal ? 'warn' : ''}"><div class="v money">${money(c.duesTotal)}</div><div class="l">All expense dues (${c.duesCount})</div></div>
       </div>
-      <div class="small" style="margin-top:.6rem">Salaries paid <b>${money(c.salaryPaid)}</b> · still due <b style="color:${c.salaryDue ? 'var(--warn)' : 'inherit'}">${money(c.salaryDue)}</b></div>
-      <h3 style="margin-top:1rem">Salaries</h3>
-      ${c.figures?.salaries != null ? `<div class="notice small">Using the salaries total typed in “Figures for this month” (${money(c.payroll)}).</div>` : ''}
-      <div class="pick-list">${c.staff.map((x) => `<label class="pick ${c.figures?.salaries != null ? 'dim' : ''}"><input type="checkbox" data-sal="${esc(x.username)}" ${excl.sal.includes(x.username) ? '' : 'checked'} ${c.figures?.salaries != null ? 'disabled' : ''}>
-        <span><b>${esc(x.name)}</b>${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}${x.monthOnly ? ' <span class="pill pending">this month only</span>' : ''}<br><span class="small muted">${x.deduction ? `${money(x.salary)} − ${money(x.deduction)} · ` : ''}paid ${money(x.paid)} · due ${money(x.due)}</span></span>
-        <b class="money">${money(x.net)}</b><button type="button" class="ghost sm" data-editsal="${esc(x.username)}" aria-label="Edit ${esc(x.name)}'s salary for this month">✏️</button></label>`).join('')}</div>
+      ${!c.salariesEntered ? `<div class="small muted" style="margin-top:.5rem">Type the salaries you paid this month in <b>✏️ Figures</b> below.</div>` : ''}
       ${Object.keys(c.byCategory).length || c.extraExpenses ? `<h3 style="margin-top:1rem">Office expenses by type</h3>
       <div class="pick-list">${Object.entries(c.byCategory).sort((a, b) => b[1].total - a[1].total).map(([k, a]) => `<label class="pick"><input type="checkbox" data-cat="${esc(k)}" ${excl.cat.includes(k) ? '' : 'checked'}>
         <span><b>${esc(k)}</b><br><span class="small muted">paid ${money(a.paid)} · due ${money(a.due)}</span></span><b class="money">${money(a.total)}</b><span></span></label>`).join('')}
@@ -1724,14 +1735,15 @@ async function ownerView(v) {
       <details class="month-fig" ${Object.keys(c.figures || {}).length ? 'open' : ''}>
         <summary>✏️ Figures for ${esc(fmtMonth(S.month))} <span class="small muted">(old months, or anything not entered day by day)</span></summary>
         <form id="mfForm">
-          <p class="small muted">Whole-month totals. They are <b>added</b> to anything recorded day by day; income uses each project's rate (set below).</p>
+          <p class="small muted">Salaries paid, expenses and income for the month. Project tasks/hours are <b>added</b> to anything recorded day by day; income uses each project's rate (set below). For an old month you can simply type the profit.</p>
           ${c.projects.map((p) => { const v = c.figures?.projects?.[p.id] || {}; return `<div class="mf-row" data-pid="${esc(p.id)}"><b>${esc(p.name)}</b>
             <label><span>${esc(p.unit)}</span><input type="number" min="0" step="0.5" name="u" value="${v.units || ''}" placeholder="0"></label>
             <label><span>hours</span><input type="number" min="0" step="0.25" name="h" value="${v.hours || ''}" placeholder="0"></label></div>`; }).join('')}
           <div class="fields" style="margin-top:.4rem">
-            <div><label>Salaries total (Rs)</label><input type="number" min="0" name="salaries" value="${c.figures?.salaries ?? ''}" placeholder="auto ${num(c.payrollCalc)}"></div>
+            <div><label>Salaries paid this month (Rs)</label><input type="number" min="0" name="salaries" value="${c.figures?.salaries ?? ''}" placeholder="0"></div>
             <div><label>Extra office expenses (Rs)</label><input type="number" min="0" name="expenses" value="${c.figures?.expenses ?? ''}" placeholder="0"></div>
             <div class="full"><label>Other income (Rs)</label><input type="number" min="0" name="extraIncome" value="${c.figures?.extraIncome ?? ''}" placeholder="0"></div>
+            <div class="full"><label>Profit for this month (Rs) — only if you just know the profit</label><input type="number" name="profit" value="${c.figures?.profit ?? ''}" placeholder="leave empty to calculate"></div>
           </div>
           <div class="row" style="margin-top:.6rem"><button style="flex:1">Save figures</button><button type="button" class="ghost" id="mfClear">Clear</button></div>
         </form>
@@ -1739,7 +1751,8 @@ async function ownerView(v) {
       <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
     </div>
     <div class="card"><div class="row between"><h2 style="margin:0">💵 Salary payments</h2><span class="small muted">${esc(fmtMonth(S.month))}</span></div>
-      <p class="small muted">Split a salary into parts (e.g. part from a third party, rest from you) and tick each part when it is paid.</p>
+      <p class="small muted">For salaries paid in parts or tracked separately (e.g. Raheel: part from a third party, part from you). Tick each part when it is paid.</p>
+      <div class="row" style="gap:.4rem;flex-wrap:nowrap;margin-bottom:.4rem"><select id="splitWho">${people.filter((p) => p.role !== 'owner').map((p) => `<option value="${esc(p.username)}">${esc(p.name)}</option>`).join('')}</select><button class="secondary sm" id="splitAdd" style="white-space:nowrap">+ Track salary</button></div>
       <div class="grid stats"><div class="stat ok"><div class="v money">${money(sp.paid)}</div><div class="l">Paid</div></div><div class="stat ${sp.due ? 'warn' : ''}"><div class="v money">${money(sp.due)}</div><div class="l">Still due</div></div></div>
       ${sp.people.map((x) => `<div class="pay-person">
         <div class="row between"><b>${esc(x.name)}${x.role === 'admin' ? ' <span class="pill off">admin</span>' : ''}</b><span class="small">salary <b>${money(x.net)}</b> · ${x.due ? `<span style="color:var(--warn)">due ${money(x.due)}</span>` : '<span style="color:var(--ok)">fully paid ✓</span>'}</span></div>
@@ -1750,7 +1763,7 @@ async function ownerView(v) {
           : `<div class="pay-part"><label class="inline-check"><input type="checkbox" data-payfull="${esc(x.username)}" data-amt="${x.net}"> <b>${money(x.net)}</b>&nbsp;· Owner (full salary)</label><span></span><span class="small muted pay-meta">due</span></div>`}
         ${x.parts.length && x.unplanned ? `<div class="small" style="color:var(--warn)">Not planned yet: ${money(x.unplanned)}</div>` : ''}
         <button class="ghost sm" data-addpart="${esc(x.username)}" data-left="${x.parts.length ? x.unplanned : x.net}">+ Add / split payment</button>
-      </div>`).join('') || '<p class="muted">No salaries set for this month.</p>'}
+      </div>`).join('') || '<p class="muted">No split salaries this month.</p>'}
     </div>
     <div class="card"><h2>📁 Project income (only you see this)</h2>
       <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct the daily work of any past month (Daily work tab).</p>
@@ -1762,6 +1775,19 @@ async function ownerView(v) {
           <div class="bill-hour"><label>Rs per hour</label><input type="number" name="incomePerHour" min="0" step="0.01" value="${p.incomePerHour || ''}" placeholder="0"></div>
           <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div></div>
         <button class="secondary sm" style="margin-top:.4rem">Save</button></form>`).join('') || '<p class="muted">No projects yet.</p>'}
+    </div>
+    <div class="card"><h2>🧮 Profit calculator</h2>
+      <p class="small muted" style="margin-top:0">Try numbers to predict profit. Uses each project's rate. Nothing is saved.</p>
+      <div class="calc-rows">${c.projects.map((p) => `<div class="calc-row" data-cp="${esc(p.id)}">
+        <div><b>${esc(p.name)}</b><div class="small muted">${p.billing === 'hour' ? `Rs ${num(p.incomePerHour)}/hour` : `Rs ${num(p.incomePerUnit)}/${esc(p.unit.replace(/s$/, ''))}`}${p.monthlyIncome ? ` + Rs ${num(p.monthlyIncome)}/month` : ''}</div></div>
+        <label><span>${p.billing === 'hour' ? 'hours' : esc(p.unit)}</span><input type="number" min="0" step="0.5" data-q placeholder="0"></label>
+        <label><span>months</span><input type="number" min="0" step="1" data-mo placeholder="1"></label>
+        <b class="money" data-amt>Rs 0</b></div>`).join('')}</div>
+      <div class="fields" style="margin-top:.5rem">
+        <div><label>Salaries (Rs)</label><input type="number" min="0" id="calcSal" placeholder="0"></div>
+        <div><label>Office expenses (Rs)</label><input type="number" min="0" id="calcExp" placeholder="0"></div>
+      </div>
+      <div class="grid stats" style="margin-top:.6rem"><div class="stat info"><div class="v money" id="calcInc">Rs 0</div><div class="l">Income</div></div><div class="stat" id="calcPBox"><div class="v money" id="calcProfit">Rs 0</div><div class="l">Predicted profit</div></div></div>
     </div>
     <div class="card"><h2>👥 People &amp; admin</h2>
       <p class="small muted" style="margin-top:0">Choose who is the admin. Staff salaries are set in Staff → Manage; admin salary here.</p>
@@ -1782,23 +1808,21 @@ async function ownerView(v) {
   bindMonthPicker(v, renderView);
   const recalc = () => {
     const f = {}; v.querySelectorAll('[data-f]').forEach((x) => { f[x.dataset.f] = x.checked; });
-    const ex = { sal: [...v.querySelectorAll('[data-sal]:not(:checked)')].map((x) => x.dataset.sal), cat: [...v.querySelectorAll('[data-cat]:not(:checked)')].map((x) => x.dataset.cat) };
-    try { localStorage.setItem('ownerCostFilter2', JSON.stringify(f)); localStorage.setItem('ownerCostExclude', JSON.stringify(ex)); } catch {}
-    // salaries: per ticked person (paid part and/or due part), unless a whole-month salaries total was typed
-    const sal = c.figures?.salaries != null
-      ? (f.salPaid ? c.salaryPaid : 0) + (f.salDue ? c.salaryDue : 0)
-      : c.staff.filter((x) => !ex.sal.includes(x.username)).reduce((a, x) => a + (f.salPaid ? x.paid : 0) + (f.salDue ? x.due : 0), 0);
+    const ex = { sal: [], cat: [...v.querySelectorAll('[data-cat]:not(:checked)')].map((x) => x.dataset.cat) };
+    try { localStorage.setItem('ownerCostFilter3', JSON.stringify(f)); localStorage.setItem('ownerCostExclude', JSON.stringify(ex)); } catch {}
+    const sal = (f.salEntered ? c.salariesEntered : 0) + (f.partsPaid ? c.partsPaid : 0) + (f.partsDue ? c.partsDue : 0);
     // office expenses: per ticked type (paid part and/or due part) + extra whole-month figure (paid)
     const exp = Object.entries(c.byCategory).filter(([k]) => !ex.cat.includes(k)).reduce((a, [, x]) => a + (f.expPaid ? x.paid : 0) + (f.expDue ? x.due : 0), 0)
       + (c.extraExpenses && !ex.cat.includes('__extra') && f.expPaid ? c.extraExpenses : 0);
     const total = sal + exp + (f.dues ? c.olderDuesTotal : 0);
-    const profit = c.revenue - total;
+    const profit = c.profitEntered != null ? c.profitEntered : c.revenue - total;
+    v.querySelector('#profitLbl').textContent = c.profitEntered != null ? 'Profit (typed in)' : 'Profit';
     v.querySelector('#costTotal').textContent = money(total);
     v.querySelector('#profit').textContent = (profit < 0 ? '−' : '') + money(Math.abs(profit));
     v.querySelector('#profitBox').className = 'stat ' + (profit >= 0 ? 'ok' : 'bad');
   };
-  v.querySelectorAll('[data-f], [data-sal], [data-cat]').forEach((x) => x.onchange = recalc); recalc();
-  v.querySelectorAll('[data-editsal]').forEach((b) => b.onclick = (ev) => {
+  v.querySelectorAll('[data-f], [data-cat]').forEach((x) => x.onchange = recalc); recalc();
+  v.querySelectorAll('[data-editsal]').forEach((b) => b.onclick = (ev) => { // (per-person salary list no longer shown)
     ev.preventDefault(); ev.stopPropagation();
     const x = c.staff.find((y) => y.username === b.dataset.editsal);
     const normal = people.find((y) => y.username === x.username)?.salary ?? x.salary;
@@ -1814,12 +1838,33 @@ async function ownerView(v) {
     });
   });
   v.querySelector('#goExp').onclick = () => { S.tab = 'expenses'; renderShell(); };
+  // profit calculator (remembered on this device, not saved to the server)
+  const calcKey = 'ownerProfitCalc';
+  let cs = {}; try { cs = JSON.parse(localStorage.getItem(calcKey) || '{}'); } catch {}
+  const calc = () => {
+    let inc = 0; const st = { rows: {}, sal: v.querySelector('#calcSal').value, exp: v.querySelector('#calcExp').value };
+    v.querySelectorAll('[data-cp]').forEach((row) => {
+      const p = c.projects.find((x) => x.id === row.dataset.cp);
+      const q = Number(row.querySelector('[data-q]').value || 0); const moRaw = row.querySelector('[data-mo]').value; const mo = moRaw === '' ? (q ? 1 : 0) : Number(moRaw);
+      const amt = q * (p.billing === 'hour' ? p.incomePerHour : p.incomePerUnit) + mo * (p.monthlyIncome || 0);
+      row.querySelector('[data-amt]').textContent = money(amt); inc += amt;
+      st.rows[p.id] = { q: row.querySelector('[data-q]').value, mo: moRaw };
+    });
+    const pr = inc - Number(st.sal || 0) - Number(st.exp || 0);
+    v.querySelector('#calcInc').textContent = money(inc);
+    v.querySelector('#calcProfit').textContent = (pr < 0 ? '−' : '') + money(Math.abs(pr));
+    v.querySelector('#calcPBox').className = 'stat ' + (pr >= 0 ? 'ok' : 'bad');
+    try { localStorage.setItem(calcKey, JSON.stringify(st)); } catch {}
+  };
+  v.querySelectorAll('[data-cp]').forEach((row) => { const r0 = cs.rows?.[row.dataset.cp] || {}; row.querySelector('[data-q]').value = r0.q || ''; row.querySelector('[data-mo]').value = r0.mo || ''; });
+  v.querySelector('#calcSal').value = cs.sal || ''; v.querySelector('#calcExp').value = cs.exp || '';
+  v.querySelectorAll('[data-q], [data-mo], #calcSal, #calcExp').forEach((i) => i.addEventListener('input', calc)); calc();
   const mf = v.querySelector('#mfForm');
   mf.onsubmit = (e) => { e.preventDefault(); withBtn(mf.querySelector('button'), async () => {
     const projects = {};
     mf.querySelectorAll('.mf-row').forEach((r) => { projects[r.dataset.pid] = { units: r.querySelector('[name=u]').value, hours: r.querySelector('[name=h]').value }; });
     const d = formData(mf);
-    await api('/api/owner/month-figures', { method: 'PUT', body: { month: S.month, projects, salaries: d.salaries, expenses: d.expenses, extraIncome: d.extraIncome } });
+    await api('/api/owner/month-figures', { method: 'PUT', body: { month: S.month, projects, salaries: d.salaries, expenses: d.expenses, extraIncome: d.extraIncome, profit: d.profit } });
     toast('Figures saved'); renderView();
   }); };
   mf.querySelector('#mfClear').onclick = () => { if (confirm('Clear the figures entered for this month?')) withBtn(mf.querySelector('#mfClear'), async () => { await api('/api/owner/month-figures', { method: 'PUT', body: { month: S.month } }); toast('Cleared'); renderView(); }); };
@@ -1834,9 +1879,15 @@ async function ownerView(v) {
     toast('Salary marked paid'); renderView();
   }));
   v.querySelectorAll('[data-delpart]').forEach((b) => b.onclick = () => { if (confirm('Remove this payment part?')) withBtn(b, async () => { await api('/api/owner/salary-pays/' + b.dataset.delpart, { method: 'DELETE' }); toast('Removed'); renderView(); }); });
-  v.querySelectorAll('[data-addpart]').forEach((b) => b.onclick = () => {
+  v.querySelector('#splitAdd').onclick = () => {
+    const un = v.querySelector('#splitWho').value; const p0 = people.find((y) => y.username === un);
+    const fake = document.createElement('button'); fake.dataset.addpart = un; fake.dataset.left = '';
+    sp.people.push({ username: un, name: p0.name, net: 0, parts: [], unplanned: 0 });
+    addPart(fake);
+  };
+  const addPart = (b) => {
     const x = sp.people.find((y) => y.username === b.dataset.addpart);
-    openModal(`<h2>Salary payment · ${esc(x.name)}</h2><p class="small muted">${esc(fmtMonth(S.month))} · salary ${money(x.net)}</p>
+    openModal(`<h2>Salary payment · ${esc(x.name)}</h2><p class="small muted">${esc(fmtMonth(S.month))}${x.net ? ' · salary ' + money(x.net) : ''}</p>
       <form id="ppf"><div class="fields">
         <div><label>Amount (Rs)</label><input type="number" name="amount" min="1" step="1" value="${Number(b.dataset.left) || ''}" required></div>
         <div><label>Paid by</label><input name="payer" list="payers" value="Owner" required><datalist id="payers"><option value="Owner"><option value="Third party"><option value="Bank transfer"><option value="Cash"></datalist></div>
@@ -1851,7 +1902,8 @@ async function ownerView(v) {
         closeModal(); toast('Payment part added'); renderView();
       }); };
     });
-  });
+  };
+  v.querySelectorAll('[data-addpart]').forEach((b) => b.onclick = () => addPart(b));
   v.querySelectorAll('.proj-inc').forEach((f) => {
     const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelector('.bill-hour').classList.toggle('hidden', !h); };
     f.querySelector('[name=billing]').onchange = sync; sync();

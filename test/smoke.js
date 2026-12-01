@@ -467,6 +467,9 @@ const app = require('../server.js');
     assert.equal(a1.status, 200);
     let sp = (await call('sidd', 'GET', '/api/owner/salary-pays?month=' + mo)).d.people.find((x) => x.username === 'raheel');
     assert.equal(sp.net, 140000); assert.equal(sp.paid, 0); assert.equal(sp.due, 140000); assert.equal(sp.unplanned, 10000);
+    assert.ok(!(await call('sidd', 'GET', '/api/owner/salary-pays?month=' + mo)).d.people.some((x) => x.username === 'usman'), 'only split salaries are listed');
+    const cs = (await call('sidd', 'GET', '/api/owner/costs?month=' + mo)).d;
+    assert.equal(cs.partsDue, 130000); assert.equal(cs.partsPaid, 0);
     await call('sidd', 'PUT', '/api/owner/salary-pays/' + a1.d.id, { status: 'paid' });
     sp = (await call('sidd', 'GET', '/api/owner/salary-pays?month=' + mo)).d.people.find((x) => x.username === 'raheel');
     assert.equal(sp.paid, 40000); assert.equal(sp.due, 100000);
@@ -502,6 +505,22 @@ const app = require('../server.js');
     assert.equal((await call('admin', 'PUT', '/api/owner/month-salary', { username: 'gull', month: '2026-10', amount: 1 })).status, 403);
     await call('sidd', 'PUT', '/api/owner/month-salary', { username: 'gull', month: '2026-10', amount: null });
     assert.equal((await call('sidd', 'GET', '/api/owner/costs?month=2026-10')).d.staff.find((x) => x.username === 'gull').net, 18000);
+  }
+
+  // Profit typed directly for an old month; moving a day's work to another date
+  {
+    await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-08', profit: 75000, salaries: 120000 });
+    const c8 = (await call('sidd', 'GET', '/api/owner/costs?month=2026-08')).d;
+    assert.equal(c8.profitEntered, 75000); assert.equal(c8.salariesEntered, 120000);
+    await call('sidd', 'PUT', '/api/owner/month-figures', { month: '2026-08' });
+    const [yy, mm] = today.split('-').map(Number);
+    const prevDay = `${mm === 1 ? yy - 1 : yy}-${String(mm === 1 ? 12 : mm - 1).padStart(2, '0')}-20`;
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'hamza', projectId: 'markups', done: 33, hours: 4 }] });
+    assert.equal((await call('admin', 'POST', '/api/owner/move-work', { from: today, to: prevDay })).status, 403, 'owner only');
+    const mv = await call('sidd', 'POST', '/api/owner/move-work', { from: today, to: prevDay, projectId: 'markups' });
+    assert.equal(mv.status, 200);
+    assert.equal(app.db.work['hamza|markups|' + prevDay], 33); assert.equal(app.db.hours['hamza|markups|' + prevDay], 4);
+    assert.equal(app.db.work['hamza|markups|' + today], undefined);
   }
 
   // CSV export
