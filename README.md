@@ -46,8 +46,8 @@ Render's free plan sleeps after 15 minutes without visitors, so the first open a
 | Staff | Hamza    | hamza@0092    |
 | Staff | Siddtest | siddtest@0092 |
 
-| Staff | Zubair | zubair@0092 |
-| Staff | Raheel | raheel@0092 |
+| Staff (no attendance rules) | Zubair | zubair@0092 |
+| Staff (no attendance rules) | Raheel | raheel@0092 |
 | **Owner** | **Sidd** | **00920092** |
 
 Usernames are not case-sensitive.
