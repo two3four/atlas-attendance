@@ -2470,18 +2470,19 @@ async function chatList(v) {
   S.radioState = r.radio || S.radioState;
   v.innerHTML = `
     <div class="card g-radio" data-radio-strip></div>
-    <div class="card"><div class="row between"><h2 style="margin:0">💬 Chats</h2><span class="row" style="gap:.4rem"><button class="sm secondary" id="newDm">+ Chat</button><button class="sm" id="newGroup">+ Group</button></span></div>
-      ${r.groups.length ? `<ul class="list chat-list">${r.groups.map((g) => `<li data-g="${esc(g.id)}">
-        ${groupDp(g)}
-        <div class="cl-mid"><div class="row between"><b>${esc(g.name)}</b><span class="small muted">${g.lastAt ? chatTime(g.lastAt) : ''}</span></div>
-          <div class="row between"><span class="small muted cl-last">${g.direct ? (g.lastAuthor === S.me.username ? 'You: ' : '') : g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || (g.direct ? 'Say hello 👋' : ''))}</span><span class="row" style="gap:.25rem;flex:none">${g.mentioned ? '<span class="badge at" title="You were mentioned">@</span>' : ''}${g.unread ? `<span class="badge">${g.unread}</span>` : ''}</span></div>
-          ${!g.member ? '<span class="small" style="color:var(--muted)">👁 you are not in this group (owner view)</span>' : ''}</div></li>`).join('')}</ul>`
-        : '<p class="muted">No groups yet. Tap <b>+ New group</b> to start one.</p>'}
-      <p class="small muted" style="margin-bottom:0">Messages and pictures are also saved on this phone. Pictures stay on the server for 30 days.</p>
-    </div>`;
+    <div class="wa-list">
+      <div class="wa-list-head"><h2>Chats</h2></div>
+      ${r.groups.length ? `<ul class="chat-list">${r.groups.map((g) => `<li data-g="${esc(g.id)}" class="${g.unread ? 'unread' : ''}">
+        ${groupDp(g, 50)}
+        <div class="cl-mid"><div class="cl-row"><b class="cl-name">${esc(g.name)}</b><span class="cl-time">${g.lastAt ? listTime(g.lastAt) : ''}</span></div>
+          <div class="cl-row"><span class="cl-last">${g.lastAuthor === S.me.username && g.lastText ? '<span class="tick">✓</span> ' : !g.direct && g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || (g.direct ? 'Say hello 👋' : ''))}</span><span class="cl-badges">${g.mentioned ? '<span class="wa-badge">@</span>' : ''}${g.unread ? `<span class="wa-badge">${g.unread}</span>` : ''}</span></div>
+          ${!g.member ? '<span class="cl-owner">👁 owner view – you are not in this group</span>' : ''}</div></li>`).join('')}</ul>`
+        : '<p class="muted" style="padding:1.2rem">No chats yet. Tap the green button to start one.</p>'}
+      <p class="wa-note">🔒 Messages and pictures are also saved on this phone. Pictures stay on the server for 30 days.</p>
+    </div>
+    <button class="wa-fab" id="newDm" aria-label="New chat"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M19.005 3.175H4.674C3.642 3.175 3 3.789 3 4.821V21.02l3.544-3.514h12.461c1.033 0 2.064-1.06 2.064-2.093V4.821c-.001-1.032-1.032-1.646-2.064-1.646zm-4.989 9.869H7.041V11.1h6.975v1.944zm3-4H7.041V7.1h9.975v1.944z"/></svg></button>`;
   v.querySelectorAll('[data-g]').forEach((li) => li.onclick = () => { S.chatGroup = li.dataset.g; renderView(); });
   paintRadioStrips();
-  v.querySelector('#newGroup').onclick = () => groupModal(null);
   v.querySelector('#newDm').onclick = dmModal;
   chatNotifBanner(v);
 }
@@ -2548,11 +2549,13 @@ function bindProfileCard(v) {
 /** Start (or open) a private 1-to-1 chat. */
 async function dmModal() {
   const people = (await peopleList(true)).filter((p) => p.username !== S.me.username);
-  openModal(`<div class="row between"><h2 style="margin:0">💬 Private chat</h2><button class="ghost sm" id="dmX">Close</button></div>
-    <p class="small muted">Only you and this person can see the chat.</p>
-    <input id="dmQ" placeholder="Search name…" style="margin-bottom:.4rem">
-    <ul class="list dm-list">${people.map((p) => `<li><button class="cp-row" data-dm="${esc(p.username)}" data-n="${esc(p.name.toLowerCase())}">${userDp(p, 38)}<span class="cp-mid"><b>${esc(p.name)}</b><small>${esc(p.about || (p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'))}</small></span></button></li>`).join('')}</ul>`, (m) => {
+  openModal(`<div class="row between"><h2 style="margin:0">New chat</h2><button class="ghost sm" id="dmX">Close</button></div>
+    <input id="dmQ" placeholder="Search name…" style="margin:.5rem 0 .4rem">
+    <ul class="list dm-list">
+      <li><button class="cp-row" id="dmGroup"><span class="dp dp-i wa-ico" style="width:38px;height:38px">👥</span><span class="cp-mid"><b>New group</b><small>Chat with several people</small></span></button></li>
+      <li class="dm-sub">Private chat – only you and this person</li>${people.map((p) => `<li><button class="cp-row" data-dm="${esc(p.username)}" data-n="${esc(p.name.toLowerCase())}">${userDp(p, 38)}<span class="cp-mid"><b>${esc(p.name)}</b><small>${esc(p.about || (p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'))}</small></span></button></li>`).join('')}</ul>`, (m) => {
     m.querySelector('#dmX').onclick = closeModal;
+    m.querySelector('#dmGroup').onclick = () => { closeModal(); groupModal(null); };
     m.querySelector('#dmQ').oninput = (e) => { const q = e.target.value.toLowerCase(); m.querySelectorAll('[data-dm]').forEach((b) => { b.parentElement.hidden = !b.dataset.n.includes(q); }); };
     m.querySelectorAll('[data-dm]').forEach((b) => b.onclick = () => withBtn(b, async () => {
       const r = await api('/api/chat/direct', { method: 'POST', body: { username: b.dataset.dm } });
@@ -2592,6 +2595,23 @@ async function groupModal(g) {
   });
 }
 
+const dayKey = (ts) => new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(new Date(ts));
+function dayLabel(ts) {
+  const k = dayKey(ts), today = dayKey(Date.now() + S.clockOffset), yest = dayKey(Date.now() + S.clockOffset - 86400000);
+  if (k === today) return 'Today'; if (k === yest) return 'Yesterday';
+  const diff = (Date.now() - ts) / 86400000;
+  return new Intl.DateTimeFormat('en-GB', diff < 6 ? { timeZone: tz(), weekday: 'long' } : { timeZone: tz(), day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(ts));
+}
+/** chat list time: 3:20 PM today, "Yesterday", weekday, or date */
+function listTime(ts) {
+  const l = dayLabel(ts); if (l === 'Today') return waTime(ts);
+  if (l === 'Yesterday' || !/\d/.test(l)) return l;
+  return new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: '2-digit', month: '2-digit', year: '2-digit' }).format(new Date(ts));
+}
+/** WhatsApp-style time: 5:00 pm */
+const waTime = (ts) => new Intl.DateTimeFormat('en-US', { timeZone: tz(), hour: 'numeric', minute: '2-digit' }).format(new Date(ts)).replace(/\s?(AM|PM)$/, (m, x) => ' ' + x.toLowerCase());
+const NAME_COLORS = ['#1f7aec', '#d93f87', '#028c7e', '#c1680f', '#7f66ff', '#00a0d1', '#e5476f', '#5b8a00', '#b35dc6', '#d06b00'];
+const nameColor = (u) => { let h = 0; for (const c of String(u)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return NAME_COLORS[h % NAME_COLORS.length]; };
 const QUICK_REACTS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '👏', '🔥'];
 async function chatRoom(v) {
   const gid = S.chatGroup;
@@ -2601,27 +2621,35 @@ async function chatRoom(v) {
   document.body.classList.add('in-chat');
   S.chatSeenLast = Math.max(S.chatSeenLast || 0, g.lastAt || 0);
   v.innerHTML = `
-    <div class="chat-head card">
-      <button class="ghost sm" id="back" aria-label="Back to chats">‹</button>
+    <div class="chat-head wa-head" id="chatHead2">
+      <button class="wa-back" id="back" aria-label="Back to chats"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M12 4l1.4 1.4L7.8 11H20v2H7.8l5.6 5.6L12 20l-8-8z"/></svg></button>
       <span ${g.direct ? `data-head-person="${esc(g.other)}" style="cursor:pointer"` : ''}>${groupDp(g, 40)}</span>
-      <div style="flex:1;min-width:0;${g.direct ? 'cursor:pointer' : ''}" ${g.direct ? `data-head-person="${esc(g.other)}"` : ''}><b>${esc(g.name)}</b><div class="small muted cl-last" id="headSub">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
-      ${g.canManage ? '<button class="ghost sm" id="gSet" aria-label="Group settings">⚙️</button>' : ''}
-      ${g.direct ? `<button class="ghost sm" data-head-person="${esc(g.other)}" aria-label="Call or view profile">📞</button>` : ''}
+      <div style="flex:1;min-width:0;${g.direct ? 'cursor:pointer' : ''}" ${g.direct ? `data-head-person="${esc(g.other)}"` : ''}><b class="wa-title">${esc(g.name)}</b><div class="cl-last wa-sub" id="headSub">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
+      ${g.direct ? `<button class="wa-hbtn" data-head-person="${esc(g.other)}" aria-label="Call"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1-9.4 0-17-7.6-17-17 0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1L6.6 10.8z"/></svg></button>` : ''}
+      ${g.canManage ? '<button class="wa-hbtn" id="gSet" aria-label="Group settings"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 7a2 2 0 1 0-.001-4.001A2 2 0 0 0 12 7zm0 2a2 2 0 1 0 .001 4.001A2 2 0 0 0 12 9zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 12 15z"/></svg></button>' : ''}
       <div class="g-radio" id="gRadio" data-radio-strip></div>
     </div>
     <div class="chat-msgs" id="msgs"></div>
     <form class="composer" id="comp">
-      <label class="att" title="Add picture" aria-label="Add picture">📎<input type="file" accept="image/*" id="att" hidden></label>
-      <button type="button" class="emo-btn" id="emoBtn" aria-label="Emojis">😊</button>
-      <div class="comp-mid"><div id="replyPrev"></div><div id="attPrev"></div><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
+      <div class="comp-pill">
+        <div id="replyPrev"></div><div id="attPrev"></div>
+        <div class="comp-line">
+          <button type="button" class="emo-btn" id="emoBtn" aria-label="Emojis">😊</button>
+          <div class="comp-mid"><textarea id="txt" rows="1" maxlength="2000" placeholder="Message"></textarea></div>
+          <label class="att" title="Add picture" aria-label="Add picture"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M16.5 6.5v10.6c0 2.4-2 4.4-4.5 4.4s-4.5-2-4.5-4.4V5.6C7.5 4 8.8 2.6 10.5 2.6S13.5 4 13.5 5.6v10.3c0 .8-.7 1.5-1.5 1.5s-1.5-.7-1.5-1.5V6.5H9v9.4c0 1.7 1.3 3 3 3s3-1.3 3-3V5.6C15 3.1 13 1.1 10.5 1.1S6 3.1 6 5.6v11.5C6 20.4 8.7 23 12 23s6-2.6 6-5.9V6.5h-1.5z"/></svg><input type="file" accept="image/*" id="att" hidden></label>
+        </div>
+      </div>
       <div class="emo-panel hidden" id="emoPanel"></div>
       <div class="mention-pop hidden" id="menPop" role="listbox" aria-label="Mention someone"></div>
-      <button type="button" class="mic" id="micBtn" aria-label="Record voice note">🎤</button>
-      <button class="send" id="sendBtn" aria-label="Send">➤</button>
+      <button type="button" class="mic wa-round" id="micBtn" aria-label="Record voice note"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M12 15c1.7 0 3-1.3 3-3V6c0-1.7-1.3-3-3-3S9 4.3 9 6v6c0 1.7 1.3 3 3 3zm5.3-3c0 3-2.5 5.1-5.3 5.1S6.7 15 6.7 12H5c0 3.4 2.7 6.2 6 6.7V22h2v-3.3c3.3-.5 6-3.3 6-6.7h-1.7z"/></svg></button>
+      <button class="send wa-round" id="sendBtn" aria-label="Send"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg></button>
       <div class="rec-bar hidden" id="recBar"><span class="rec-dot"></span><b id="recTime">0:00</b><span class="small muted" style="flex:1">Recording… (max 2 min)</span>
         <button type="button" class="ghost sm" id="recCancel" aria-label="Cancel recording">✕</button><button type="button" class="send" id="recSend" aria-label="Send voice note">➤</button></div>
     </form>`;
   v.querySelector('#back').onclick = () => { S.chatGroup = null; renderView(); };
+  const headEl = v.querySelector('#chatHead2');
+  const setHeadH = () => document.body.style.setProperty('--chead', headEl.offsetHeight + 'px');
+  setHeadH(); try { new ResizeObserver(setHeadH).observe(headEl); } catch {}
   chatNotifBanner(v);
   v.querySelector('#gSet')?.addEventListener('click', () => groupModal(g));
   v.querySelectorAll('[data-head-person]').forEach((el) => el.addEventListener('click', () => personModal(el.dataset.headPerson)));
@@ -2635,14 +2663,20 @@ async function chatRoom(v) {
   const allNames = g.memberNames.map((x) => x.name.split(' (')[0]).sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const mentionRe = new RegExp(`@(everyone|${allNames.join('|')})(?![\\w])`, 'g');
   const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
-  const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}">
-      ${x.mine || g.direct ? '' : `<div class="who" data-person="${esc(x.author)}">${esc(x.authorName)}</div>`}
+  const bubble = (x, i) => {
+    const prev = msgs[i - 1];
+    const newDay = !prev || dayKey(prev.at) !== dayKey(x.at);
+    const first = newDay || !prev || prev.author !== x.author || (prev.mine !== x.mine);
+    const tw = 3.3 + (x.mine ? 1.3 : 0) + (x.editedAt ? 2.9 : 0);
+    return `${newDay ? `<div class="day-sep"><span>${dayLabel(x.at)}</span></div>` : ''}<div class="msg ${x.mine ? 'me' : ''} ${first ? 'first' : ''} ${x.text ? '' : 'no-txt'} ${Object.keys(x.reactions || {}).length ? 'has-reacts' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}" style="--tw:${tw}rem">
+      ${x.mine || g.direct || !first ? '' : `<div class="who" data-person="${esc(x.author)}" style="color:${nameColor(x.author)}">${esc((x.authorName || '').split(' (')[0])}</div>`}
       ${x.reply ? `<div class="quote" data-jump="${esc(x.reply.id)}"><b>${x.reply.author === S.me.username ? 'You' : esc((x.reply.authorName || x.reply.author).split(' (')[0])}</b><span>${x.reply.kind === 'voice' ? '🎤 Voice note' : x.reply.kind === 'photo' && !x.reply.text ? '📷 Photo' : (x.reply.kind === 'photo' ? '📷 ' : '') + esc(x.reply.text)}</span></div>` : ''}
       ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
       ${reactsHTML(x)}
-      <div class="t">${!x.pending && !x.failed ? '<button type="button" class="rbtn" data-reply aria-label="Reply">↩️</button>' : ''}${x.editedAt ? '<span class="edited">edited · </span>' : ''}${chatTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
+      <div class="t">${!x.pending && !x.failed ? '<button type="button" class="rbtn" data-reply aria-label="Reply">↩️</button>' : ''}${x.editedAt ? '<span class="edited">Edited </span>' : ''}${waTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick pend" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
+  };
   const headDefault = g.direct ? '🔒 Private chat' : g.memberNames.map((x) => x.name.split(' (')[0]).join(', ');
   const paintHeadSub = () => {
     const el = v.querySelector('#headSub'); if (!el) return;
@@ -2672,7 +2706,7 @@ async function chatRoom(v) {
   const bindReactRow = (m, m0) => m.querySelectorAll('[data-react]').forEach((b) => b.onclick = () => { closeModal(); doReact(m0, b.dataset.react); });
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
-    box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
+    box.innerHTML = msgs.length ? msgs.map(bubble).join('') : `<div class="wa-empty">🔒 ${g.direct ? 'Messages here are only between you two.' : 'Say hello to the group 👋'}</div>`;
     box.dataset.painted = '1';
     box.querySelectorAll('[data-img]').forEach(loadChatImg);
     box.querySelectorAll('[data-aud]').forEach(loadChatAudio);
@@ -2725,10 +2759,10 @@ async function chatRoom(v) {
   const setEdit = (m0) => {
     editing = m0; replyTo = null;
     const t0 = v.querySelector('#txt');
-    if (!m0) { replyPrev.innerHTML = ''; t0.value = ''; t0.style.height = 'auto'; return; }
+    if (!m0) { replyPrev.innerHTML = ''; t0.value = ''; t0.style.height = 'auto'; S.syncSend?.(); return; }
     replyPrev.innerHTML = `<div class="reply-prev"><div class="quote"><b>✏️ Editing message</b><span>${esc((m0.text || '📷 Photo').slice(0, 140))}</span></div><button type="button" class="ghost sm" id="replyX" aria-label="Cancel edit">✕</button></div>`;
     replyPrev.querySelector('#replyX').onclick = () => setEdit(null);
-    t0.value = m0.text || ''; t0.focus(); t0.style.height = 'auto'; t0.style.height = Math.min(120, t0.scrollHeight) + 'px';
+    t0.value = m0.text || ''; t0.focus(); t0.style.height = 'auto'; t0.style.height = Math.min(120, t0.scrollHeight) + 'px'; S.syncSend?.();
   };
   let sw = null;
   box.addEventListener('touchstart', (e) => { const el = e.target.closest('.msg'); if (!el || e.touches.length > 1 || e.target.closest('audio')) return; sw = { el, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null }; }, { passive: true });
@@ -2782,8 +2816,12 @@ async function chatRoom(v) {
   // composer
   let pending = null;
   const txt = v.querySelector('#txt');
+  const compEl = v.querySelector('#comp');
+  const syncSend = () => compEl.classList.toggle('has-text', !!(txt.value.trim() || pending || editing));
+  S.syncSend = syncSend; syncSend();
   let typingSent = 0;
   txt.addEventListener('input', () => {
+    syncSend();
     txt.style.height = 'auto'; txt.style.height = Math.min(120, txt.scrollHeight) + 'px';
     if (txt.value.trim() && Date.now() - typingSent > 3500) { typingSent = Date.now(); api(`/api/chat/groups/${gid}/typing`, { method: 'POST', body: {} }).catch(() => {}); }
   });
@@ -2791,7 +2829,8 @@ async function chatRoom(v) {
     const f = e.target.files[0]; if (!f) return;
     pending = await shrinkImage(f);
     v.querySelector('#attPrev').innerHTML = `<div class="att-prev"><img src="${pending}" alt=""><button type="button" class="ghost sm" id="attX">✕</button></div>`;
-    v.querySelector('#attX').onclick = () => { pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = ''; };
+    v.querySelector('#attX').onclick = () => { pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = ''; syncSend(); };
+    syncSend();
   };
   // ---- @mentions: type @ to pick a member (or everyone)
   const menPop = v.querySelector('#menPop');
@@ -2903,7 +2942,7 @@ async function chatRoom(v) {
     setReply(null);
     picked.clear();
     txt.value = ''; txt.style.height = 'auto'; pending = null; v.querySelector('#attPrev').innerHTML = ''; v.querySelector('#att').value = '';
-    msgs.push(tmp); txt.focus();
+    msgs.push(tmp); txt.focus(); syncSend();
     sendNow(tmp);
   };
 }
