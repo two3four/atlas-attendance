@@ -125,21 +125,31 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] })).status, 200);
   prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
   assert.equal(prod.d.projects[0].teamDone, 170);
-  // Shared work: typed counts include every shared markup; partner's part is subtracted
+  // Shared work: each person's own count is typed; shared markups are entered once and each part is ADDED on top
   {
-    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 5 }, { username: 'gull', projectId: 'markups', done: 5 }, { username: 'hamza', projectId: 'markups', done: 2 }], shared: { markups: [{ count: 3, people: [{ username: 'usman' }, { username: 'gull' }] }] } });
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 3 }, { username: 'gull', projectId: 'markups', done: 2 }, { username: 'hamza', projectId: 'markups', done: 2 }], shared: { markups: [{ count: 12, people: [{ username: 'usman' }, { username: 'gull' }] }] } });
     let pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
     const ut = (await call('usman', 'GET', '/api/user/today')).d.work.find((w) => w.projectId === 'markups');
-    assert.equal(ut.typed, 5); assert.equal(ut.done, 3.5); assert.deepEqual(ut.sharedWith[0].with, ['Gull']); assert.ok(ut.updatedAt);
+    assert.equal(ut.typed, 3); assert.equal(ut.done, 9, 'own 3 + half of 12'); assert.deepEqual(ut.sharedWith[0].with, ['Gull']); assert.ok(ut.updatedAt);
     const mU = pp.members.find((x) => x.username === 'usman');
-    assert.equal(mU.own, 5); assert.equal(mU.sharedPart, 1.5); assert.equal(mU.partnerPart, 1.5); assert.equal(mU.done, 3.5);
-    assert.equal(pp.teamDone, 9, '3.5 + 3.5 + 2: each shared markup counted once');
-    // custom split 2 / 1 of 3 shared -> usman 5-1 = 4, gull 5-2 = 3
-    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 3, people: [{ username: 'usman', share: 2 }, { username: 'gull', share: 1 }] }] } });
+    assert.equal(mU.own, 3); assert.equal(mU.sharedPart, 6); assert.equal(mU.done, 9);
+    assert.equal(pp.members.find((x) => x.username === 'gull').done, 8);
+    assert.equal(pp.teamDone, 19, '3 + 2 + 2 own + 12 shared (each shared markup counted once)');
+    // custom split 8 / 4 of 12 -> usman 3+8 = 11, gull 2+4 = 6
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 12, people: [{ username: 'usman', share: 8 }, { username: 'gull', share: 4 }] }] } });
     pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
-    assert.equal(pp.members.find((x) => x.username === 'usman').done, 4); assert.equal(pp.members.find((x) => x.username === 'gull').done, 3); assert.equal(pp.teamDone, 9);
+    assert.equal(pp.members.find((x) => x.username === 'usman').done, 11); assert.equal(pp.members.find((x) => x.username === 'gull').done, 6); assert.equal(pp.teamDone, 19);
     assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 3, people: [{ username: 'usman', share: 2 }, { username: 'gull', share: 2 }] }] } })).status, 400, 'shares must add up');
-    assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 4, people: [{ username: 'usman' }, { username: 'hamza' }] }] } })).status, 400, 'shared count bigger than typed');
+    // shared work alone (nothing typed for that person) is fine now
+    assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 40, people: [{ username: 'usman' }, { username: 'hamza' }] }] } })).status, 200);
+    pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    assert.equal(pp.members.find((x) => x.username === 'hamza').done, 22, 'hamza own 2 + 20 shared');
+    // old days (shared used to be typed inside the count) keep the same totals after the change
+    const old = JSON.parse(JSON.stringify(app.db)); delete old.sharedOnTop;
+    old.work = { 'usman|markups|2026-11-02': 5, 'gull|markups|2026-11-02': 5 }; old.shared = { 'markups|2026-11-02': [{ count: 3, people: [{ username: 'usman', share: 1.5 }, { username: 'gull', share: 1.5 }] }] };
+    const mg = app.migrate(old);
+    assert.equal(mg.work['usman|markups|2026-11-02'], 2, 'own part = 5 typed - 3 shared'); assert.ok(mg.sharedOnTop);
+    assert.equal(app.migrate(mg).work['usman|markups|2026-11-02'], 2, 'converted only once');
     // reset the day for this project
     assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, reset: 'markups' })).status, 200);
     pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];

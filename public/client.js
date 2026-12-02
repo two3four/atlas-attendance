@@ -706,11 +706,10 @@ function hourShown(key) { try { return localStorage.getItem(key) === '1' || show
 function markHour(key) { shownHours.add(key); try { localStorage.setItem(key, '1'); } catch {} }
 /** Short text describing one project's count for a staff member. */
 function workDetail(w) {
-  if (w.typed === null || w.typed === undefined) return 'Not updated yet';
-  const parts = [];
-  if (w.partnerPart) parts.push(`typed ${num(w.typed)} − ${num(w.partnerPart)} partner's part`);
-  for (const e of w.sharedWith || []) parts.push(`shared ${num(e.count)} with ${e.with.join(', ')} (your share ${num(e.share)})`);
-  return parts.join(' · ');
+  if ((w.typed === null || w.typed === undefined) && !(w.sharedWith || []).length) return 'Not updated yet';
+  const parts = [`own ${num(w.typed || 0)}`];
+  for (const e of w.sharedWith || []) parts.push(`+ ${num(e.share)} of ${num(e.count)} shared with ${e.with.join(', ')}`);
+  return parts.join(' ');
 }
 async function checkHourly() {
   if (!S.me || S.me.role !== 'user') return;
@@ -876,7 +875,7 @@ async function userToday(v) {
       ${d.work.map((w) => `<div class="my-work">
         <div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}${w.done !== null ? ` · ${pctText(w.done, w.target)}` : ''}${w.hours ? ` · ${num(w.hours)} h` : ''}</span></div>
         ${progress(w.done || 0, w.target)}
-        ${w.typed !== null && (w.partnerPart || (w.sharedWith || []).length) ? `<div class="small">${esc(workDetail(w))} = <b>${num(w.done)} credited</b></div>` : ''}
+        ${(w.sharedWith || []).length ? `<div class="small">${esc(workDetail(w))} = <b>${num(w.done)} credited</b></div>` : ''}
         <div class="small muted">Team today: <b>${num(w.teamDone)}</b> / ${num(w.teamTarget)} (${pctText(w.teamDone, w.teamTarget)})${w.updatedAt ? ` · updated ${fmtTime(w.updatedAt)}` : ''}</div>
         ${progress(w.teamDone || 0, w.teamTarget)}
       </div>`).join('')}
@@ -1344,7 +1343,7 @@ async function adminMarkups(v) {
       ${r.projects.length > 1 ? `<label style="margin-top:.6rem">Project</label>
       <div class="chips proj-pick">${r.projects.map((p) => `<button type="button" class="chip-btn ${p.id === sel.id ? 'on' : ''}" data-pickproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${S.markDate < r.editableFrom ? `<div class="notice bad small" style="margin-top:.5rem">🔒 This day is locked. The admin can change this month only — ask the owner.</div>` : ''}
-      <details class="howto"><summary>How it works</summary>      <div class="small muted">1) Type each person's <b>full</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (shared work included). 2) Add shared work to record who shared what. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div></details>
+      <details class="howto"><summary>How it works</summary>      <div class="small muted">1) Type each person's <b>own</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (without shared work). 2) Add shared work once below – each person's part is added to their count. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div></details>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
     ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).length ? `<div class="notice warn small">📥 Other reports waiting: ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).map((x) => `<button type="button" class="ghost sm" data-goreport="${esc(x.id)}">${esc(x.name)} ${num(x.count)} · ${esc(x.project)} · ${esc(fmtDate(x.date))}</button>`).join(' ')}</div>` : ''}
@@ -1373,7 +1372,7 @@ async function adminMarkups(v) {
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
       ${p.members.length >= 2 ? `<div class="shared-box">
         <div class="row between"><b>🤝 Shared work</b><button type="button" class="secondary sm" data-addsh>+ Add shared</button></div>
-        <details class="howto"><summary class="small">What is shared work?</summary><div class="small muted">Markups done together by 2 or more people. Type them in <b>each</b> person's count above; the partner's part is then taken off so they count once — e.g. Gull typed 5, shared 3 with Usman → Gull 5 − 1.5 = <b>3.5</b>.</div></details>
+        <details class="howto"><summary class="small">What is shared work?</summary><div class="small muted">Markups done together by 2 or more people. Type each person's <b>own</b> markups above, and the shared ones only here — each person's part is <b>added</b> to their count. E.g. Usman 3, Gull 2, 12 shared equally → Usman 3 + 6 = <b>9</b>, Gull 2 + 6 = <b>8</b>, team <b>17</b>.</div></details>
         <div class="sh-list">${p.shared.map((e) => sharedEntryHtml(p, e)).join('')}</div>
       </div>` : ''}
       <div class="prod-row admin-row">
@@ -1578,16 +1577,15 @@ function updateDayTotal(f, p) {
   for (const i of typed) {
     const u = i.dataset.user; const t = Number(i.value || 0); const x = per[u];
     const box = f.querySelector(`[data-detail="${u}"]`);
-    const c = r2(t - (x ? x.partners : 0));
-    credited += c; removed += x ? x.partners : 0;
+    const c = r2(t + (x ? x.share : 0));
+    credited += c; removed += x ? x.share : 0;
     if (!box) continue;
     if (!x) { box.innerHTML = ''; continue; }
-    if (x.full > t + 0.001) { problem = true; box.innerHTML = `<span style="color:var(--bad)">Worked on ${num(r2(x.full))} shared but only ${num(t)} typed — type the full count incl. shared</span>`; }
-    else box.innerHTML = `Typed ${num(t)} − ${num(r2(x.partners))} partner's part = <b>${num(c)} credited</b> <span class="muted">(${num(r2(t - x.full))} solo + ${num(r2(x.share))} shared)</span>`;
+    box.innerHTML = `Own ${num(t)} + ${num(r2(x.share))} shared = <b>${num(c)}</b>`;
   }
   const total = r2(credited + (inclAdm ? adm : 0));
   f.querySelector('[data-daytotal]').innerHTML = `<div class="row between"><span>Team total</span><b>${num(total)} / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(total, p.teamTarget)}</b></div>
-    <div class="small muted">Typed ${num(typedSum)}${removed ? ` − ${num(r2(removed))} counted twice (shared)` : ''} = staff ${num(r2(credited))}${adm ? ` · admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>
+    <div class="small muted">Own ${num(typedSum)}${removed ? ` + ${num(r2(removed))} shared` : ''} = staff ${num(r2(credited))}${adm ? ` · admin ${num(adm)}${inclAdm ? '' : ' (not counted)'}` : ''}</div>
     ${problem ? '<div class="small" style="color:var(--bad)">Fix the red line above before saving.</div>' : ''}`;
   f.querySelector('.saveprod').disabled = problem || f.dataset.locked === '1';
 }

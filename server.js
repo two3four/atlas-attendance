@@ -113,6 +113,19 @@ function migrate(state) {
   if (!Array.isArray(state.projects)) state.projects = [];
   if (!state.work || typeof state.work !== 'object') state.work = {};
   if (!state.shared || typeof state.shared !== 'object') state.shared = {}; // "projectId|date" -> [{ count, people: [{ username, share }] }]
+  // shared work used to be typed inside each person's count; now it is added on top -> take it out of old typed counts once
+  if (!state.sharedOnTop) {
+    for (const [k, list] of Object.entries(state.shared)) {
+      const [pid, date] = k.split('|');
+      const full = {};
+      for (const e of list || []) for (const x of e.people || []) full[x.username] = (full[x.username] || 0) + (Number(e.count) || 0);
+      for (const [un, f] of Object.entries(full)) {
+        const wk = `${un}|${pid}|${date}`;
+        if (state.work && state.work[wk] != null) state.work[wk] = Math.max(0, Math.round((state.work[wk] - f) * 100) / 100);
+      }
+    }
+    state.sharedOnTop = true;
+  }
   if (!state.projects.length && !state.projectsInit) {
     state.projects.push({ id: 'markups', name: 'Markups', unit: 'markups', teamDailyTarget: 300, active: true, includeAdmin: true });
     for (const u of state.users) if (u.role === 'user' && !Array.isArray(u.projects)) u.projects = [{ projectId: 'markups', dailyTarget: null, monthlyTarget: null }];
@@ -593,10 +606,9 @@ function monthlyTargetFor(u, a, month) {
   return ceilUp(monthWorkDays(u, month, a).workWeight);
 }
 const userAssignments = (u) => (u.projects || []).filter((a) => projectById(a.projectId));
-/* Shared work: markups done together by several people. The admin types each person's FULL count
- * (every markup they worked on, shared ones included). For each shared entry the partners' part is
- * taken off, so a shared markup is only counted once: Gull typed 5, shared 3 with Usman (1.5 each)
- * -> Gull is credited 5 - 1.5 = 3.5. */
+/* Shared work: markups done together by several people. The admin types each person's OWN (solo) count;
+ * shared markups are entered once in "Shared work" and each person's part is ADDED on top:
+ * Usman typed 3, Gull typed 2, 12 shared equally -> Usman 3 + 6 = 9, Gull 2 + 6 = 8, team 3 + 2 + 12 = 17. */
 const sharedKey = (pid, date) => `${pid}|${date}`;
 const sharedFor = (pid, date) => db.shared[sharedKey(pid, date)] || [];
 function sharedShare(username, pid, date) {
@@ -613,11 +625,12 @@ function sharedFull(username, pid, date) {
   }
   return { full, partners };
 }
-/** Person's credited total for a day = typed count - partners' part of shared work. */
+/** Person's credited total for a day = own (typed) count + their part of shared work. */
 function doneFor(username, pid, date) {
   const v = db.work[workKey(username, pid, date)];
-  if (v == null) return null;
-  return Math.round((v - sharedFull(username, pid, date).partners) * 100) / 100;
+  const share = sharedShare(username, pid, date);
+  if (v == null && !share) return null;
+  return Math.round(((v || 0) + share) * 100) / 100;
 }
 /** Validate shared entries; empty shares are split equally (2 decimals). */
 function validShared(list, pid) {
@@ -675,7 +688,7 @@ function workForDay(u, date, detail = false) {
     if (detail) {
       const sf = sharedFull(u.username, p.id, date);
       w.typed = db.work[workKey(u.username, p.id, date)] ?? null;
-      w.sharedFull = sf.full; w.partnerPart = sf.partners; w.sharedPart = sharedShare(u.username, p.id, date);
+      w.sharedFull = sf.full; w.partnerPart = 0; w.sharedPart = sharedShare(u.username, p.id, date);
       w.sharedWith = sharedFor(p.id, date).filter((e) => e.people.some((x) => x.username === u.username)).map((e) => ({
         count: e.count, share: e.people.find((x) => x.username === u.username).share,
         with: e.people.filter((x) => x.username !== u.username).map((x) => findUser(x.username)?.name || x.username),
@@ -2336,16 +2349,6 @@ async function api(req, res, url, body) {
         if (!projectById(pid)) bad('Unknown project');
         sharedOut[pid] = validShared(list, pid);
       }
-      // check first (nothing is changed if this fails): the typed count must include all shared markups the person worked on
-      for (const [pid, list] of Object.entries(sharedOut)) {
-        const per = {};
-        for (const e of list) for (const x of e.people) per[x.username] = (per[x.username] || 0) + e.count;
-        for (const [un, full] of Object.entries(per)) {
-          const inBody = body.entries.find((e) => e.username === un && e.projectId === pid);
-          const typed = inBody ? Number(inBody.done) || 0 : db.work[workKey(un, pid, body.date)] || 0;
-          if (full > typed + 0.001) bad(`${findUser(un)?.name || un} worked on ${Math.round(full * 100) / 100} shared markups but only ${typed} are typed. Type their full count including shared work.`);
-        }
-      }
       const touched = new Set();
       for (const pid of new Set([...body.entries.map((e) => e.projectId), ...Object.keys(sharedOut)]))
         for (const m2 of projectMembers(pid)) touched.add(`${m2.username}|${pid}`);
@@ -2592,7 +2595,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
