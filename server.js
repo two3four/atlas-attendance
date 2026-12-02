@@ -1190,11 +1190,12 @@ const chatStore = {
     else { chatMem = chatFile().filter((x) => x.group_id !== gid); chatFileSave(); }
   },
 };
-const canSeeGroup = (g, me) => me.role === 'owner' || g.members.includes(me.username);
+// private (1-to-1) chats are only for the two people in them – not even the owner sees them
+const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === 'owner' && !g.direct);
 /** One company radio for everyone: who set it, and whether owner/admin locked it. */
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
   lockedByName: db.radioLocked && db.radioLockedBy ? displayName(db.radioLockedBy) : null });
-const canManageGroup = (g, me) => me.role === 'owner' || g.createdBy === me.username;
+const canManageGroup = (g, me) => !g.direct && (me.role === 'owner' || g.createdBy === me.username);
 const displayName = (un) => { const u = findUser(un); return u ? u.name : un; }; // just the name (no "(Owner)" / "(Admin)")
 function cleanPhoto(v) {
   if (v === null || v === '') return null;
@@ -1407,11 +1408,26 @@ async function api(req, res, url, body) {
     for (const g of db.chatGroups.filter((x) => canSeeGroup(x, me))) {
       const read = db.chatRead[`${me.username}|${g.id}`] || 0;
       const unread = g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0;
-      out.push({ ...g, member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
+      if (g.direct && !g.lastAuthor && g.createdBy !== me.username) continue; // empty private chat: only its starter sees it yet
+      const other = g.direct ? g.members.find((u) => u !== me.username) : null;
+      out.push({ ...g, ...(g.direct ? { name: displayName(other), other, photo: null } : {}), member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));
     return send(res, 200, { radio: companyRadio(), groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0), mentionedTotal: out.reduce((a, g) => a + g.mentioned, 0) });
+  }
+  // open (or start) a private chat with one person
+  if (p === '/api/chat/direct' && m === 'POST') {
+    const other = findUser(body.username);
+    if (!other || other.active === false || other.username === me.username) bad('Pick someone to chat with');
+    const pair = [me.username, other.username].sort();
+    let g = db.chatGroups.find((x) => x.direct && x.members.length === 2 && [...x.members].sort().join('|') === pair.join('|'));
+    if (!g) {
+      g = { id: crypto.randomBytes(6).toString('hex'), direct: true, name: '', photo: null, members: pair, createdBy: me.username, at: now, lastAt: now, lastText: '', lastAuthor: null };
+      db.chatGroups.push(g);
+      await saveDb();
+    }
+    return send(res, 200, { id: g.id });
   }
   if (p === '/api/chat/groups' && m === 'POST') {
     const name = String(body.name || '').trim().slice(0, 50);
@@ -1513,10 +1529,11 @@ async function api(req, res, url, body) {
       const mediaLabel = imageType && imageType.startsWith('audio/') ? '🎤 Voice note' : '📷 Photo';
       g.lastAt = now; g.lastText = text || mediaLabel; g.lastAuthor = me.username;
       db.chatRead[`${me.username}|${g.id}`] = now;
-      if (repliedTo) pushLater([repliedTo], { title: `↩️ ${me.name} replied to you in ${g.name}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
+      const where = g.direct ? 'a private chat' : g.name;
+      if (repliedTo) pushLater([repliedTo], { title: `↩️ ${me.name} replied to you in ${where}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
       const mentionedOnly = mentions.filter((u) => u !== repliedTo);
-      if (mentionedOnly.length) pushLater(mentionedOnly, { title: `📣 ${me.name} mentioned you in ${g.name}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
-      pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.name, body: `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
+      if (mentionedOnly.length) pushLater(mentionedOnly, { title: `📣 ${me.name} mentioned you in ${where}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
+      pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.direct ? `💬 ${me.name}` : g.name, body: g.direct ? (text ? text.slice(0, 160) : mediaLabel) : `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
       if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
       await chatPatch(g.id, { lastAt: g.lastAt, lastText: g.lastText, lastAuthor: g.lastAuthor }, `${me.username}|${g.id}`, now);
       return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(','), reply: reply ? JSON.stringify(reply) : null }), authorName: displayName(me.username), mine: true });

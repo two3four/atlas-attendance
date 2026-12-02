@@ -506,3 +506,7 @@ body[data-tab="chat"] .chat-head-bubble { display: none; }
 .msg .t .edited { font-style: italic; }
 .update-pill { position: fixed; top: calc(.6rem + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 80; border-radius: 999px; box-shadow: 0 6px 18px #0004; }
 .card.g-radio { padding: .55rem .8rem; border-top: 0; margin-bottom: .6rem; }
+.dm-list { max-height: 55vh; overflow-y: auto; margin: 0; } .dm-list li { padding: 0; border: 0; }
+.dm-list .cp-row { width: 100%; display: flex; justify-content: flex-start; align-items: center; gap: .6rem; background: transparent; color: var(--text); border: 0; padding: .5rem .3rem; text-align: left; font-weight: 400; border-bottom: 1px solid var(--line); }
+.dm-list .cp-mid { display: flex; flex-direction: column; }
+.dm-list .cp-mid small { color: var(--muted); }

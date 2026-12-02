@@ -110,6 +110,21 @@ const app = require('../server.js');
   assert.equal((await call('usman', 'PUT', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}`, { text: '  ' })).status, 400, 'empty edit refused');
   const upd = (await call('gull', 'GET', `/api/chat/groups/${g1.d.id}/messages?after=${before}`)).d.messages.find((x) => x.id === rep.d.id);
   assert.equal(upd.text, 'Yes, uploaded to Drive'); assert.ok(upd.editedAt); assert.equal(upd.reply.id, orig.id, 'reply kept after edit');
+  // private chats: only the two people (not even the owner); same pair reuses the chat; no settings
+  const dm = await call('gull', 'POST', '/api/chat/direct', { username: 'hamza' });
+  assert.equal(dm.status, 200);
+  assert.equal((await call('hamza', 'POST', '/api/chat/direct', { username: 'gull' })).d.id, dm.d.id, 'same chat both ways');
+  assert.equal((await call('gull', 'POST', `/api/chat/groups/${dm.d.id}/messages`, { text: 'hi Hamza' })).status, 200);
+  const hg = (await call('hamza', 'GET', '/api/chat/groups')).d.groups.find((x) => x.id === dm.d.id);
+  assert.ok(hg.direct); assert.equal(hg.name, 'Gull', 'shown as the other person'); assert.equal(hg.unread, 1); assert.equal(hg.canManage, false);
+  assert.equal((await call('gull', 'GET', '/api/chat/groups')).d.groups.find((x) => x.id === dm.d.id).name, 'Hamza');
+  assert.ok(!(await call('sidd', 'GET', '/api/chat/groups')).d.groups.some((x) => x.id === dm.d.id), 'owner cannot see private chats');
+  assert.equal((await call('sidd', 'GET', `/api/chat/groups/${dm.d.id}/messages`)).status, 404);
+  assert.equal((await call('usman', 'GET', `/api/chat/groups/${dm.d.id}/messages`)).status, 404);
+  assert.equal((await call('gull', 'PUT', `/api/chat/groups/${dm.d.id}`, { name: 'x' })).status, 403);
+  assert.equal((await call('gull', 'POST', '/api/chat/direct', { username: 'gull' })).status, 400, 'not with yourself');
+  const fresh = (await call('usman', 'POST', '/api/chat/direct', { username: 'hamza' })).d.id;
+  assert.ok(!(await call('hamza', 'GET', '/api/chat/groups')).d.groups.some((x) => x.id === fresh), 'empty chat hidden from the other person');
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));

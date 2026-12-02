@@ -2445,11 +2445,11 @@ async function chatList(v) {
   S.radioState = r.radio || S.radioState;
   v.innerHTML = `
     <div class="card g-radio" data-radio-strip></div>
-    <div class="card"><div class="row between"><h2 style="margin:0">💬 Chats</h2><button class="sm" id="newGroup">+ New group</button></div>
+    <div class="card"><div class="row between"><h2 style="margin:0">💬 Chats</h2><span class="row" style="gap:.4rem"><button class="sm secondary" id="newDm">+ Chat</button><button class="sm" id="newGroup">+ Group</button></span></div>
       ${r.groups.length ? `<ul class="list chat-list">${r.groups.map((g) => `<li data-g="${esc(g.id)}">
         ${groupDp(g)}
         <div class="cl-mid"><div class="row between"><b>${esc(g.name)}</b><span class="small muted">${g.lastAt ? chatTime(g.lastAt) : ''}</span></div>
-          <div class="row between"><span class="small muted cl-last">${g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || '')}</span><span class="row" style="gap:.25rem;flex:none">${g.mentioned ? '<span class="badge at" title="You were mentioned">@</span>' : ''}${g.unread ? `<span class="badge">${g.unread}</span>` : ''}</span></div>
+          <div class="row between"><span class="small muted cl-last">${g.direct ? (g.lastAuthor === S.me.username ? 'You: ' : '') : g.lastAuthorName ? esc(g.lastAuthorName.split(' (')[0]) + ': ' : ''}${esc(g.lastText || (g.direct ? 'Say hello 👋' : ''))}</span><span class="row" style="gap:.25rem;flex:none">${g.mentioned ? '<span class="badge at" title="You were mentioned">@</span>' : ''}${g.unread ? `<span class="badge">${g.unread}</span>` : ''}</span></div>
           ${!g.member ? '<span class="small" style="color:var(--muted)">👁 you are not in this group (owner view)</span>' : ''}</div></li>`).join('')}</ul>`
         : '<p class="muted">No groups yet. Tap <b>+ New group</b> to start one.</p>'}
       <p class="small muted" style="margin-bottom:0">Messages and pictures are also saved on this phone. Pictures stay on the server for 30 days.</p>
@@ -2457,7 +2457,23 @@ async function chatList(v) {
   v.querySelectorAll('[data-g]').forEach((li) => li.onclick = () => { S.chatGroup = li.dataset.g; renderView(); });
   paintRadioStrips();
   v.querySelector('#newGroup').onclick = () => groupModal(null);
+  v.querySelector('#newDm').onclick = dmModal;
   chatNotifBanner(v);
+}
+/** Start (or open) a private 1-to-1 chat. */
+async function dmModal() {
+  const people = (await api('/api/chat/people')).filter((p) => p.username !== S.me.username);
+  openModal(`<div class="row between"><h2 style="margin:0">💬 Private chat</h2><button class="ghost sm" id="dmX">Close</button></div>
+    <p class="small muted">Only you and this person can see the chat.</p>
+    <input id="dmQ" placeholder="Search name…" style="margin-bottom:.4rem">
+    <ul class="list dm-list">${people.map((p) => `<li><button class="cp-row" data-dm="${esc(p.username)}" data-n="${esc(p.name.toLowerCase())}"><span class="dp dp-i" style="width:38px;height:38px">${esc(initials(p.name))}</span><span class="cp-mid"><b>${esc(p.name)}</b><small>${p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'}</small></span></button></li>`).join('')}</ul>`, (m) => {
+    m.querySelector('#dmX').onclick = closeModal;
+    m.querySelector('#dmQ').oninput = (e) => { const q = e.target.value.toLowerCase(); m.querySelectorAll('[data-dm]').forEach((b) => { b.parentElement.hidden = !b.dataset.n.includes(q); }); };
+    m.querySelectorAll('[data-dm]').forEach((b) => b.onclick = () => withBtn(b, async () => {
+      const r = await api('/api/chat/direct', { method: 'POST', body: { username: b.dataset.dm } });
+      closeModal(); S.tab = 'chat'; S.chatGroup = r.id; S.staffUser = null; renderShell();
+    }));
+  });
 }
 
 async function groupModal(g) {
@@ -2502,7 +2518,7 @@ async function chatRoom(v) {
     <div class="chat-head card">
       <button class="ghost sm" id="back" aria-label="Back to chats">‹</button>
       ${groupDp(g, 40)}
-      <div style="flex:1;min-width:0"><b>${esc(g.name)}</b><div class="small muted cl-last">${esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
+      <div style="flex:1;min-width:0"><b>${esc(g.name)}</b><div class="small muted cl-last">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
       ${g.canManage ? '<button class="ghost sm" id="gSet" aria-label="Group settings">⚙️</button>' : ''}
       <div class="g-radio" id="gRadio" data-radio-strip></div>
     </div>
