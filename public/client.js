@@ -2418,12 +2418,33 @@ const EMOJI_SETS = {
 const recentEmojis = () => { try { return JSON.parse(localStorage.getItem('recentEmoji') || '[]'); } catch { return []; } };
 function rememberEmoji(e) { const r = [e, ...recentEmojis().filter((x) => x !== e)].slice(0, 16); try { localStorage.setItem('recentEmoji', JSON.stringify(r)); } catch {} }
 /** Ticks for my own messages: ✓ sent, ✓✓ seen by some, ✓✓ (blue) seen by everyone. */
+/** When did this person get / see this message? (first receipt after it was sent) */
+function receiptFor(r, msg) {
+  const firstAfter = (arr) => (arr || []).find((t) => t >= msg.at) || null;
+  const seenAt = firstAfter(r.r) || (r.at >= msg.at ? r.at : null);
+  const gotAt = firstAfter(r.d);
+  const deliveredAt = gotAt && seenAt ? Math.min(gotAt, seenAt) : gotAt || seenAt;
+  return { seenAt, deliveredAt };
+}
+/** ✓ sent · grey ✓✓ delivered to everyone · blue ✓✓ seen by everyone */
 function tickFor(msg, reads) {
-  const others = (reads || []).filter((r) => r.username !== S.me.username);
-  if (!others.length) return { html: '<span class="tick">✓</span>', seen: [], unseen: [] };
-  const seen = others.filter((r) => r.at >= msg.at), unseen = others.filter((r) => r.at < msg.at);
-  const html = !seen.length ? '<span class="tick" title="Sent">✓</span>' : unseen.length ? `<span class="tick" title="Seen by ${seen.length} of ${others.length}">✓✓</span>` : '<span class="tick all" title="Seen by everyone">✓✓</span>';
-  return { html, seen, unseen };
+  const others = (reads || []).filter((r) => r.username !== S.me.username).map((r) => ({ ...r, ...receiptFor(r, msg) }));
+  if (!others.length) return { html: '<span class="tick">✓</span>', seen: [], delivered: [], waiting: [] };
+  const seen = others.filter((r) => r.seenAt), delivered = others.filter((r) => !r.seenAt && r.deliveredAt), waiting = others.filter((r) => !r.deliveredAt);
+  const html = seen.length === others.length ? '<span class="tick all" title="Seen by everyone">✓✓</span>'
+    : !waiting.length ? `<span class="tick" title="Delivered${seen.length ? ` · seen by ${seen.length} of ${others.length}` : ''}">✓✓</span>`
+    : '<span class="tick" title="Sent">✓</span>';
+  return { html, seen, delivered, waiting };
+}
+/** "online" / "last seen today at 3:20 PM" */
+function lastSeenText(p) {
+  if (!p) return '';
+  if (p.online) return 'online';
+  if (!p.seenAt) return '';
+  const mins = Math.floor((Date.now() + S.clockOffset - p.seenAt) / 60000);
+  if (mins < 60) return `last seen ${mins < 1 ? 'just now' : mins + ' min ago'}`;
+  const ct = chatTime(p.seenAt);
+  return /^\d{1,2} [A-Za-z]{3}/.test(ct) ? `last seen ${ct}` : `last seen today at ${ct}`;
 }
 
 /** Voice note: play from the phone's copy, or download once and keep it. */
@@ -2468,12 +2489,12 @@ async function peopleList(force) {
   S.people = await api('/api/chat/people'); S.peopleAt = Date.now(); return S.people;
 }
 async function personModal(username) {
-  const p = (await peopleList()).find((x) => x.username === username); if (!p) return toast('Person not found', true);
+  const p = (await peopleList(true)).find((x) => x.username === username); if (!p) return toast('Person not found', true);
   const me = p.username === S.me.username;
   openModal(`<div class="person">
       ${p.photoAt ? `<img class="dp big" src="/api/avatar/${encodeURIComponent(p.username)}?v=${p.photoAt}" alt="">` : `<span class="dp dp-i big">${esc(initials(p.name))}</span>`}
       <h2 style="margin:.5rem 0 0">${esc(p.name)}</h2>
-      <div class="small muted">${p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'}</div>
+      <div class="small muted">${p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'}${!me && lastSeenText(p) ? ` · ${p.online ? '<span class="online-dot"></span>' : ''}${esc(lastSeenText(p))}` : ''}</div>
       ${p.about ? `<p class="person-about">${esc(p.about)}</p>` : ''}
       ${p.phone ? `<div class="person-phone">📱 ${esc(p.phone)}</div>` : '<p class="small muted">No phone number added yet.</p>'}
     </div>
@@ -2581,7 +2602,7 @@ async function chatRoom(v) {
     <div class="chat-head card">
       <button class="ghost sm" id="back" aria-label="Back to chats">‹</button>
       <span ${g.direct ? `data-head-person="${esc(g.other)}" style="cursor:pointer"` : ''}>${groupDp(g, 40)}</span>
-      <div style="flex:1;min-width:0;${g.direct ? 'cursor:pointer' : ''}" ${g.direct ? `data-head-person="${esc(g.other)}"` : ''}><b>${esc(g.name)}</b><div class="small muted cl-last">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
+      <div style="flex:1;min-width:0;${g.direct ? 'cursor:pointer' : ''}" ${g.direct ? `data-head-person="${esc(g.other)}"` : ''}><b>${esc(g.name)}</b><div class="small muted cl-last" id="headSub">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
       ${g.canManage ? '<button class="ghost sm" id="gSet" aria-label="Group settings">⚙️</button>' : ''}
       ${g.direct ? `<button class="ghost sm" data-head-person="${esc(g.other)}" aria-label="Call or view profile">📞</button>` : ''}
       <div class="g-radio" id="gRadio" data-radio-strip></div>
@@ -2620,6 +2641,15 @@ async function chatRoom(v) {
       ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
       ${reactsHTML(x)}
       <div class="t">${!x.pending && !x.failed ? '<button type="button" class="rbtn" data-reply aria-label="Reply">↩️</button>' : ''}${x.editedAt ? '<span class="edited">edited · </span>' : ''}${chatTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
+  const headDefault = g.direct ? '🔒 Private chat' : g.memberNames.map((x) => x.name.split(' (')[0]).join(', ');
+  const paintHeadSub = () => {
+    const el = v.querySelector('#headSub'); if (!el) return;
+    const typers = reads.filter((r) => r.typing && r.username !== S.me.username);
+    if (typers.length) { el.innerHTML = `<span class="typing">${g.direct ? 'typing' : esc(typers.map((r) => r.name.split(' (')[0]).join(', ')) + (typers.length > 1 ? ' are' : ' is') + ' typing'}<span class="dots"><i></i><i></i><i></i></span></span>`; return; }
+    if (g.direct) { const o = reads.find((r) => r.username === g.other); el.innerHTML = o ? (o.online ? '<span class="online-dot"></span>online' : esc(lastSeenText(o) || '🔒 Private chat')) : '🔒 Private chat'; return; }
+    const on = reads.filter((r) => r.online && r.username !== S.me.username).length;
+    el.textContent = headDefault + (on ? ` · ${on} online` : '');
+  };
   const nameOf = (u) => (u === S.me.username ? 'You' : (g.memberNames.find((x) => x.username === u)?.name || u).split(' (')[0]);
   function reactsHTML(x) {
     const r = x.reactions || {}; const keys = Object.keys(r).filter((k) => r[k]?.length);
@@ -2664,11 +2694,12 @@ async function chatRoom(v) {
         });
       }
       const t = tickFor(m0, reads);
-      const row = (r) => `<li class="row between"><span>${esc(r.name)}</span><span class="small muted">${r.at >= m0.at ? 'seen ' + chatTime(r.at) : 'not seen yet'}</span></li>`;
+      const row = (r, what) => `<li class="row between"><span>${esc(r.name.split(' (')[0])}</span><span class="small muted">${what}</span></li>`;
       openModal(`${reactRow(m0)}<div class="msg me" style="max-width:100%;margin-bottom:.7rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
         <div class="grid" style="margin-bottom:.9rem">${m0.hasAudio ? '' : '<button id="mxEdit">✏️ Edit</button>'}<button class="${m0.hasAudio ? '' : 'secondary'}" id="mxReply">↩️ Reply</button></div>
-        <h3>✓✓ Seen by (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map(row).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
-        <h3 style="margin-top:.8rem">✓ Not seen yet (${t.unseen.length})</h3>${t.unseen.length ? `<ul class="list">${t.unseen.map(row).join('')}</ul>` : '<p class="small muted">Everyone has seen it.</p>'}
+        <h3><span class="tick all">✓✓</span> Seen (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map((r) => row(r, `seen ${chatTime(r.seenAt)}${r.deliveredAt && r.deliveredAt < r.seenAt ? ` · got it ${chatTime(r.deliveredAt)}` : ''}`)).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
+        ${t.delivered.length ? `<h3 style="margin-top:.8rem"><span class="tick">✓✓</span> Delivered, not opened (${t.delivered.length})</h3><ul class="list">${t.delivered.map((r) => row(r, `delivered ${chatTime(r.deliveredAt)}`)).join('')}</ul>` : ''}
+        ${t.waiting.length ? `<h3 style="margin-top:.8rem"><span class="tick">✓</span> Not delivered yet (${t.waiting.length})</h3><ul class="list">${t.waiting.map((r) => row(r, r.online ? 'online' : lastSeenText(r) || 'phone not reached')).join('')}</ul>` : ''}
         <button class="ghost block" id="cx" style="margin-top:.7rem">Close</button>`, (m) => {
           m.querySelector('#cx').onclick = closeModal; m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); };
           m.querySelector('#mxEdit')?.addEventListener('click', () => { closeModal(); setEdit(m0); }); bindReactRow(m, m0);
@@ -2719,7 +2750,7 @@ async function chatRoom(v) {
       const confirmed = msgs.filter((x) => !x.pending && !x.failed);
       const after = full || !confirmed.length ? 0 : Math.max(...confirmed.map((x) => Math.max(x.at, x.editedAt || 0, x.changedAt || 0)));
       const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
-      reads = res.reads || reads; updateTicks(); sharedRadioSync(res.radio);
+      reads = res.reads || reads; updateTicks(); sharedRadioSync(res.radio); paintHeadSub();
       const fresh = res.messages.filter((x) => !seen.has(x.id));
       // edits to messages we already have
       let editedSome = false;
@@ -2745,11 +2776,15 @@ async function chatRoom(v) {
   };
   await fetchNew(!msgs.length);
   api(`/api/chat/groups/${gid}/read`, { method: 'POST', body: {} }).then(() => { const b = document.getElementById('chatBadge'); if (b) b.classList.add('hidden'); }).catch(() => {});
-  S.chatPoll = setInterval(() => { if (!document.hidden) fetchNew(); }, 4000);
+  S.chatPoll = setInterval(() => { if (!document.hidden) fetchNew(); }, 3000);
   // composer
   let pending = null;
   const txt = v.querySelector('#txt');
-  txt.addEventListener('input', () => { txt.style.height = 'auto'; txt.style.height = Math.min(120, txt.scrollHeight) + 'px'; });
+  let typingSent = 0;
+  txt.addEventListener('input', () => {
+    txt.style.height = 'auto'; txt.style.height = Math.min(120, txt.scrollHeight) + 'px';
+    if (txt.value.trim() && Date.now() - typingSent > 3500) { typingSent = Date.now(); api(`/api/chat/groups/${gid}/typing`, { method: 'POST', body: {} }).catch(() => {}); }
+  });
   v.querySelector('#att').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     pending = await shrinkImage(f);

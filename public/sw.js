@@ -5,6 +5,9 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Atlas Geo Mapping', body: e.data && e.data.text() }; }
+  // tell the server this phone received the message -> sender sees grey ✓✓ "delivered"
+  const delivered = d.gid ? fetch('/api/chat/delivered', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupId: d.gid }) }).catch(() => {}) : null;
+  if (delivered) e.waitUntil(delivered);
   e.waitUntil(self.registration.showNotification(d.title || 'Atlas Geo Mapping', {
     body: d.body || '',
     icon: '/icon.svg',

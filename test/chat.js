@@ -149,6 +149,26 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '👍' })).status, 404, 'not in group');
   const seenR = (await call('usman', 'GET', `/api/chat/groups/${g1.d.id}/messages?after=${t0}`)).d.messages.find((x) => x.id === rep.d.id);
   assert.deepEqual(seenR.reactions, { '👍': ['hamza'] }); assert.ok(seenR.changedAt);
+  // typing, last seen, delivered + seen receipts
+  const tg = (await call('gull', 'POST', '/api/chat/groups', { name: 'Receipts', members: ['hamza'] })).d;
+  assert.equal((await call('gull', 'POST', `/api/chat/groups/${tg.id}/typing`, {})).status, 200);
+  let rr = (await call('hamza', 'GET', `/api/chat/groups/${tg.id}/messages`)).d.reads;
+  assert.equal(rr.find((x) => x.username === 'gull').typing, true, 'hamza sees gull typing');
+  assert.equal(rr.find((x) => x.username === 'gull').online, true, 'gull is online');
+  const sentM = (await call('gull', 'POST', `/api/chat/groups/${tg.id}/messages`, { text: 'receipt test' })).d;
+  rr = (await call('gull', 'GET', `/api/chat/groups/${tg.id}/messages`)).d.reads;
+  assert.equal(rr.find((x) => x.username === 'gull').typing, false, 'sending stops typing');
+  assert.ok(!(rr.find((x) => x.username === 'hamza').d || []).some((t) => t >= sentM.at), 'not delivered yet');
+  await call('hamza', 'GET', '/api/chat/groups'); // hamza's phone fetches the list -> delivered
+  await call('hamza', 'POST', '/api/chat/delivered', { groupId: tg.id }); // (push arrival does the same; no double receipt)
+  rr = (await call('gull', 'GET', `/api/chat/groups/${tg.id}/messages`)).d.reads;
+  const hz = rr.find((x) => x.username === 'hamza');
+  assert.equal(hz.d.filter((t) => t >= sentM.at).length, 1, 'one delivered receipt'); assert.equal(hz.r.length, 0, 'not read yet');
+  await call('hamza', 'POST', `/api/chat/groups/${tg.id}/read`, {});
+  const hz2 = (await call('gull', 'GET', `/api/chat/groups/${tg.id}/messages`)).d.reads.find((x) => x.username === 'hamza');
+  assert.ok(hz2.r[0] >= sentM.at, 'seen receipt'); assert.ok(hz2.at >= sentM.at);
+  assert.equal((await call('usman', 'POST', `/api/chat/groups/${tg.id}/typing`, {})).status, 404, 'not a member');
+  assert.ok((await call('gull', 'GET', '/api/chat/people')).d.find((x) => x.username === 'hamza').seenAt, 'last seen known');
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));

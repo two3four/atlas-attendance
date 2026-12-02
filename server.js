@@ -304,6 +304,9 @@ function getPool() {
       .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at BIGINT'))
       .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reactions TEXT'))
       .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS changed_at BIGINT'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS presence (username TEXT PRIMARY KEY, seen_at BIGINT NOT NULL DEFAULT 0, typing_group TEXT, typing_at BIGINT NOT NULL DEFAULT 0)'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS chat_receipts (username TEXT NOT NULL, group_id TEXT NOT NULL, kind CHAR(1) NOT NULL, at BIGINT NOT NULL)'))
+      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_receipts_group ON chat_receipts (group_id, at)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
@@ -1230,6 +1233,50 @@ function waDigits(phone) {
   return d;
 }
 const profileOf = (u) => ({ username: u.username, name: u.name, role: u.role === 'user' ? 'staff' : u.role, about: u.about || '', phone: u.phone || '', wa: waDigits(u.phone), photoAt: u.photoAt || null });
+/* ---------- presence (last seen, typing) and "delivered" marks: small tables, no big-record lock ---------- */
+const presMem = { seen: {}, typing: {}, receipts: [] }; // used without a database
+const touchedAt = {}; // per server copy: don't write "last seen" more than every 20s
+const presence = {
+  async seen(un, at) {
+    if ((touchedAt[un] || 0) > at - 20000) return; touchedAt[un] = at;
+    if (DATABASE_URL) await chatQuery('INSERT INTO presence (username, seen_at) VALUES ($1,$2) ON CONFLICT (username) DO UPDATE SET seen_at = GREATEST(presence.seen_at, $2)', [un, at]);
+    else presMem.seen[un] = Math.max(presMem.seen[un] || 0, at);
+  },
+  async typing(un, gid, at) {
+    touchedAt[un] = at;
+    if (DATABASE_URL) await chatQuery('INSERT INTO presence (username, seen_at, typing_group, typing_at) VALUES ($1,$3,$2,$3) ON CONFLICT (username) DO UPDATE SET seen_at = $3, typing_group = $2, typing_at = $3', [un, gid, at]);
+    else { presMem.seen[un] = at; presMem.typing[un] = gid ? { gid, at } : null; }
+  },
+  async all() { // username -> { seenAt, typingGroup, typingAt }
+    if (DATABASE_URL) { const r = await chatQuery('SELECT username, seen_at, typing_group, typing_at FROM presence'); return Object.fromEntries(r.rows.map((x) => [x.username, { seenAt: Number(x.seen_at), typingGroup: x.typing_group, typingAt: Number(x.typing_at) }])); }
+    const out = {}; for (const un of new Set([...Object.keys(presMem.seen), ...Object.keys(presMem.typing)])) out[un] = { seenAt: presMem.seen[un] || 0, typingGroup: presMem.typing[un]?.gid || null, typingAt: presMem.typing[un]?.at || 0 }; return out;
+  },
+  // receipts: 'd' = the phone received new messages, 'r' = opened/read them. One row per event (only when something new
+  // arrived since the last one), so every message can show WHEN it was delivered and seen.
+  async lastReceipts(un, kind) { // group -> last time
+    if (DATABASE_URL) { const r = await chatQuery('SELECT group_id, max(at) AS at FROM chat_receipts WHERE username = $1 AND kind = $2 GROUP BY group_id', [un, kind]); return Object.fromEntries(r.rows.map((x) => [x.group_id, Number(x.at)])); }
+    const out = {}; for (const x of presMem.receipts) if (x.u === un && x.k === kind) out[x.g] = Math.max(out[x.g] || 0, x.at); return out;
+  },
+  async receipt(un, gids, kind, at) {
+    if (!gids.length) return;
+    if (DATABASE_URL) await chatQuery('INSERT INTO chat_receipts (username, group_id, kind, at) SELECT $1, unnest($2::text[]), $3, $4', [un, gids, kind, at]);
+    else for (const g of gids) presMem.receipts.push({ u: un, g, k: kind, at });
+  },
+  async groupReceipts(gid, since) { // username -> { d: [times], r: [times] }
+    let rows;
+    if (DATABASE_URL) rows = (await chatQuery('SELECT username AS u, kind AS k, at FROM chat_receipts WHERE group_id = $1 AND at > $2 ORDER BY at DESC LIMIT 600', [gid, since])).rows;
+    else rows = presMem.receipts.filter((x) => x.g === gid && x.at > since);
+    const out = {}; for (const x of rows) { const o = (out[x.u] = out[x.u] || { d: [], r: [] }); o[String(x.k).trim()].push(Number(x.at)); }
+    for (const o of Object.values(out)) { o.d.sort((a, b) => a - b); o.r.sort((a, b) => a - b); }
+    return out;
+  },
+  /** mark the groups with new messages as delivered to this person's phone */
+  async deliverNew(un, groups, at) {
+    const last = await presence.lastReceipts(un, 'd');
+    await presence.receipt(un, groups.filter((g) => g.members.includes(un) && g.lastAt > (last[g.id] || 0) && g.lastAuthor !== un).map((g) => g.id), 'd', at);
+  },
+};
+const ONLINE_MS = 70000;
 const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === 'owner' && !g.direct);
 /** One company radio for everyone: who set it, and whether owner/admin locked it. */
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
@@ -1379,6 +1426,7 @@ async function api(req, res, url, body) {
 
   const me = currentUser(req);
   if (!me) throw new HttpError(401, 'Please log in');
+  presence.seen(me.username, now).catch(() => {}); // "last seen" (cheap, at most every 20s)
 
   if (p === '/api/push/key' && m === 'POST') {
     const v = pushSetup();
@@ -1468,10 +1516,13 @@ async function api(req, res, url, body) {
 
   /* ---------------- group chat ---------------- */
   if (p === '/api/chat/people' && m === 'GET') {
-    return send(res, 200, db.users.filter((u) => u.active !== false).map(profileOf));
+    const pr = await presence.all();
+    return send(res, 200, db.users.filter((u) => u.active !== false).map((u) => ({ ...profileOf(u), seenAt: pr[u.username]?.seenAt || null, online: (pr[u.username]?.seenAt || 0) > now - ONLINE_MS })));
   }
   if (p === '/api/chat/groups' && m === 'GET') {
     const out = [];
+    // this phone just fetched the chat list -> new messages count as "delivered" to it
+    await presence.deliverNew(me.username, db.chatGroups, now);
     for (const g of db.chatGroups.filter((x) => canSeeGroup(x, me))) {
       const read = db.chatRead[`${me.username}|${g.id}`] || 0;
       const unread = g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0;
@@ -1509,6 +1560,20 @@ async function api(req, res, url, body) {
     return send(res, 200, g);
   }
   // edit your own message
+  // "is typing…" (phones send this every few seconds while typing)
+  const ct = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)\/typing$/);
+  if (ct && m === 'POST') {
+    const g = db.chatGroups.find((x) => x.id === ct[1]);
+    if (!g || !g.members.includes(me.username)) throw new HttpError(404, 'Group not found');
+    await presence.typing(me.username, body.stop ? null : g.id, now);
+    return send(res, 200, { ok: true });
+  }
+  // the phone's notification arrived (sent by the background worker) -> "delivered"
+  if (p === '/api/chat/delivered' && m === 'POST') {
+    const g = db.chatGroups.find((x) => x.id === String(body.groupId || ''));
+    if (g) await presence.deliverNew(me.username, [g], now);
+    return send(res, 200, { ok: true });
+  }
   // emoji reaction: one per person per message; same emoji again removes it
   const cr = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)\/messages\/([a-f0-9]+)\/react$/);
   if (cr && m === 'POST') {
@@ -1568,7 +1633,9 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true });
     }
     if (cg[2] === '/read' && m === 'POST') {
-      db.chatRead[`${me.username}|${g.id}`] = Math.max(db.chatRead[`${me.username}|${g.id}`] || 0, Number(body.at) || now);
+      const prevRead = db.chatRead[`${me.username}|${g.id}`] || 0;
+      db.chatRead[`${me.username}|${g.id}`] = Math.max(prevRead, Number(body.at) || now);
+      if (g.lastAt > prevRead && g.lastAuthor !== me.username) await presence.receipt(me.username, [g.id], 'r', now);
       await chatPatch(g.id, null, `${me.username}|${g.id}`, db.chatRead[`${me.username}|${g.id}`]);
       return send(res, 200, { ok: true });
     }
@@ -1576,7 +1643,13 @@ async function api(req, res, url, body) {
       const after = Number(url.searchParams.get('after')) || 0;
       const list = await chatStore.list(g.id, after);
       // when each member last read this group -> "seen" ticks and "seen by" lists
-      const reads = g.members.map((u) => ({ username: u, name: displayName(u), at: db.chatRead[`${u}|${g.id}`] || 0 }));
+      await presence.deliverNew(me.username, [g], now);
+      const [rc, pr] = await Promise.all([presence.groupReceipts(g.id, now - 45 * 86400000), presence.all()]);
+      const reads = g.members.map((u) => {
+        const at = db.chatRead[`${u}|${g.id}`] || 0, p0 = pr[u] || {};
+        return { username: u, name: displayName(u), at, d: rc[u]?.d || [], r: rc[u]?.r || [], seenAt: p0.seenAt || null,
+          online: (p0.seenAt || 0) > now - ONLINE_MS, typing: u !== me.username && p0.typingGroup === g.id && p0.typingAt > now - 6000 };
+      });
       return send(res, 200, { messages: list.map((x) => ({ ...x, authorName: displayName(x.author), mine: x.author === me.username })), reads, serverTime: now, radio: companyRadio() });
     }
     if (cg[2] === '/messages' && m === 'POST') {
@@ -1612,15 +1685,16 @@ async function api(req, res, url, body) {
       const repliedTo = reply && reply.author !== me.username && g.members.includes(reply.author) && !mentions.includes(reply.author) ? reply.author : null;
       if (repliedTo) mentions.push(repliedTo);
       const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image, imageType, at: now, mentions, reply };
+      presence.typing(me.username, null, now).catch(() => {}); // stopped typing
       await chatStore.insert(msg);
       const mediaLabel = imageType && imageType.startsWith('audio/') ? '🎤 Voice note' : '📷 Photo';
       g.lastAt = now; g.lastText = text || mediaLabel; g.lastAuthor = me.username;
       db.chatRead[`${me.username}|${g.id}`] = now;
       const where = g.direct ? 'a private chat' : g.name;
-      if (repliedTo) pushLater([repliedTo], { title: `↩️ ${me.name} replied to you in ${where}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
+      if (repliedTo) pushLater([repliedTo], { title: `↩️ ${me.name} replied to you in ${where}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, gid: g.id, important: true });
       const mentionedOnly = mentions.filter((u) => u !== repliedTo);
-      if (mentionedOnly.length) pushLater(mentionedOnly, { title: `📣 ${me.name} mentioned you in ${where}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, important: true });
-      pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.direct ? `💬 ${me.name}` : g.name, body: g.direct ? (text ? text.slice(0, 160) : mediaLabel) : `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}` });
+      if (mentionedOnly.length) pushLater(mentionedOnly, { title: `📣 ${me.name} mentioned you in ${where}`, body: text ? text.slice(0, 160) : mediaLabel, tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, gid: g.id, important: true });
+      pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.direct ? `💬 ${me.name}` : g.name, body: g.direct ? (text ? text.slice(0, 160) : mediaLabel) : `${me.name}: ${text ? text.slice(0, 120) : mediaLabel}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}`, gid: g.id });
       if (Math.random() < 0.1) await chatStore.purgeImages(now - CHAT_IMAGE_DAYS * 86400000);
       await chatPatch(g.id, { lastAt: g.lastAt, lastText: g.lastText, lastAuthor: g.lastAuthor }, `${me.username}|${g.id}`, now);
       return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(','), reply: reply ? JSON.stringify(reply) : null }), authorName: displayName(me.username), mine: true });
@@ -2495,7 +2569,7 @@ async function handle(req, res) {
       }
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
       // sending a chat message / marking read skips the big lock (see chatPatch) -> the ✓ comes back faster
-      const light = req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|messages\/[a-f0-9]+\/react)$/.test(url.pathname);
+      const light = req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
       if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body));
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);
