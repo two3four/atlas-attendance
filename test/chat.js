@@ -138,6 +138,17 @@ const app = require('../server.js');
   assert.equal((await call('gull', 'PUT', '/api/me/profile', { photo: null })).d.photoAt, null);
   assert.equal((await call('usman', 'GET', '/api/avatar/gull')).status, 404, 'picture removed');
   assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.groups.find((x) => x.id === dm.d.id).otherPhotoAt, null);
+  // reactions: one per person, same emoji again removes it, others see it via ?after polling
+  const t0 = Date.now() - 1;
+  const ra = await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '👍' });
+  assert.equal(ra.status, 200); assert.deepEqual(ra.d.reactions, { '👍': ['gull'] });
+  await call('hamza', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '👍' });
+  assert.deepEqual((await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '❤️' })).d.reactions, { '👍': ['hamza'], '❤️': ['gull'] }, 'switching emoji');
+  assert.deepEqual((await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '❤️' })).d.reactions, { '👍': ['hamza'] }, 'same emoji removes');
+  assert.equal((await call('gull', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '<b>' })).status, 400);
+  assert.equal((await call('admin', 'POST', `/api/chat/groups/${g1.d.id}/messages/${rep.d.id}/react`, { emoji: '👍' })).status, 404, 'not in group');
+  const seenR = (await call('usman', 'GET', `/api/chat/groups/${g1.d.id}/messages?after=${t0}`)).d.messages.find((x) => x.id === rep.d.id);
+  assert.deepEqual(seenR.reactions, { '👍': ['hamza'] }); assert.ok(seenR.changedAt);
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));

@@ -2569,6 +2569,7 @@ async function groupModal(g) {
   });
 }
 
+const QUICK_REACTS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '👏', '🔥'];
 async function chatRoom(v) {
   const gid = S.chatGroup;
   const r = await api('/api/chat/groups');
@@ -2617,7 +2618,26 @@ async function chatRoom(v) {
       ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
       ${x.text ? `<div class="txt">${withMentions(x.text)}</div>` : ''}
+      ${reactsHTML(x)}
       <div class="t">${!x.pending && !x.failed ? '<button type="button" class="rbtn" data-reply aria-label="Reply">↩️</button>' : ''}${x.editedAt ? '<span class="edited">edited · </span>' : ''}${chatTime(x.at)}${x.failed ? ' <span class="tick fail">⚠️ not sent · tap to retry</span>' : x.pending ? ' <span class="tick" title="Sending">🕓</span>' : x.mine ? ` <span data-tick="${x.id}">${tickFor(x, reads).html}</span>` : ''}</div></div>`;
+  const nameOf = (u) => (u === S.me.username ? 'You' : (g.memberNames.find((x) => x.username === u)?.name || u).split(' (')[0]);
+  function reactsHTML(x) {
+    const r = x.reactions || {}; const keys = Object.keys(r).filter((k) => r[k]?.length);
+    if (!keys.length) return '';
+    return `<div class="reacts">${keys.map((k) => `<button type="button" class="chip ${r[k].includes(S.me.username) ? 'mine' : ''}" data-chip="${esc(k)}" title="${esc(r[k].map(nameOf).join(', '))}">${esc(k)}${r[k].length > 1 ? ` <b>${r[k].length}</b>` : ''}</button>`).join('')}</div>`;
+  }
+  const doReact = (m0, emoji) => {
+    const r = { ...(m0.reactions || {}) }; const had = Object.keys(r).find((k) => r[k].includes(S.me.username));
+    for (const k of Object.keys(r)) { r[k] = r[k].filter((u) => u !== S.me.username); if (!r[k].length) delete r[k]; }
+    if (had !== emoji) r[emoji] = [...(r[emoji] || []), S.me.username];
+    const old = m0.reactions; m0.reactions = r; paint();
+    try { navigator.vibrate?.(20); } catch {}
+    api(`/api/chat/groups/${gid}/messages/${m0.id}/react`, { method: 'POST', body: { emoji } })
+      .then((res) => { m0.reactions = res.reactions; m0.changedAt = res.changedAt; chatDB.putMsgs([m0]); paint(); })
+      .catch((err) => { m0.reactions = old; paint(); toast(err.message, true); });
+  };
+  const reactRow = (m0) => `<div class="react-row">${QUICK_REACTS.map((e) => `<button type="button" data-react="${e}" class="${(m0.reactions?.[e] || []).includes(S.me.username) ? 'mine' : ''}">${e}</button>`).join('')}</div>`;
+  const bindReactRow = (m, m0) => m.querySelectorAll('[data-react]').forEach((b) => b.onclick = () => { closeModal(); doReact(m0, b.dataset.react); });
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
     box.innerHTML = msgs.length ? msgs.map(bubble).join('') : '<p class="muted center" style="padding:2rem 0">No messages yet. Say hello 👋</p>';
@@ -2628,29 +2648,30 @@ async function chatRoom(v) {
       if (ev.target.closest('audio, img')) return;
       if (el.dataset.swiped) { delete el.dataset.swiped; return; }
       const pp = ev.target.closest('[data-person]'); if (pp) return personModal(pp.dataset.person);
+      const chip = ev.target.closest('[data-chip]'); if (chip) { const c0 = msgs.find((x) => x.id === el.dataset.id); if (c0 && !c0.pending) doReact(c0, chip.dataset.chip); return; }
       if (ev.target.closest('[data-reply]')) { const r0 = msgs.find((x) => x.id === el.dataset.id); if (r0) setReply(r0); return; }
       const q = ev.target.closest('[data-jump]');
       if (q) { const o = box.querySelector(`.msg[data-id="${CSS.escape(q.dataset.jump)}"]`); if (o) { o.scrollIntoView({ behavior: 'smooth', block: 'center' }); o.classList.remove('flash'); void o.offsetWidth; o.classList.add('flash'); } else toast('That message is too old to show here'); return; }
       const m0 = msgs.find((x) => x.id === el.dataset.id); if (!m0 || m0.pending) return;
       if (m0.failed) return sendNow(m0);
       if (!m0.mine) {
-        return openModal(`<div class="msg" style="max-width:100%;margin-bottom:.7rem"><div class="who">${esc(m0.authorName)}</div>${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">${chatTime(m0.at)}</div></div>
+        return openModal(`${reactRow(m0)}<div class="msg" style="max-width:100%;margin-bottom:.7rem"><div class="who">${esc(m0.authorName)}</div>${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">${chatTime(m0.at)}</div></div>
           <div class="grid"><button id="mxReply">↩️ Reply</button>${m0.text ? '<button class="secondary" id="mxCopy">📋 Copy text</button>' : ''}</div>
           <button class="ghost block" id="cx" style="margin-top:.5rem">Close</button>`, (m) => {
           m.querySelector('#cx').onclick = closeModal;
-          m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); };
+          m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); }; bindReactRow(m, m0);
           m.querySelector('#mxCopy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(m0.text); toast('Copied'); } catch { toast('Could not copy', true); } closeModal(); });
         });
       }
       const t = tickFor(m0, reads);
       const row = (r) => `<li class="row between"><span>${esc(r.name)}</span><span class="small muted">${r.at >= m0.at ? 'seen ' + chatTime(r.at) : 'not seen yet'}</span></li>`;
-      openModal(`<div class="msg me" style="max-width:100%;margin-bottom:.7rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
+      openModal(`${reactRow(m0)}<div class="msg me" style="max-width:100%;margin-bottom:.7rem">${m0.text ? `<div class="txt">${esc(m0.text)}</div>` : m0.hasAudio ? '🎤 Voice note' : '📷 Photo'}<div class="t">sent ${chatTime(m0.at)}</div></div>
         <div class="grid" style="margin-bottom:.9rem">${m0.hasAudio ? '' : '<button id="mxEdit">✏️ Edit</button>'}<button class="${m0.hasAudio ? '' : 'secondary'}" id="mxReply">↩️ Reply</button></div>
         <h3>✓✓ Seen by (${t.seen.length})</h3>${t.seen.length ? `<ul class="list">${t.seen.map(row).join('')}</ul>` : '<p class="small muted">Nobody yet.</p>'}
         <h3 style="margin-top:.8rem">✓ Not seen yet (${t.unseen.length})</h3>${t.unseen.length ? `<ul class="list">${t.unseen.map(row).join('')}</ul>` : '<p class="small muted">Everyone has seen it.</p>'}
         <button class="ghost block" id="cx" style="margin-top:.7rem">Close</button>`, (m) => {
           m.querySelector('#cx').onclick = closeModal; m.querySelector('#mxReply').onclick = () => { closeModal(); setReply(m0); };
-          m.querySelector('#mxEdit')?.addEventListener('click', () => { closeModal(); setEdit(m0); });
+          m.querySelector('#mxEdit')?.addEventListener('click', () => { closeModal(); setEdit(m0); }); bindReactRow(m, m0);
         });
     }));
     if (atBottom) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
@@ -2696,7 +2717,7 @@ async function chatRoom(v) {
   const fetchNew = async (full = false) => {
     try {
       const confirmed = msgs.filter((x) => !x.pending && !x.failed);
-      const after = full || !confirmed.length ? 0 : Math.max(...confirmed.map((x) => Math.max(x.at, x.editedAt || 0)));
+      const after = full || !confirmed.length ? 0 : Math.max(...confirmed.map((x) => Math.max(x.at, x.editedAt || 0, x.changedAt || 0)));
       const res = await api(`/api/chat/groups/${gid}/messages${after ? '?after=' + after : ''}`);
       reads = res.reads || reads; updateTicks(); sharedRadioSync(res.radio);
       const fresh = res.messages.filter((x) => !seen.has(x.id));
@@ -2705,7 +2726,9 @@ async function chatRoom(v) {
       if (!full) for (const x of res.messages) {
         if (!seen.has(x.id)) continue;
         const i = msgs.findIndex((y) => y.id === x.id);
-        if (i >= 0 && (x.editedAt || 0) !== (msgs[i].editedAt || 0)) { msgs[i] = { ...msgs[i], text: x.text, editedAt: x.editedAt }; chatDB.putMsgs([msgs[i]]); editedSome = true; }
+        if (i >= 0 && ((x.editedAt || 0) !== (msgs[i].editedAt || 0) || (x.changedAt || 0) !== (msgs[i].changedAt || 0))) {
+          msgs[i] = { ...msgs[i], text: x.text, editedAt: x.editedAt, reactions: x.reactions, changedAt: x.changedAt }; chatDB.putMsgs([msgs[i]]); editedSome = true;
+        }
       }
       if (editedSome && !fresh.length) paint();
       if (full && res.messages.length) { const ids = new Set(res.messages.map((x) => x.id)); msgs = msgs.filter((x) => !ids.has(x.id)); }
