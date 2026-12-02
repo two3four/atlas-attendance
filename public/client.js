@@ -1012,13 +1012,14 @@ async function accountView(v) {
       <div class="muted">Username: <b>${esc(S.me.username)}</b></div>
       ${S.me.role === 'user' && S.me.schedule ? `<h3 style="margin-top:.8rem">My weekly schedule</h3><ul class="list">${ORDER.map((i) => `<li class="row between" style="padding:.4rem 0"><b>${WD[i]}</b><span class="${S.me.schedule[i].on ? '' : 'muted'}">${S.me.schedule[i].on ? `${shiftText(S.me.schedule[i])} · ${shiftHours(S.me.schedule[i])}` : 'Off'}</span></li>`).join('')}</ul>` : ''}
     </div>
+    ${profileCard()}
     ${await notifCard()}
     ${textSizeCard()}
     ${chatHeadCard()}
     ${passwordCard()}
     <button class="secondary block" id="lo">Log out</button>`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
-  bindPasswordCard(v);
+  bindPasswordCard(v); bindProfileCard(v);
   document.getElementById('lo').onclick = logout;
 }
 function passwordCard() {
@@ -2237,7 +2238,8 @@ const chatDB = (() => {
   };
 })();
 const chatTime = (ts) => { const d = new Date(ts + 0); const same = new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(d) === new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(now()); return same ? fmtTime(ts) : new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(d) + ' ' + fmtTime(ts); };
-const groupDp = (g, size = 44) => g.photo ? `<img class="dp" src="${esc(g.photo)}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(g.name))}</span>`;
+const userDp = (u, size = 44) => u && u.photoAt ? `<img class="dp" src="/api/avatar/${encodeURIComponent(u.username)}?v=${u.photoAt}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(u?.name || '?'))}</span>`;
+const groupDp = (g, size = 44) => g.direct ? userDp({ username: g.other, name: g.name, photoAt: g.otherPhotoAt }, size) : g.photo ? `<img class="dp" src="${esc(g.photo)}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(g.name))}</span>`;
 function startChatBadge() {
   if (S.chatBadgeTimer) return;
   S.chatSeenLast = null;
@@ -2460,13 +2462,73 @@ async function chatList(v) {
   v.querySelector('#newDm').onclick = dmModal;
   chatNotifBanner(v);
 }
+/* ---------- people: profile card with call / WhatsApp ---------- */
+async function peopleList(force) {
+  if (!force && S.people && Date.now() - S.peopleAt < 60000) return S.people;
+  S.people = await api('/api/chat/people'); S.peopleAt = Date.now(); return S.people;
+}
+async function personModal(username) {
+  const p = (await peopleList()).find((x) => x.username === username); if (!p) return toast('Person not found', true);
+  const me = p.username === S.me.username;
+  openModal(`<div class="person">
+      ${p.photoAt ? `<img class="dp big" src="/api/avatar/${encodeURIComponent(p.username)}?v=${p.photoAt}" alt="">` : `<span class="dp dp-i big">${esc(initials(p.name))}</span>`}
+      <h2 style="margin:.5rem 0 0">${esc(p.name)}</h2>
+      <div class="small muted">${p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'}</div>
+      ${p.about ? `<p class="person-about">${esc(p.about)}</p>` : ''}
+      ${p.phone ? `<div class="person-phone">📱 ${esc(p.phone)}</div>` : '<p class="small muted">No phone number added yet.</p>'}
+    </div>
+    ${p.phone && !me ? `<div class="grid" style="margin-top:.8rem">
+      <a class="btn" href="tel:${esc(p.phone.replace(/[^\d+]/g, ''))}">📞 Call</a>
+      <a class="btn wa" href="https://wa.me/${esc(p.wa)}" target="_blank" rel="noopener">🟢 WhatsApp</a></div>
+      <p class="small muted" style="margin:.4rem 0 0">WhatsApp opens your chat with ${esc(p.name)} – tap the 📞 call button at the top there.</p>` : ''}
+    ${!me ? '<button class="secondary block" id="pmDm" style="margin-top:.6rem">💬 Private chat</button>' : ''}
+    <button class="ghost block" id="pmX" style="margin-top:.4rem">Close</button>`, (m) => {
+    m.querySelector('#pmX').onclick = closeModal;
+    m.querySelector('#pmDm')?.addEventListener('click', (e) => withBtn(e.target, async () => {
+      const r = await api('/api/chat/direct', { method: 'POST', body: { username: p.username } });
+      closeModal(); S.tab = 'chat'; S.chatGroup = r.id; S.staffUser = null; renderShell();
+    }));
+  });
+}
+/** "My profile" card: picture, about, phone – everyone edits their own. */
+function profileCard() {
+  const u = S.me;
+  return `<div class="card"><h2>🙂 My profile</h2>
+    <form id="profForm">
+      <div class="row" style="gap:.9rem;flex-wrap:nowrap;align-items:center">
+        <label class="dp-pick"><span id="profDp">${userDp(u, 72)}</span><input type="file" accept="image/*" id="profFile" hidden><span class="small">Change photo</span></label>
+        <div style="flex:1;min-width:0"><b>${esc(u.name)}</b><div class="small muted">Others see this in chat. Tap a name in chat to see someone's profile.</div>
+          ${u.photoAt ? '<button type="button" class="ghost sm" id="profRm" style="padding-left:0">Remove photo</button>' : ''}</div>
+      </div>
+      <label style="margin-top:.6rem">About</label><input name="about" maxlength="160" placeholder="e.g. GIS mapper · Night shift" value="${esc(u.about || '')}">
+      <label style="margin-top:.5rem">Phone (for calls & WhatsApp)</label><input name="phone" type="tel" inputmode="tel" maxlength="20" placeholder="0300 1234567" value="${esc(u.phone || '')}">
+      <button class="block" style="margin-top:.7rem">Save profile</button>
+    </form></div>`;
+}
+function bindProfileCard(v) {
+  const f = v.querySelector('#profForm'); if (!f) return;
+  let photo; // undefined = unchanged, null = remove, data URL = new
+  f.querySelector('#profFile').onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    photo = await shrinkImage(file, 400, 0.82);
+    f.querySelector('#profDp').innerHTML = `<img class="dp" src="${photo}" alt="" style="width:72px;height:72px">`;
+  };
+  f.querySelector('#profRm')?.addEventListener('click', () => { photo = null; f.querySelector('#profDp').innerHTML = userDp({ name: S.me.name }, 72); });
+  f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:not([type])'), async () => {
+    const d = formData(f);
+    const body = { about: d.about, phone: d.phone }; if (photo !== undefined) body.photo = photo;
+    const u = await api('/api/me/profile', { method: 'PUT', body });
+    Object.assign(S.me, { about: u.about, phone: u.phone, photoAt: u.photoAt }); S.people = null;
+    toast('Profile saved'); renderView();
+  }); };
+}
 /** Start (or open) a private 1-to-1 chat. */
 async function dmModal() {
-  const people = (await api('/api/chat/people')).filter((p) => p.username !== S.me.username);
+  const people = (await peopleList(true)).filter((p) => p.username !== S.me.username);
   openModal(`<div class="row between"><h2 style="margin:0">💬 Private chat</h2><button class="ghost sm" id="dmX">Close</button></div>
     <p class="small muted">Only you and this person can see the chat.</p>
     <input id="dmQ" placeholder="Search name…" style="margin-bottom:.4rem">
-    <ul class="list dm-list">${people.map((p) => `<li><button class="cp-row" data-dm="${esc(p.username)}" data-n="${esc(p.name.toLowerCase())}"><span class="dp dp-i" style="width:38px;height:38px">${esc(initials(p.name))}</span><span class="cp-mid"><b>${esc(p.name)}</b><small>${p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'}</small></span></button></li>`).join('')}</ul>`, (m) => {
+    <ul class="list dm-list">${people.map((p) => `<li><button class="cp-row" data-dm="${esc(p.username)}" data-n="${esc(p.name.toLowerCase())}">${userDp(p, 38)}<span class="cp-mid"><b>${esc(p.name)}</b><small>${esc(p.about || (p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'))}</small></span></button></li>`).join('')}</ul>`, (m) => {
     m.querySelector('#dmX').onclick = closeModal;
     m.querySelector('#dmQ').oninput = (e) => { const q = e.target.value.toLowerCase(); m.querySelectorAll('[data-dm]').forEach((b) => { b.parentElement.hidden = !b.dataset.n.includes(q); }); };
     m.querySelectorAll('[data-dm]').forEach((b) => b.onclick = () => withBtn(b, async () => {
@@ -2517,9 +2579,10 @@ async function chatRoom(v) {
   v.innerHTML = `
     <div class="chat-head card">
       <button class="ghost sm" id="back" aria-label="Back to chats">‹</button>
-      ${groupDp(g, 40)}
-      <div style="flex:1;min-width:0"><b>${esc(g.name)}</b><div class="small muted cl-last">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
+      <span ${g.direct ? `data-head-person="${esc(g.other)}" style="cursor:pointer"` : ''}>${groupDp(g, 40)}</span>
+      <div style="flex:1;min-width:0;${g.direct ? 'cursor:pointer' : ''}" ${g.direct ? `data-head-person="${esc(g.other)}"` : ''}><b>${esc(g.name)}</b><div class="small muted cl-last">${g.direct ? '🔒 Private chat' : esc(g.memberNames.map((x) => x.name.split(' (')[0]).join(', '))}</div></div>
       ${g.canManage ? '<button class="ghost sm" id="gSet" aria-label="Group settings">⚙️</button>' : ''}
+      ${g.direct ? `<button class="ghost sm" data-head-person="${esc(g.other)}" aria-label="Call or view profile">📞</button>` : ''}
       <div class="g-radio" id="gRadio" data-radio-strip></div>
     </div>
     <div class="chat-msgs" id="msgs"></div>
@@ -2537,6 +2600,7 @@ async function chatRoom(v) {
   v.querySelector('#back').onclick = () => { S.chatGroup = null; renderView(); };
   chatNotifBanner(v);
   v.querySelector('#gSet')?.addEventListener('click', () => groupModal(g));
+  v.querySelectorAll('[data-head-person]').forEach((el) => el.addEventListener('click', () => personModal(el.dataset.headPerson)));
   const box = v.querySelector('#msgs');
   paintRadioStrips();
   let msgs = await chatDB.msgs(gid);
@@ -2548,7 +2612,7 @@ async function chatRoom(v) {
   const mentionRe = new RegExp(`@(everyone|${allNames.join('|')})(?![\\w])`, 'g');
   const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
   const bubble = (x) => `<div class="msg ${x.mine ? 'me' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}">
-      ${x.mine ? '' : `<div class="who">${esc(x.authorName)}</div>`}
+      ${x.mine || g.direct ? '' : `<div class="who" data-person="${esc(x.author)}">${esc(x.authorName)}</div>`}
       ${x.reply ? `<div class="quote" data-jump="${esc(x.reply.id)}"><b>${x.reply.author === S.me.username ? 'You' : esc((x.reply.authorName || x.reply.author).split(' (')[0])}</b><span>${x.reply.kind === 'voice' ? '🎤 Voice note' : x.reply.kind === 'photo' && !x.reply.text ? '📷 Photo' : (x.reply.kind === 'photo' ? '📷 ' : '') + esc(x.reply.text)}</span></div>` : ''}
       ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
@@ -2563,6 +2627,7 @@ async function chatRoom(v) {
     box.querySelectorAll('.msg').forEach((el) => el.addEventListener('click', (ev) => {
       if (ev.target.closest('audio, img')) return;
       if (el.dataset.swiped) { delete el.dataset.swiped; return; }
+      const pp = ev.target.closest('[data-person]'); if (pp) return personModal(pp.dataset.person);
       if (ev.target.closest('[data-reply]')) { const r0 = msgs.find((x) => x.id === el.dataset.id); if (r0) setReply(r0); return; }
       const q = ev.target.closest('[data-jump]');
       if (q) { const o = box.querySelector(`.msg[data-id="${CSS.escape(q.dataset.jump)}"]`); if (o) { o.scrollIntoView({ behavior: 'smooth', block: 'center' }); o.classList.remove('flash'); void o.offsetWidth; o.classList.add('flash'); } else toast('That message is too old to show here'); return; }
@@ -2937,6 +3002,7 @@ async function adminSettings(v) {
   const [s, pi, mine] = await Promise.all([api('/api/admin/settings'), api('/api/admin/push/info', { method: 'POST' }), notifCard()]);
   const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
   v.innerHTML = `
+    ${profileCard()}
     ${isOwner() ? '' : mine}
     ${textSizeCard()}
     ${chatHeadCard()}
@@ -2981,6 +3047,7 @@ async function adminSettings(v) {
     </div>
     ${passwordCard()}`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
+  bindProfileCard(v);
   v.querySelector('#copyCron').onclick = async () => { try { await navigator.clipboard.writeText(pi.cronUrl); toast('Link copied'); } catch { v.querySelector('#cronUrl').select(); } };
   v.querySelectorAll('[data-test]').forEach((b) => b.onclick = () => withBtn(b, async () => { const r = await api('/api/admin/push/test', { method: 'POST', body: { username: b.dataset.test } }); toast(r.sent ? `Test sent to ${r.sent} device(s)` : 'Could not reach that device'); }));
   const f = v.querySelector('#setForm');

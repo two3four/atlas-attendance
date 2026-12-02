@@ -302,6 +302,7 @@ function getPool() {
       .then(() => pgPool.query("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mentions TEXT NOT NULL DEFAULT ''"))
       .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply TEXT'))
       .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at BIGINT'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
   return pgPool;
@@ -379,6 +380,7 @@ async function saveDb() {
 const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance,
+  about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
 });
@@ -1191,6 +1193,35 @@ const chatStore = {
   },
 };
 // private (1-to-1) chats are only for the two people in them – not even the owner sees them
+/* ---------- profile pictures (own table, so the main record stays small) ---------- */
+const AVATAR_FILE = path.join(DATA_DIR, 'avatars.json');
+const avatarStore = {
+  async put(un, buf, type) {
+    if (DATABASE_URL) { await chatQuery('INSERT INTO avatars (username, data, type, at) VALUES ($1,$2,$3,$4) ON CONFLICT (username) DO UPDATE SET data = $2, type = $3, at = $4', [un, buf, type, Date.now()]); return; }
+    let all = {}; try { all = JSON.parse(fs.readFileSync(AVATAR_FILE, 'utf8')); } catch {}
+    all[un] = { data: buf.toString('base64'), type }; fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(AVATAR_FILE, JSON.stringify(all));
+  },
+  async del(un) {
+    if (DATABASE_URL) { await chatQuery('DELETE FROM avatars WHERE username = $1', [un]); return; }
+    let all = {}; try { all = JSON.parse(fs.readFileSync(AVATAR_FILE, 'utf8')); } catch {}
+    delete all[un]; fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(AVATAR_FILE, JSON.stringify(all));
+  },
+  async get(un) {
+    if (DATABASE_URL) { const r = await chatQuery('SELECT data, type FROM avatars WHERE username = $1', [un]); return r.rows[0] || null; }
+    try { const x = JSON.parse(fs.readFileSync(AVATAR_FILE, 'utf8'))[un]; return x ? { data: Buffer.from(x.data, 'base64'), type: x.type } : null; } catch { return null; }
+  },
+};
+/** Phone number -> digits for a WhatsApp link (Pakistani 03xx… becomes 923xx…). */
+function waDigits(phone) {
+  const raw = String(phone || '').trim(); let d = raw.replace(/\D/g, '');
+  if (!d) return '';
+  if (raw.startsWith('+')) return d;
+  if (d.startsWith('00')) return d.slice(2);
+  if (d.startsWith('0')) return '92' + d.slice(1);
+  if (d.length === 10 && d.startsWith('3')) return '92' + d;
+  return d;
+}
+const profileOf = (u) => ({ username: u.username, name: u.name, role: u.role === 'user' ? 'staff' : u.role, about: u.about || '', phone: u.phone || '', wa: waDigits(u.phone), photoAt: u.photoAt || null });
 const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === 'owner' && !g.direct);
 /** One company radio for everyone: who set it, and whether owner/admin locked it. */
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
@@ -1367,6 +1398,34 @@ async function api(req, res, url, body) {
       settings: { companyName: db.settings.companyName, timezone: db.settings.timezone, startDate: db.settings.startDate, paidLeavesPerMonth: db.settings.paidLeavesPerMonth, lateLimit: db.settings.lateLimit, graceMinutes: db.settings.graceMinutes, hourlyReminder: db.settings.hourlyReminder, alertAfterMinutes: db.settings.alertAfterMinutes },
     });
   }
+  // everyone edits their own profile: picture, a short "about" line, phone number
+  if (p === '/api/me/profile' && m === 'PUT') {
+    if (body.about !== undefined) me.about = String(body.about || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (body.phone !== undefined) {
+      const ph = String(body.phone || '').trim();
+      if (ph && !/^\+?[\d\s()-]{7,20}$/.test(ph)) bad('Phone number looks wrong – use digits, e.g. 0300 1234567');
+      if (ph && waDigits(ph).length < 10) bad('Phone number is too short');
+      me.phone = ph.slice(0, 20);
+    }
+    if (body.photo !== undefined) {
+      if (body.photo === null) { await avatarStore.del(me.username); me.photoAt = null; }
+      else {
+        const mm = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.photo));
+        if (!mm) bad('Bad picture');
+        const buf = Buffer.from(mm[2], 'base64'); if (buf.length > 300000) bad('Picture is too big');
+        await avatarStore.put(me.username, buf, mm[1]); me.photoAt = now;
+      }
+    }
+    await saveDb();
+    return send(res, 200, publicUser(me));
+  }
+  const av = p.match(/^\/api\/avatar\/([a-z0-9._-]+)$/);
+  if (av && m === 'GET') {
+    const a = await avatarStore.get(av[1]);
+    if (!a) throw new HttpError(404, 'No picture');
+    res.writeHead(200, { 'Content-Type': a.type, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(a.data);
+  }
   if (p === '/api/me/password' && m === 'POST') {
     if (!checkPassword(body.current || '', me)) bad('Current password is wrong');
     if (!body.next || String(body.next).length < 6) bad('New password must be at least 6 characters');
@@ -1401,7 +1460,7 @@ async function api(req, res, url, body) {
 
   /* ---------------- group chat ---------------- */
   if (p === '/api/chat/people' && m === 'GET') {
-    return send(res, 200, db.users.filter((u) => u.active !== false).map((u) => ({ username: u.username, name: u.name, role: u.role === 'user' ? 'staff' : u.role })));
+    return send(res, 200, db.users.filter((u) => u.active !== false).map(profileOf));
   }
   if (p === '/api/chat/groups' && m === 'GET') {
     const out = [];
@@ -1410,7 +1469,7 @@ async function api(req, res, url, body) {
       const unread = g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0;
       if (g.direct && !g.lastAuthor && g.createdBy !== me.username) continue; // empty private chat: only its starter sees it yet
       const other = g.direct ? g.members.find((u) => u !== me.username) : null;
-      out.push({ ...g, ...(g.direct ? { name: displayName(other), other, photo: null } : {}), member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
+      out.push({ ...g, ...(g.direct ? { name: displayName(other), other, photo: null, otherPhotoAt: findUser(other)?.photoAt || null } : {}), member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));

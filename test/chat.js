@@ -125,6 +125,19 @@ const app = require('../server.js');
   assert.equal((await call('gull', 'POST', '/api/chat/direct', { username: 'gull' })).status, 400, 'not with yourself');
   const fresh = (await call('usman', 'POST', '/api/chat/direct', { username: 'hamza' })).d.id;
   assert.ok(!(await call('hamza', 'GET', '/api/chat/groups')).d.groups.some((x) => x.id === fresh), 'empty chat hidden from the other person');
+  // profiles: everyone edits their own picture / about / phone; others see it with a WhatsApp number
+  const png = 'data:image/png;base64,' + Buffer.from('fake-avatar').toString('base64');
+  const pr = await call('gull', 'PUT', '/api/me/profile', { about: 'GIS mapper · night shift', phone: '0300 1234567', photo: png });
+  assert.equal(pr.status, 200); assert.ok(pr.d.photoAt); assert.equal(pr.d.phone, '0300 1234567');
+  assert.equal((await call('gull', 'PUT', '/api/me/profile', { phone: 'call me' })).status, 400, 'bad phone refused');
+  const gp = (await call('usman', 'GET', '/api/chat/people')).d.find((x) => x.username === 'gull');
+  assert.equal(gp.about, 'GIS mapper · night shift'); assert.equal(gp.wa, '923001234567', 'Pakistani number -> WhatsApp format');
+  const avr = await call('usman', 'GET', '/api/avatar/gull'); assert.equal(avr.status, 200); assert.equal(avr.type, 'image/png'); assert.equal(avr.d.toString(), 'fake-avatar');
+  await call('hamza', 'PUT', '/api/me/profile', { phone: '+44 7700 900123' });
+  assert.equal((await call('usman', 'GET', '/api/chat/people')).d.find((x) => x.username === 'hamza').wa, '447700900123');
+  assert.equal((await call('gull', 'PUT', '/api/me/profile', { photo: null })).d.photoAt, null);
+  assert.equal((await call('usman', 'GET', '/api/avatar/gull')).status, 404, 'picture removed');
+  assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.groups.find((x) => x.id === dm.d.id).otherPhotoAt, null);
   // pictures removed from server after 30 days, message stays
   const chatStoreFile = path.join(process.env.DATA_DIR, 'chat.json');
   const raw = JSON.parse(fs.readFileSync(chatStoreFile, 'utf8')); raw.forEach((x) => { x.created_at -= 31 * 86400000; }); fs.writeFileSync(chatStoreFile, JSON.stringify(raw));
