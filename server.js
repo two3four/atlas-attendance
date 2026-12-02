@@ -639,6 +639,7 @@ function validShared(list, pid) {
     const count = Number(e.count);
     if (!Number.isFinite(count) || count > 100000) bad('Bad shared count');
     const people = (Array.isArray(e.people) ? e.people : []).filter((p) => {
+      if (p.username === ADMIN_KEY) return true; // the admin can share work too
       const u = findUser(p.username);
       return u && u.role === 'user' && (u.projects || []).some((a) => a.projectId === pid);
     });
@@ -662,11 +663,16 @@ function validShared(list, pid) {
 
 /** Markups the admin recorded for themselves on a project. */
 const ADMIN_KEY = 'admin';
-const adminDone = (pid, date) => db.work[workKey(ADMIN_KEY, pid, date)] ?? null;
+/** Admin's own count for a day + the admin's part of shared work. */
+function adminDone(pid, date) {
+  const v = db.work[workKey(ADMIN_KEY, pid, date)]; const share = sharedShare(ADMIN_KEY, pid, date);
+  if (v == null && !share) return null;
+  return Math.round(((v || 0) + share) * 100) / 100;
+}
 function adminMonthDone(pid, month) {
   let sum = 0;
-  for (let i = 1; i <= daysInMonth(month); i++) sum += db.work[workKey(ADMIN_KEY, pid, `${month}-${pad(i)}`)] || 0;
-  return sum;
+  for (let i = 1; i <= daysInMonth(month); i++) sum += adminDone(pid, `${month}-${pad(i)}`) || 0;
+  return Math.round(sum * 100) / 100;
 }
 /** Team's credited total and target for a project on a day. */
 function teamDay(pid, date) {
@@ -2317,7 +2323,7 @@ async function api(req, res, url, body) {
         });
         return {
           id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members, includeAdmin: pr.includeAdmin,
-          adminDone: adminDone(pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
+          adminDone: adminDone(pr.id, date), adminOwn: db.work[workKey(ADMIN_KEY, pr.id, date)] ?? null, adminShared: sharedShare(ADMIN_KEY, pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
           staffDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
           shared: sharedFor(pr.id, date).map((e) => ({ ...e, people: e.people.map((x) => ({ ...x, name: findUser(x.username)?.name || x.username })) })),
           sharedTotal: sharedFor(pr.id, date).reduce((x, e) => x + e.count, 0),

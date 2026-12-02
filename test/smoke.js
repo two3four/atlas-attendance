@@ -144,6 +144,12 @@ const app = require('../server.js');
     assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [], shared: { markups: [{ count: 40, people: [{ username: 'usman' }, { username: 'hamza' }] }] } })).status, 200);
     pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
     assert.equal(pp.members.find((x) => x.username === 'hamza').done, 22, 'hamza own 2 + 20 shared');
+    // the admin can share work too: admin's part goes to the admin's count (and team total when "count in team total" is on)
+    await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'admin', projectId: 'markups', done: 1 }], shared: { markups: [{ count: 10, people: [{ username: 'usman' }, { username: 'admin' }] }] } });
+    pp = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    assert.equal(pp.adminOwn, 1); assert.equal(pp.adminShared, 5); assert.equal(pp.adminDone, 6, 'admin own 1 + 5 shared');
+    assert.equal(pp.members.find((x) => x.username === 'usman').done, 8, 'usman own 3 + 5 shared');
+    assert.equal(pp.teamDone, pp.includeAdmin ? 3 + 2 + 2 + 10 + 1 : 3 + 2 + 2 + 5, 'shared counted once');
     // old days (shared used to be typed inside the count) keep the same totals after the change
     const old = JSON.parse(JSON.stringify(app.db)); delete old.sharedOnTop;
     old.work = { 'usman|markups|2026-11-02': 5, 'gull|markups|2026-11-02': 5 }; old.shared = { 'markups|2026-11-02': [{ count: 3, people: [{ username: 'usman', share: 1.5 }, { username: 'gull', share: 1.5 }] }] };

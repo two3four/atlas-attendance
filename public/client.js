@@ -1379,7 +1379,8 @@ async function adminMarkups(v) {
         <div style="min-width:0"><b>👤 Admin (own work)</b>
           <label class="small inline-check"><input type="checkbox" data-incl="${esc(p.id)}" ${p.includeAdmin ? 'checked' : ''}> Count in team total</label>
           <div class="small muted">Month so far ${num(p.adminMonthDone)}</div></div>
-        <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
+        <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminOwn ?? p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
+        <div class="small" data-detail="admin" style="grid-column:1/-1"></div>
       </div>
       <div class="day-total" data-daytotal></div>
       <button class="block saveprod" style="margin-top:.7rem" ${S.markDate < r.editableFrom ? 'disabled' : ''}>Confirm &amp; save day</button>
@@ -1497,6 +1498,7 @@ function readDays(row) {
 
 /* ---------------- Shared work entries ---------------- */
 function sharedEntryHtml(p, e) {
+  p = { ...p, members: [...p.members, { username: 'admin', name: 'Admin' }] }; // the admin can share work too
   const on = (u) => !!e?.people.some((x) => x.username === u);
   const share = (u) => e?.people.find((x) => x.username === u)?.share ?? '';
   const custom = e?.split === 'custom';
@@ -1569,10 +1571,13 @@ function formShares(f) {
 function updateDayTotal(f, p) {
   const typed = [...f.querySelectorAll('[data-user]:not([data-user=admin])')];
   const typedSum = typed.reduce((x, i) => x + Number(i.value || 0), 0);
-  const adm = Number(f.querySelector('[data-user=admin]')?.value || 0);
   const inclAdm = f.querySelector('[data-incl]')?.checked;
   const per = formShares(f);
   const r2 = (n) => Math.round(n * 100) / 100;
+  const admOwn = Number(f.querySelector('[data-user=admin]')?.value || 0), admShare = per.admin ? per.admin.share : 0;
+  const adm = r2(admOwn + admShare);
+  const admBox = f.querySelector('[data-detail="admin"]');
+  if (admBox) admBox.innerHTML = admShare ? `Own ${num(admOwn)} + ${num(r2(admShare))} shared = <b>${num(adm)}</b>${inclAdm ? '' : ' <span class="muted">(not in team total)</span>'}` : '';
   let problem = false, credited = 0, removed = 0;
   for (const i of typed) {
     const u = i.dataset.user; const t = Number(i.value || 0); const x = per[u];
