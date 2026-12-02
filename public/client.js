@@ -20,7 +20,7 @@ async function api(path, opts = {}) {
   res = await fetch(path, {
     signal: ctl.signal,
     method: opts.method || 'GET', credentials: 'same-origin',
-    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+    headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(document.hidden ? { 'X-App-Bg': '1' } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   } catch (e) {
@@ -2238,8 +2238,10 @@ const chatDB = (() => {
   };
 })();
 const chatTime = (ts) => { const d = new Date(ts + 0); const same = new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(d) === new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(now()); return same ? fmtTime(ts) : new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(d) + ' ' + fmtTime(ts); };
-const userDp = (u, size = 44) => u && u.photoAt ? `<img class="dp" src="/api/avatar/${encodeURIComponent(u.username)}?v=${u.photoAt}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(u?.name || '?'))}</span>`;
-const groupDp = (g, size = 44) => g.direct ? userDp({ username: g.other, name: g.name, photoAt: g.otherPhotoAt }, size) : g.photo ? `<img class="dp" src="${esc(g.photo)}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(g.name))}</span>`;
+const withDot = (html, on, size) => `<span class="dp-wrap" style="width:${size}px;height:${size}px">${html}<i class="on-dot ${on ? '' : 'hidden'}" title="Active now"></i></span>`;
+const userDp = (u, size = 44) => withDot(userDpRaw(u, size), !!u?.online, size);
+const userDpRaw = (u, size = 44) => u && u.photoAt ? `<img class="dp" src="/api/avatar/${encodeURIComponent(u.username)}?v=${u.photoAt}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(u?.name || '?'))}</span>`;
+const groupDp = (g, size = 44) => g.direct ? userDp({ username: g.other, name: g.name, photoAt: g.otherPhotoAt, online: g.otherOnline }, size) : g.photo ? `<img class="dp" src="${esc(g.photo)}" alt="" style="width:${size}px;height:${size}px">` : `<span class="dp dp-i" style="width:${size}px;height:${size}px">${esc(initials(g.name))}</span>`;
 function startChatBadge() {
   if (S.chatBadgeTimer) return;
   S.chatSeenLast = null;
@@ -2492,7 +2494,7 @@ async function personModal(username) {
   const p = (await peopleList(true)).find((x) => x.username === username); if (!p) return toast('Person not found', true);
   const me = p.username === S.me.username;
   openModal(`<div class="person">
-      ${p.photoAt ? `<img class="dp big" src="/api/avatar/${encodeURIComponent(p.username)}?v=${p.photoAt}" alt="">` : `<span class="dp dp-i big">${esc(initials(p.name))}</span>`}
+      <span class="dp-wrap big-wrap">${p.photoAt ? `<img class="dp big" src="/api/avatar/${encodeURIComponent(p.username)}?v=${p.photoAt}" alt="">` : `<span class="dp dp-i big">${esc(initials(p.name))}</span>`}<i class="on-dot ${p.online && !me ? '' : 'hidden'}"></i></span>
       <h2 style="margin:.5rem 0 0">${esc(p.name)}</h2>
       <div class="small muted">${p.role === 'staff' ? 'Staff' : p.role === 'admin' ? 'Admin' : 'Owner'}${!me && lastSeenText(p) ? ` · ${p.online ? '<span class="online-dot"></span>' : ''}${esc(lastSeenText(p))}` : ''}</div>
       ${p.about ? `<p class="person-about">${esc(p.about)}</p>` : ''}
@@ -2517,7 +2519,7 @@ function profileCard() {
   return `<div class="card"><h2>🙂 My profile</h2>
     <form id="profForm">
       <div class="row" style="gap:.9rem;flex-wrap:nowrap;align-items:center">
-        <label class="dp-pick"><span id="profDp">${userDp(u, 72)}</span><input type="file" accept="image/*" id="profFile" hidden><span class="small">Change photo</span></label>
+        <label class="dp-pick"><span id="profDp">${userDpRaw(u, 72)}</span><input type="file" accept="image/*" id="profFile" hidden><span class="small">Change photo</span></label>
         <div style="flex:1;min-width:0"><b>${esc(u.name)}</b><div class="small muted">Others see this in chat. Tap a name in chat to see someone's profile.</div>
           ${u.photoAt ? '<button type="button" class="ghost sm" id="profRm" style="padding-left:0">Remove photo</button>' : ''}</div>
       </div>
@@ -2534,7 +2536,7 @@ function bindProfileCard(v) {
     photo = await shrinkImage(file, 400, 0.82);
     f.querySelector('#profDp').innerHTML = `<img class="dp" src="${photo}" alt="" style="width:72px;height:72px">`;
   };
-  f.querySelector('#profRm')?.addEventListener('click', () => { photo = null; f.querySelector('#profDp').innerHTML = userDp({ name: S.me.name }, 72); });
+  f.querySelector('#profRm')?.addEventListener('click', () => { photo = null; f.querySelector('#profDp').innerHTML = userDpRaw({ name: S.me.name }, 72); });
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:not([type])'), async () => {
     const d = formData(f);
     const body = { about: d.about, phone: d.phone }; if (photo !== undefined) body.photo = photo;
@@ -2646,7 +2648,7 @@ async function chatRoom(v) {
     const el = v.querySelector('#headSub'); if (!el) return;
     const typers = reads.filter((r) => r.typing && r.username !== S.me.username);
     if (typers.length) { el.innerHTML = `<span class="typing">${g.direct ? 'typing' : esc(typers.map((r) => r.name.split(' (')[0]).join(', ')) + (typers.length > 1 ? ' are' : ' is') + ' typing'}<span class="dots"><i></i><i></i><i></i></span></span>`; return; }
-    if (g.direct) { const o = reads.find((r) => r.username === g.other); el.innerHTML = o ? (o.online ? '<span class="online-dot"></span>online' : esc(lastSeenText(o) || '🔒 Private chat')) : '🔒 Private chat'; return; }
+    if (g.direct) { const o = reads.find((r) => r.username === g.other); v.querySelector('.chat-head .on-dot')?.classList.toggle('hidden', !o?.online); el.innerHTML = o ? (o.online ? '<span class="online-dot"></span>online' : esc(lastSeenText(o) || '🔒 Private chat')) : '🔒 Private chat'; return; }
     const on = reads.filter((r) => r.online && r.username !== S.me.username).length;
     el.textContent = headDefault + (on ? ` · ${on} online` : '');
   };

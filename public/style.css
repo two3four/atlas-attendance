@@ -538,3 +538,11 @@ a.btn.wa { background: #1fa855; }
 @keyframes tyDot { 0%, 60%, 100% { opacity: .25; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
 .online-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #1fa855; margin-right: 4px; vertical-align: middle; }
 .sheet h3 .tick { letter-spacing: -.25em; margin-right: .3rem; font-weight: 700; color: var(--muted); } .sheet h3 .tick.all { color: #2a7be4; }
+
+/* "active now" dot */
+.dp-wrap { position: relative; display: inline-block; flex: none; line-height: 0; }
+.dp-wrap > .dp { width: 100% !important; height: 100% !important; }
+.on-dot { position: absolute; right: 0; bottom: 0; width: 28%; height: 28%; min-width: 10px; min-height: 10px; max-width: 18px; max-height: 18px; border-radius: 50%; background: #22c55e; border: 2px solid var(--card); box-sizing: border-box; }
+.on-dot.hidden { display: none; }
+.big-wrap { width: 110px; height: 110px; }
+.big-wrap .on-dot { right: 6px; bottom: 6px; }

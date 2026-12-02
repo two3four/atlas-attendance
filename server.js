@@ -1426,7 +1426,7 @@ async function api(req, res, url, body) {
 
   const me = currentUser(req);
   if (!me) throw new HttpError(401, 'Please log in');
-  presence.seen(me.username, now).catch(() => {}); // "last seen" (cheap, at most every 20s)
+  if (req.headers['x-app-bg'] !== '1') presence.seen(me.username, now).catch(() => {}); // "last seen" (only while the app is open on screen)
 
   if (p === '/api/push/key' && m === 'POST') {
     const v = pushSetup();
@@ -1523,12 +1523,15 @@ async function api(req, res, url, body) {
     const out = [];
     // this phone just fetched the chat list -> new messages count as "delivered" to it
     await presence.deliverNew(me.username, db.chatGroups, now);
+    const pr = await presence.all();
+    const isOn = (u) => (pr[u]?.seenAt || 0) > now - ONLINE_MS;
     for (const g of db.chatGroups.filter((x) => canSeeGroup(x, me))) {
       const read = db.chatRead[`${me.username}|${g.id}`] || 0;
       const unread = g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0;
       if (g.direct && !g.lastAuthor && g.createdBy !== me.username) continue; // empty private chat: only its starter sees it yet
       const other = g.direct ? g.members.find((u) => u !== me.username) : null;
-      out.push({ ...g, ...(g.direct ? { name: displayName(other), other, photo: null, otherPhotoAt: findUser(other)?.photoAt || null } : {}), member: g.members.includes(me.username), canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
+      out.push({ ...g, ...(g.direct ? { name: displayName(other), other, photo: null, otherPhotoAt: findUser(other)?.photoAt || null, otherOnline: isOn(other) } : {}), member: g.members.includes(me.username),
+        onlineCount: g.members.filter((u) => u !== me.username && isOn(u)).length, canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));
