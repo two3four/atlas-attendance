@@ -261,13 +261,14 @@ function migrate(state) {
     for (const p of state.projects) if (/dispatch/i.test(p.name || '')) { p.billing = 'hour'; p.monthlyIncome = 40000; p.incomePerHour = 0; p.valuePerHour = 416; }
     state.dispatchRates2026 = true;
   }
-  // hourly income: Rosor & Samih Rs 416/hour, Baba Gutter Rs 1,458/hour (only if no rate was set yet)
-  if (!state.hourRates2026 && process.env.SKIP_COMPANY_DATA !== '1') {
-    for (const [id, rate] of [['rosor', 416], ['samih', 416], ['baba-gutter', 1458]]) {
+  // hourly income: Rosor & Samih Rs 2,430/hour, Baba Gutter Rs 1,458/hour
+  // (replaces a wrong 416 set briefly before; a rate the owner typed himself is kept)
+  if (!state.hourRates2026b && process.env.SKIP_COMPANY_DATA !== '1') {
+    for (const [id, rate] of [['rosor', 2430], ['samih', 2430], ['baba-gutter', 1458]]) {
       const p = state.projects.find((x) => x.id === id);
-      if (p) { p.billing = 'hour'; if (!p.incomePerHour) p.incomePerHour = rate; }
+      if (p) { p.billing = 'hour'; if (!p.incomePerHour || p.incomePerHour === 416) p.incomePerHour = rate; }
     }
-    state.hourRates2026 = true;
+    state.hourRates2026 = true; state.hourRates2026b = true;
   }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
   if (!state.hourCountsMoved) {
