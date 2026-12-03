@@ -706,3 +706,4 @@ input.bad-in { border-color: var(--bad) !important; background: #fdeeee; }
 .bad-t { color: var(--bad); }
 .vbar { height: 6px; background: var(--line); border-radius: 999px; margin: .4rem 0 .3rem; overflow: hidden; }
 .vbar i { display: block; height: 100%; background: linear-gradient(90deg, #0f6b5c, #25d366); border-radius: 999px; }
+.fixed-rec { display: flex; gap: .4rem; margin-top: .3rem; color: var(--muted); }

@@ -170,7 +170,12 @@ const app = require('../server.js');
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);
-  assert.equal(inc.revenue, 40000, 'profit uses the fixed 40k only');
+  const mon = today.slice(0, 7); const costs = async () => (await call('sidd', 'GET', '/api/owner/costs?month=' + mon)).d.projects.find((x) => x.id === disp.id);
+  if (mon >= '2026-12') assert.equal(inc.revenue, 0, 'fixed 40k not counted until received');
+  assert.equal(inc.expected, 40000);
+  await call('sidd', 'PUT', '/api/owner/fixed-received', { projectId: disp.id, month: mon, received: true });
+  assert.equal((await costs()).revenue, 40000, 'counted once received');
+  assert.equal((await call('admin', 'PUT', '/api/owner/fixed-received', { projectId: disp.id, month: mon, received: false })).status, 403, 'owner only');
   const vb2 = (await call('sidd', 'GET', '/api/owner/member-value?month=' + today.slice(0, 7))).d;
   assert.equal(vb2.rows.find((x) => x.username === 'hamza').projects.find((x) => x.id === disp.id).value, Math.round((680 / 60) * 416 * 100) / 100, '11:20 x 416');
   // old "best badge" given automatically at the start is taken away again

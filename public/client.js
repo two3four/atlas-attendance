@@ -2111,6 +2111,7 @@ async function ownerMain(v) {
       <p class="small muted" style="margin-top:0">Income = completed tasks × rate, or hours worked × hourly rate, + fixed monthly amount. Change any project here; you can also correct the daily work of any past month (Daily work tab).</p>
       ${c.projects.map((p) => `<form class="proj-inc" data-pid="${esc(p.id)}">
         <div class="row between"><b>${esc(p.name)}</b><span class="small">${num(p.units)} ${esc(p.unit)} · ${fmtHM(p.hours)} h → <b>${money(p.revenue)}</b></span></div>
+        ${p.fixed ? `<label class="inline-check small fixed-rec"><input type="checkbox" data-fixedrec="${esc(p.id)}" ${p.fixedReceived ? 'checked' : ''}> Fixed ${money(p.fixed)} for ${esc(fmtMonth(S.month))} <b>${p.fixedReceived ? 'received ✓ (counted)' : 'not received yet (not counted)'}</b></label>` : ''}
         <div class="fields">
           <div class="full"><label>Paid by the client</label><select name="billing"><option value="unit" ${p.billing !== 'hour' ? 'selected' : ''}>Per task / ${esc(p.unit.replace(/s$/, ''))}</option><option value="hour" ${p.billing === 'hour' ? 'selected' : ''}>Per hour worked</option></select></div>
           <div class="bill-unit"><label>Rs per ${esc(p.unit.replace(/s$/, ''))}</label><input type="number" name="incomePerUnit" min="0" step="0.01" value="${p.incomePerUnit || ''}" placeholder="0"></div>
@@ -2181,6 +2182,10 @@ async function ownerMain(v) {
     });
   });
   v.querySelector('#goExp').onclick = () => { S.ownerSub = 'expenses'; renderView(); };
+  v.querySelectorAll('[data-fixedrec]').forEach((cb) => cb.onchange = async () => {
+    try { await api('/api/owner/fixed-received', { method: 'PUT', body: { projectId: cb.dataset.fixedrec, month: S.month, received: cb.checked } }); toast(cb.checked ? 'Marked received – added to income' : 'Marked not received'); renderView(); }
+    catch (e) { cb.checked = !cb.checked; toast(e.message, true); }
+  });
   // profit calculator (remembered on this device, not saved to the server)
   const calcKey = 'ownerProfitCalc';
   let cs = {}; try { cs = JSON.parse(localStorage.getItem(calcKey) || '{}'); } catch {}
@@ -2248,7 +2253,7 @@ async function ownerMain(v) {
   };
   v.querySelectorAll('[data-addpart]').forEach((b) => b.onclick = () => addPart(b));
   v.querySelectorAll('.proj-inc').forEach((f) => {
-    const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelector('.bill-hour').classList.toggle('hidden', !h); };
+    const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelectorAll('.bill-hour').forEach((x) => x.classList.toggle('hidden', !h)); };
     f.querySelector('[name=billing]').onchange = sync; sync();
     f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, billing: x.billing, incomePerUnit: Number(x.incomePerUnit || 0), incomePerHour: Number(x.incomePerHour || 0), monthlyIncome: Number(x.monthlyIncome || 0), valuePerHour: Number(x.valuePerHour || 0) } }); toast('Income saved'); renderView(); }); };
   });

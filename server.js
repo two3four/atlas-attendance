@@ -1146,7 +1146,11 @@ function projectRevenue(pr, month) {
   const mf = db.monthFigures[month]?.projects?.[pr.id];
   if (mf) { units += Number(mf.units) || 0; hours += Number(mf.hours) || 0; }
   const variable = pr.billing === 'hour' ? hours * (pr.incomePerHour || 0) : units * (pr.incomePerUnit || 0);
-  return { units: r2(units), hours: Math.round(hours * 60) / 60, revenue: r2(variable + (pr.monthlyIncome || 0)) };
+  // fixed monthly income (e.g. Dispatch 40k) only counts once the owner ticks it as received (months before Dec 2026: counted)
+  const fixed = pr.monthlyIncome || 0;
+  const rec = db.fixedReceived?.[`${pr.id}|${month}`];
+  const fixedReceived = fixed ? (rec != null ? !!rec : month < '2026-12') : false;
+  return { units: r2(units), hours: Math.round(hours * 60) / 60, fixed, fixedReceived, revenue: r2(variable + (fixedReceived ? fixed : 0)), expected: r2(variable + fixed) };
 }
 /** Which dates may this person still change? Admin: this month. Owner: any past date. */
 function editableFrom(me, now = Date.now()) {
@@ -2440,6 +2444,14 @@ async function api(req, res, url, body) {
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
       return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+    }
+    if (p === '/api/owner/fixed-received' && m === 'PUT') {
+      const pr = projectById(body.projectId); if (!pr) bad('Unknown project');
+      if (!isMonth(body.month)) bad('Bad month');
+      if (!db.fixedReceived) db.fixedReceived = {};
+      db.fixedReceived[`${pr.id}|${body.month}`] = !!body.received;
+      await saveDb();
+      return send(res, 200, { ok: true });
     }
     if (p === '/api/owner/costs' && m === 'GET') {
       const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
