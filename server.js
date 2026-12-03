@@ -1767,6 +1767,57 @@ const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === '
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
   lockedByName: db.radioLocked && db.radioLockedBy ? displayName(db.radioLockedBy) : null });
 const canManageGroup = (g, me) => !g.direct && (me.role === 'owner' || g.createdBy === me.username);
+/** Owner value boards: what each person's work is worth (project rates) vs their salary earned so far. */
+function memberValues(month, now) {
+  const adminAs = adminProfileUser();
+  const today = todayStr(now), dim = daysInMonth(month);
+  const daysSoFar = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : month < today.slice(0, 7) ? dim : 0;
+  const frac = daysSoFar / dim;
+  const rows = db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => {
+    const projects = [];
+    const add = (pr, units, hours, note) => {
+      const perHour = pr.billing === 'hour';
+      const qty = perHour ? hours : units; if (!qty) return;
+      // a fixed-income project (e.g. Dispatch 40k/month) can still value each hour for the board (valuePerHour)
+      const rate = perHour ? pr.valuePerHour || pr.incomePerHour || 0 : pr.incomePerUnit || 0;
+      projects.push({ id: pr.id, name: pr.name, perHour, qty: Math.round(qty * (perHour ? 60 : 100)) / (perHour ? 60 : 100), unit: perHour ? 'h' : pr.unit, rate, value: r2(qty * rate), note });
+    };
+    for (const w of workForMonth(u, month)) { const pr = projectById(w.projectId); if (pr) add(pr, w.done, w.hours); }
+    if (u.username === adminAs) for (const pr of db.projects) { const v = adminMonthDone(pr.id, month); if (v) add(pr, v, 0, 'admin work'); }
+    const value = r2(projects.reduce((x, p2) => x + p2.value, 0));
+    const fullSalary = r2(noRules(u) ? salaryFor(u, month) : computeMonth(u, month, now).totals.netSalary);
+    // current month: compare with the salary earned SO FAR (days passed), not the whole month
+    const salary = r2(fullSalary * frac);
+    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary) };
+  }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
+  return { rows, daysSoFar, dim, frac };
+}
+/** Project value board: each project's income vs the salaries of the people working on it.
+ *  A person's salary is shared between their projects in proportion to the value they made on each
+ *  (equally between their projects if they made nothing yet). Admin markups count as Raheel's work. */
+function projectValues(month, now) {
+  const { rows, daysSoFar, dim } = memberValues(month, now);
+  const per = new Map(db.projects.filter((pr) => pr.active !== false).map((pr) => [pr.id, { id: pr.id, name: pr.name, billing: pr.billing || 'unit', people: [], salary: 0, workValue: 0 }]));
+  for (const r of rows) {
+    const assigned = userAssignments(findUser(r.username)).map((a) => a.projectId);
+    const byProj = {}; for (const x of r.projects) byProj[x.id] = (byProj[x.id] || 0) + x.value;
+    const ids = Object.keys(byProj).length ? Object.keys(byProj) : assigned;
+    for (const id of ids) {
+      const p0 = per.get(id); if (!p0) continue;
+      const share = r.value > 0 ? (byProj[id] || 0) / r.value : 1 / ids.length;
+      const sal = r2(r.salary * share), val = r2(byProj[id] || 0);
+      const work = r.projects.filter((x) => x.id === id);
+      p0.people.push({ username: r.username, name: r.name, photoAt: r.photoAt, value: val, salary: sal, work: work.map((x) => ({ qty: x.qty, unit: x.unit, perHour: x.perHour, note: x.note || null })) });
+      p0.salary = r2(p0.salary + sal); p0.workValue = r2(p0.workValue + val);
+    }
+  }
+  const list = [...per.values()].map((p0) => {
+    const rev = projectRevenue(projectById(p0.id), month);
+    const income = rev.revenue; // real income: work x client rate + fixed amount once received
+    return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), people: p0.people.sort((a, b) => b.value - a.value) };
+  }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
+  return { month, daysSoFar, daysInMonth: dim, projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
+}
 const HOOK_AUTHOR = 'jobbot';
 /** Unique jobs per person for one work day (12 pm – 12 pm company time) in a chat group. */
 async function jobSummary(gid, date, now) {
@@ -2705,30 +2756,16 @@ async function api(req, res, url, body) {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
       const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
       if (!isMonth(month)) bad('Bad month');
-      const adminAs = adminProfileUser();
-      const today = todayStr(now), dim = daysInMonth(month);
-      const daysSoFar = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : month < today.slice(0, 7) ? dim : 0;
-      const frac = daysSoFar / dim;
-      const rows = db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => {
-        const projects = [];
-        const add = (pr, units, hours, note) => {
-          const perHour = pr.billing === 'hour';
-          const qty = perHour ? hours : units; if (!qty) return;
-          // a fixed-income project (e.g. Dispatch 40k/month) can still value each hour for the board (valuePerHour)
-          const rate = perHour ? pr.valuePerHour || pr.incomePerHour || 0 : pr.incomePerUnit || 0;
-          projects.push({ id: pr.id, name: pr.name, perHour, qty: Math.round(qty * (perHour ? 60 : 100)) / (perHour ? 60 : 100), unit: perHour ? 'h' : pr.unit, rate, value: r2(qty * rate), note });
-        };
-        for (const w of workForMonth(u, month)) { const pr = projectById(w.projectId); if (pr) add(pr, w.done, w.hours); }
-        if (u.username === adminAs) for (const pr of db.projects) { const v = adminMonthDone(pr.id, month); if (v) add(pr, v, 0, 'admin work'); }
-        const value = r2(projects.reduce((x, p2) => x + p2.value, 0));
-        const fullSalary = r2(noRules(u) ? salaryFor(u, month) : computeMonth(u, month, now).totals.netSalary);
-        // current month: compare with the salary earned SO FAR (days passed), not the whole month
-        const salary = r2(fullSalary * frac);
-        return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary) };
-      }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
+      const { rows, daysSoFar, dim } = memberValues(month, now);
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
       return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+    }
+    if (p === '/api/owner/project-value' && m === 'GET') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+      if (!isMonth(month)) bad('Bad month');
+      return send(res, 200, projectValues(month, now));
     }
     if (p === '/api/owner/fixed-received' && m === 'PUT') {
       const pr = projectById(body.projectId); if (!pr) bad('Unknown project');

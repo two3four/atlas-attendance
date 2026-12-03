@@ -3061,11 +3061,13 @@ async function shoutoutsCard(box, { onlyPending = false } = {}) {
 }
 /* ---------- secret value board (owner only): value each person brings = work x project rate - salary ---------- */
 async function valueBoard(box) {
+  S.vbTab = S.vbTab || 'projects';
   box.innerHTML = loaderHTML();
+  if (S.vbTab === 'projects') return projectValueBoard(box);
   const r = await api('/api/owner/member-value?month=' + S.month);
   const max = Math.max(1, ...r.rows.map((x) => Math.abs(x.value)));
   const net = r.totalValue - r.totalSalary;
-  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
     <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Value = each person's work × the project's rate (markups × Rs per markup, hours × Rs per hour). Profit = value − their salary${r.daysSoFar < r.daysInMonth ? ` <b>earned so far (${r.daysSoFar} of ${r.daysInMonth} days)</b>` : ' for the month'}.</div>
     <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money">${money(r.totalValue)}</div><div class="l">Work value</div></div>
       <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Salaries${r.daysSoFar < r.daysInMonth ? ' so far' : ''}</div></div>
@@ -3078,7 +3080,28 @@ async function valueBoard(box) {
       <div class="small">${x.projects.length ? x.projects.map((p) => `${esc(p.name)}${p.note ? ` (${esc(p.note)})` : ''}: ${p.perHour ? fmtHM(p.qty) + ' h' : num(p.qty) + ' ' + esc(p.unit)} × ${money(p.rate)} = <b>${money(p.value)}</b>`).join('<br>') : '<span class="muted">No work this month</span>'}</div>
       <div class="small muted">Value <b>${money(x.value)}</b> − salary ${money(x.salary)}${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div></li>`).join('')}</ul>
     ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
-  bindMonthPicker(box, () => valueBoard(box));
+  bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+}
+const vbTabs = () => `<div class="chips" style="margin:.5rem 0"><button type="button" class="chip-btn ${S.vbTab === 'projects' ? 'on' : ''}" data-vbtab="projects">📁 Projects</button><button type="button" class="chip-btn ${S.vbTab === 'people' ? 'on' : ''}" data-vbtab="people">👤 People</button></div>`;
+const bindVbTabs = (box) => box.querySelectorAll('[data-vbtab]').forEach((b) => b.onclick = () => { S.vbTab = b.dataset.vbtab; valueBoard(box); });
+/** Each project: what it earns vs the salaries of the staff on it (salary shared by the value each person made there). */
+async function projectValueBoard(box) {
+  const r = await api('/api/owner/project-value?month=' + S.month);
+  const net = r.totalIncome - r.totalSalary;
+  const qtyTxt = (w) => w.map((x) => `${x.perHour ? fmtHM(x.qty) + ' h' : num(x.qty) + ' ' + esc(x.unit)}${x.note ? ` (${esc(x.note)})` : ''}`).join(' + ');
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
+    <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = salaries of the people on it${r.daysSoFar < r.daysInMonth ? ` earned so far (${r.daysSoFar} of ${r.daysInMonth} days)` : ''}, each person's salary shared between their projects by the work they did. Admin markups count as Raheel's.</div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money">${money(r.totalIncome)}</div><div class="l">Project income</div></div>
+      <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Staff cost</div></div>
+      <div class="stat ${net >= 0 ? 'ok' : 'bad'}"><div class="v money">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from projects</div></div></div>
+    ${r.projects.map((p) => `<div class="pv-card">
+      <div class="row between"><b style="font-size:1.05rem">${esc(p.name)} <span class="pill off">${p.billing === 'hour' ? 'per hour' : 'per markup'}</span></b><span class="v-profit ${p.profit >= 0 ? 'ok-t' : 'bad-t'}">${p.profit < 0 ? '−' : '+'}${money(Math.abs(p.profit))}</span></div>
+      <div class="pv-nums"><span>Income <b>${money(p.income)}</b></span><span>Staff cost <b>${money(p.salary)}</b></span></div>
+      ${p.fixed ? `<div class="small ${p.fixedReceived ? 'ok-t' : 'warn-t'}">Fixed ${money(p.fixed)} ${p.fixedReceived ? 'received ✓ (in income)' : 'not received yet (not in income)'}</div>` : ''}
+      <div class="vbar"><i style="width:${p.income + p.salary ? Math.max(0, Math.min(100, (p.income / Math.max(p.income, p.salary)) * 100)) : 0}%"></i></div>
+      ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salary)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
+    </div>`).join('') || '<p class="muted">No project income or work this month.</p>'}</div>`;
+  bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
 }
 /* ---------- messages from outside (job tracker userscript) – owner settings ---------- */
 async function hookCard(box, act) {

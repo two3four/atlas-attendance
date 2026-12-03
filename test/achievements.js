@@ -167,6 +167,12 @@ const app = require('../server.js');
   assert.equal(dsp.value, Math.round((680 / 60) * 600 * 100) / 100, 'hours x Rs 600');
   assert.equal(hzv.profit, Math.round((hzv.value - hzv.salary) * 100) / 100);
   for (let i = 1; i < vb.rows.length; i++) assert.ok(vb.rows[i - 1].profit >= vb.rows[i].profit, 'sorted by profit');
+  // project value board: owner only; each person's salary share adds up to their salary
+  assert.equal((await call('admin', 'GET', '/api/owner/project-value')).status, 403);
+  const pvb = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d;
+  const mvb = (await call('sidd', 'GET', '/api/owner/member-value?month=' + today.slice(0, 7))).d;
+  const hzShare = pvb.projects.flatMap((x) => x.people).filter((x) => x.username === 'hamza').reduce((a, x) => a + x.salary, 0);
+  assert.ok(Math.abs(hzShare - mvb.rows.find((x) => x.username === 'hamza').salary) < 0.05, 'salary split across projects adds up');
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);
