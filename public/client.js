@@ -1692,6 +1692,104 @@ function reportCanvas(r) {
   g.font = font(500, 22); g.fillStyle = '#8a9693'; g.fillText('Atlas Geo Mapping', pad, H - 22);
   return c;
 }
+/** Show an image with Save / Share buttons (works on phones and computers). */
+function shareCanvas(canvas, { title, fname, text }) {
+  openModal(`<h2>${esc(title)}</h2>
+    <img src="${canvas.toDataURL('image/png')}" alt="${esc(title)}" style="width:100%;border-radius:12px;border:1px solid var(--line)">
+    <div class="grid" style="margin-top:.8rem">
+      <button id="cDl">⬇ Save image</button>
+      <button class="secondary" id="cShare">📤 Share (WhatsApp, etc.)</button>
+      ${text ? '<button class="secondary" id="cText">💬 Copy as text</button>' : ''}
+      <button class="ghost" id="cx">Close</button>
+    </div>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    const download = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = fname; document.body.appendChild(a); a.click(); a.remove(); toast('Saved ✓'); };
+    m.querySelector('#cDl').onclick = () => canvas.toBlob(async (blob) => {
+      const file = new File([blob], fname, { type: 'image/png' });
+      // on phones "save" opens the share sheet, which has "Save image" / "Save to Files"
+      if (/android|iphone|ipad/i.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title }); return; } catch { /* cancelled */ return; } }
+      download();
+    }, 'image/png');
+    m.querySelector('#cShare').onclick = () => canvas.toBlob(async (blob) => {
+      const file = new File([blob], fname, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title }); } catch { /* cancelled */ } }
+      else { download(); toast('Image saved — attach it in your chat'); }
+    }, 'image/png');
+    m.querySelector('#cText')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Could not copy', true); } });
+  });
+}
+/** Project month report as an image (hidden goal included for owner/admin only – the server sends it only to them). */
+function projectReportCanvas(d) {
+  const W = 1080, pad = 56, rowH = 92;
+  const people = d.people.filter((p) => p.done || p.target);
+  const adminRow = d.adminMonth && d.project.includeAdmin;
+  const H = 230 + 300 + (d.stretch ? 230 : 0) + 80 + (people.length + (adminRow ? 1 : 0)) * rowH + 40 + 420 + 80;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const font = (w, px) => `${w} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  const bar = (x, y, w, h, frac, col, bg = '#e8eeec') => { g.fillStyle = bg; rr(x, y, w, h, h / 2); g.fill(); if (frac > 0) { g.fillStyle = col; rr(x, y, Math.max(h, w * Math.min(1, frac)), h, h / 2); g.fill(); } };
+  const rr = (x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+  g.fillStyle = '#f4f7f6'; g.fillRect(0, 0, W, H);
+  // header
+  g.fillStyle = '#0f6b5c'; g.fillRect(0, 0, W, 170);
+  g.fillStyle = '#fff'; g.font = font(700, 44); g.fillText(S.settings.companyName, pad, 78);
+  g.font = font(400, 30); g.fillStyle = '#d9f2ec'; g.fillText(`${d.project.name} · ${fmtMonth(d.month)} report`, pad, 128);
+  let y = 230;
+  // card
+  const card = (top, h) => { g.fillStyle = '#fff'; rr(pad - 16, top, W - 2 * pad + 32, h, 24); g.fill(); };
+  card(y - 40, 300);
+  g.fillStyle = '#111b21'; g.font = font(800, 96); g.fillText(num(d.monthDone), pad + 8, y + 70);
+  g.font = font(400, 28); g.fillStyle = '#667781'; g.fillText(`team ${d.project.unit} this month`, pad + 8, y + 115);
+  const pct = d.monthTarget ? Math.round((d.monthDone / d.monthTarget) * 100) : 0;
+  g.textAlign = 'right'; g.fillStyle = '#111b21'; g.font = font(800, 64); g.fillText(`${pct}%`, W - pad - 8, y + 60);
+  g.font = font(400, 28); g.fillStyle = '#667781'; g.fillText(`of ${num(d.monthTarget)} minimum`, W - pad - 8, y + 105); g.textAlign = 'left';
+  bar(pad + 8, y + 160, W - 2 * pad - 16, 22, d.monthTarget ? d.monthDone / d.monthTarget : 0, pct >= 100 ? '#1f8a4c' : pct >= 50 ? '#f2a600' : '#c0392b');
+  y += 300;
+  if (d.stretch) {
+    g.fillStyle = '#fff8e6'; rr(pad - 16, y - 10, W - 2 * pad + 32, 200, 24); g.fill(); g.strokeStyle = '#e0b84a'; g.setLineDash([10, 8]); g.lineWidth = 3; g.stroke(); g.setLineDash([]);
+    g.fillStyle = '#111b21'; g.font = font(800, 38); g.fillText(`🎯 Hidden goal ${num(d.stretch.target)}`, pad + 8, y + 50);
+    g.textAlign = 'right'; g.fillText(`${Math.round((d.monthDone / d.stretch.target) * 100)}%`, W - pad - 8, y + 50); g.textAlign = 'left';
+    bar(pad + 8, y + 80, W - 2 * pad - 16, 20, d.monthDone / d.stretch.target, '#c99400', '#efe6cf');
+    const mx = pad + 8 + (W - 2 * pad - 16) * Math.min(1, d.monthTarget / d.stretch.target); g.fillStyle = '#111b21'; g.fillRect(mx - 2, y + 72, 4, 36);
+    g.font = font(400, 26); g.fillStyle = '#54656f';
+    g.fillText(d.stretch.left ? `${num(d.stretch.left)} to go${d.stretch.perDay ? ` · about ${num(d.stretch.perDay)}/day for ${d.stretch.daysLeft} working days left` : ''}` : '🎉 Goal reached!', pad + 8, y + 150);
+    y += 230;
+  }
+  // people
+  card(y - 10, (people.length + (adminRow ? 1 : 0)) * rowH + 80);
+  g.fillStyle = '#111b21'; g.font = font(700, 34); g.fillText('Each person this month', pad + 8, y + 40);
+  y += 80;
+  const rows = people.map((p, i) => ({ name: p.name, done: p.done, target: p.target, color: SERIES[i % SERIES.length] }));
+  if (adminRow) rows.push({ name: 'Admin', done: d.adminMonth, target: 0, color: ADMIN_COLOR });
+  for (const p of rows) {
+    g.fillStyle = '#111b21'; g.font = font(600, 30); g.fillText(p.name, pad + 8, y + 32);
+    g.textAlign = 'right'; g.font = font(400, 28); g.fillStyle = '#54656f';
+    g.fillText(p.target ? `${num(p.done)} / ${num(p.target)} · ${Math.round((p.done / p.target) * 100)}%` : num(p.done), W - pad - 8, y + 32); g.textAlign = 'left';
+    bar(pad + 8, y + 50, W - 2 * pad - 16, 16, p.target ? p.done / p.target : 1, p.color);
+    y += rowH;
+  }
+  y += 40;
+  // daily totals chart
+  card(y - 10, 420);
+  g.fillStyle = '#111b21'; g.font = font(700, 34); g.fillText('Team per day', pad + 8, y + 40);
+  const days = d.days, top = y + 80, ch = 250, cw = W - 2 * pad - 16;
+  const max = Math.max(1, ...days.map((x) => Math.max(x.total, x.target)));
+  const n = Math.max(1, Number(d.month.slice(5)) ? new Date(Number(d.month.slice(0, 4)), Number(d.month.slice(5)), 0).getDate() : 31);
+  const bw = cw / n;
+  g.strokeStyle = '#e9edef'; g.lineWidth = 2; g.beginPath(); g.moveTo(pad + 8, top + ch); g.lineTo(pad + 8 + cw, top + ch); g.stroke();
+  for (const x of days) {
+    const i = Number(x.date.slice(8)) - 1, bx = pad + 8 + i * bw;
+    const h = x.total > 0 ? Math.max(6, (x.total / max) * ch) : 0; g.fillStyle = x.target && x.total >= x.target ? '#1f8a4c' : '#0f6b5c'; g.fillRect(bx + bw * 0.15, top + ch - h, bw * 0.7, h);
+    if (x.target) { const ty = top + ch - (x.target / max) * ch; g.fillStyle = '#111b21'; g.fillRect(bx + bw * 0.05, ty - 2, bw * 0.9, 4); }
+  }
+  g.font = font(400, 22); g.fillStyle = '#667781';
+  for (const dn of [1, 10, 20, n]) g.fillText(String(dn), pad + 8 + (dn - 1) * bw + bw * 0.2, top + ch + 32);
+  g.fillText('bar = team total · black line = that day\'s target', pad + 8, top + ch + 70);
+  // footer
+  g.fillStyle = '#8696a0'; g.font = font(400, 22);
+  g.fillText(`Generated ${new Date().toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}${d.stretch ? ' · contains the hidden goal – owner/admin only' : ''}`, pad, H - 30);
+  return c;
+}
 function shareReport(r) {
   const canvas = reportCanvas(r);
   const text = reportText(r);
@@ -1743,6 +1841,7 @@ async function chartCard(v, opts = {}) {
   card.className = 'card chart-card';
   card.innerHTML = `
     <div class="row between"><h2 style="margin:0">📈 ${esc(d.project.name)}</h2>${opts.monthPicker ? monthPicker('c') : `<span class="small muted">${esc(fmtMonth(d.month))}</span>`}</div>
+    <button type="button" class="secondary sm" data-saverep style="margin-top:.5rem">📥 Save report as image${d.stretch ? ' (with hidden goal)' : ''}</button>
     ${d.projects.length > 1 ? `<div class="chips proj-pick" style="margin-top:.5rem">${d.projects.map((p) => `<button type="button" class="chip-btn ${p.id === d.project.id ? 'on' : ''}" data-chartproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
     <div class="hero-row"><div><div class="hero">${num(d.monthDone)}</div><div class="small muted">team ${esc(unit)} this month</div></div>
       <div style="text-align:right"><div class="hero-sub">${pctText(d.monthDone, d.monthTarget)}</div><div class="small muted">of ${num(d.monthTarget)} minimum</div></div></div>
@@ -1761,6 +1860,7 @@ async function chartCard(v, opts = {}) {
     </details>`;
   v.appendChild(card);
   card.querySelectorAll('[data-chartproj]').forEach((b) => b.onclick = () => { S.chartProj = b.dataset.chartproj; renderView(); });
+  card.querySelector('[data-saverep]').onclick = () => shareCanvas(projectReportCanvas(d), { title: `${d.project.name} – ${fmtMonth(d.month)}`, fname: `${d.project.name.replace(/\W+/g, '-').toLowerCase()}-${d.month}.png` });
   if (opts.monthPicker) bindMonthPicker(card, renderView);
 
   // ---- chart 1: stacked columns per day + team target step line
