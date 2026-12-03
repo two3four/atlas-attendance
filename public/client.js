@@ -2115,7 +2115,8 @@ async function ownerMain(v) {
           <div class="full"><label>Paid by the client</label><select name="billing"><option value="unit" ${p.billing !== 'hour' ? 'selected' : ''}>Per task / ${esc(p.unit.replace(/s$/, ''))}</option><option value="hour" ${p.billing === 'hour' ? 'selected' : ''}>Per hour worked</option></select></div>
           <div class="bill-unit"><label>Rs per ${esc(p.unit.replace(/s$/, ''))}</label><input type="number" name="incomePerUnit" min="0" step="0.01" value="${p.incomePerUnit || ''}" placeholder="0"></div>
           <div class="bill-hour"><label>Rs per hour</label><input type="number" name="incomePerHour" min="0" step="0.01" value="${p.incomePerHour || ''}" placeholder="0"></div>
-          <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div></div>
+          <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div>
+          <div class="bill-hour"><label>Value per hour (Rs) <span class="small muted">value board only</span></label><input type="number" name="valuePerHour" min="0" step="0.01" value="${p.valuePerHour || ''}" placeholder="same as Rs per hour"></div></div>
         <button class="secondary sm" style="margin-top:.4rem">Save</button></form>`).join('') || '<p class="muted">No projects yet.</p>'}
     </div>
     <div class="card" data-sec="income"><h2>🧮 Profit calculator</h2>
@@ -2249,7 +2250,7 @@ async function ownerMain(v) {
   v.querySelectorAll('.proj-inc').forEach((f) => {
     const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelector('.bill-hour').classList.toggle('hidden', !h); };
     f.querySelector('[name=billing]').onchange = sync; sync();
-    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, billing: x.billing, incomePerUnit: Number(x.incomePerUnit || 0), incomePerHour: Number(x.incomePerHour || 0), monthlyIncome: Number(x.monthlyIncome || 0) } }); toast('Income saved'); renderView(); }); };
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, billing: x.billing, incomePerUnit: Number(x.incomePerUnit || 0), incomePerHour: Number(x.incomePerHour || 0), monthlyIncome: Number(x.monthlyIncome || 0), valuePerHour: Number(x.valuePerHour || 0) } }); toast('Income saved'); renderView(); }); };
   });
   v.querySelectorAll('[data-role]').forEach((b) => b.onclick = () => {
     const toAdmin = b.dataset.to === 'admin'; const who = people.find((p) => p.username === b.dataset.role);

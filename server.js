@@ -256,6 +256,11 @@ function migrate(state) {
     for (const p of state.projects) if (['rosor', 'samih', 'baba-gutter'].includes(p.id) || /dispatch/i.test(p.name || '')) { p.billing = 'hour'; if (p.unit === 'tasks') p.unit = 'hours'; }
     state.hourProjects2026 = true;
   }
+  // Dispatch: client pays a fixed Rs 40,000 a month; each hour is worth Rs 416 on the value board (not added to income twice)
+  if (!state.dispatchRates2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    for (const p of state.projects) if (/dispatch/i.test(p.name || '')) { p.billing = 'hour'; p.monthlyIncome = 40000; p.incomePerHour = 0; p.valuePerHour = 416; }
+    state.dispatchRates2026 = true;
+  }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
   if (!state.hourCountsMoved) {
     const hourIds = new Set(state.projects.filter((p) => p.billing === 'hour').map((p) => p.id));
@@ -2400,7 +2405,8 @@ async function api(req, res, url, body) {
         const add = (pr, units, hours, note) => {
           const perHour = pr.billing === 'hour';
           const qty = perHour ? hours : units; if (!qty) return;
-          const rate = perHour ? pr.incomePerHour || 0 : pr.incomePerUnit || 0;
+          // a fixed-income project (e.g. Dispatch 40k/month) can still value each hour for the board (valuePerHour)
+          const rate = perHour ? pr.valuePerHour || pr.incomePerHour || 0 : pr.incomePerUnit || 0;
           projects.push({ id: pr.id, name: pr.name, perHour, qty: Math.round(qty * (perHour ? 60 : 100)) / (perHour ? 60 : 100), unit: perHour ? 'h' : pr.unit, rate, value: r2(qty * rate), note });
         };
         for (const w of workForMonth(u, month)) { const pr = projectById(w.projectId); if (pr) add(pr, w.done, w.hours); }
@@ -2411,8 +2417,8 @@ async function api(req, res, url, body) {
         const salary = r2(fullSalary * frac);
         return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary) };
       }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
-      const fixed = db.projects.filter((pr) => pr.monthlyIncome).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
-      const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
+      const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
+      const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
       return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
     }
     if (p === '/api/owner/costs' && m === 'GET') {
@@ -2429,7 +2435,7 @@ async function api(req, res, url, body) {
         c2.total = r2(c2.total + e.amount);
         if (e.status === 'paid') c2.paid = r2(c2.paid + e.amount); else c2.due = r2(c2.due + e.amount);
       }
-      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, ...projectRevenue(pr, month) }));
+      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, valuePerHour: pr.valuePerHour || 0, ...projectRevenue(pr, month) }));
       const sp2 = salaryPayments(month, now);
       const es = expenseSummary(month, now);
       const extraExp = Number(mfig.expenses) || 0;
@@ -2559,7 +2565,7 @@ async function api(req, res, url, body) {
       const pr = projectById(body.projectId);
       if (!pr) bad('Unknown project');
       if (body.billing !== undefined) pr.billing = body.billing === 'hour' ? 'hour' : 'unit';
-      for (const k of ['incomePerUnit', 'incomePerHour', 'monthlyIncome']) if (body[k] !== undefined) { const v = Number(body[k] || 0); if (!(v >= 0) || v > 1e9) bad('Bad amount'); pr[k] = v; }
+      for (const k of ['incomePerUnit', 'incomePerHour', 'monthlyIncome', 'valuePerHour']) if (body[k] !== undefined) { const v = Number(body[k] || 0); if (!(v >= 0) || v > 1e9) bad('Bad amount'); pr[k] = v; }
       await saveDb();
       return send(res, 200, { ok: true });
     }

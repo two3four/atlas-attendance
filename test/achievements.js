@@ -167,6 +167,12 @@ const app = require('../server.js');
   assert.equal(dsp.value, Math.round((680 / 60) * 600 * 100) / 100, 'hours x Rs 600');
   assert.equal(hzv.profit, Math.round((hzv.value - hzv.salary) * 100) / 100);
   for (let i = 1; i < vb.rows.length; i++) assert.ok(vb.rows[i - 1].profit >= vb.rows[i].profit, 'sorted by profit');
+  // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
+  await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
+  const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);
+  assert.equal(inc.revenue, 40000, 'profit uses the fixed 40k only');
+  const vb2 = (await call('sidd', 'GET', '/api/owner/member-value?month=' + today.slice(0, 7))).d;
+  assert.equal(vb2.rows.find((x) => x.username === 'hamza').projects.find((x) => x.id === disp.id).value, Math.round((680 / 60) * 416 * 100) / 100, '11:20 x 416');
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };
