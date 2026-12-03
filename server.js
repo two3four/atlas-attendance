@@ -1451,6 +1451,22 @@ function achievementsAll(now = Date.now()) {
     return out;
   } finally { planMemo = null; }
 }
+/** Post a message from `me` in the AGM Group (made with everyone the first time); the person it is about is @mentioned. */
+async function postToAgm(me, text, aboutUser, now) {
+  let g = agmGroup();
+  if (!g) {
+    g = { id: crypto.randomBytes(6).toString('hex'), name: 'AGM Group', photo: null, members: db.users.filter((u) => u.active !== false).map((u) => u.username), createdBy: me.username, at: now, lastAt: now, lastText: 'Group created', lastAuthor: me.username };
+    db.chatGroups.push(g);
+  }
+  const mentions = aboutUser && g.members.includes(aboutUser) && aboutUser !== me.username ? [aboutUser] : [];
+  const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image: null, imageType: null, at: now, mentions };
+  await chatStore.insert(msg);
+  g.lastAt = now; g.lastText = text.slice(0, 200); g.lastAuthor = me.username; db.chatRead[`${me.username}|${g.id}`] = now;
+  if (mentions.length) pushLater(mentions, { title: `📣 ${me.name} mentioned you in ${g.name}`, body: text.slice(0, 160), tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, gid: g.id, important: true });
+  pushLater(g.members.filter((u) => u !== me.username && !mentions.includes(u)), { title: g.name, body: `${me.name}: ${text.slice(0, 120)}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}`, gid: g.id });
+  return g;
+}
+const badgeText = (name, b) => `🏅 Congratulations ${name}! 🎉\n${b.icon} ${b.name} — ${b.how}.\nShabash, keep it up! 👏`;
 /** The company-wide group chat ("AGM Group"). */
 const agmGroup = () => db.chatGroups.find((g) => !g.direct && /^\s*agm\b/i.test(g.name || ''));
 const nextMonth = (mo) => { const [y, m] = mo.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`; };
@@ -1465,6 +1481,14 @@ function notifyNewBadges(usernames, now) {
     if (known) {
       const fresh = a.badges.filter((b) => !known.includes(b.id));
       if (fresh.length) pushLater([un], { title: `${fresh[0].icon} New badge: ${fresh[0].name}!`, body: `${fresh[0].how}. Shabash, keep it up! 👏`, tag: 'badge', url: '/#account' });
+      // waiting for the owner: "share this in the AGM Group?"
+      if (!Array.isArray(db.shoutouts)) db.shoutouts = [];
+      for (const b of fresh) db.shoutouts.push({ id: crypto.randomBytes(6).toString('hex'), username: un, badgeId: b.id, at: now, status: 'pending' });
+      if (fresh.length) {
+        const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
+        pushLater(owners, { title: `🏅 ${a.name} earned ${fresh.map((b) => b.icon + ' ' + b.name).join(', ')}`, body: 'Tap to approve and share it in the AGM Group', tag: 'shoutout', url: '/#owner/notifs' });
+      }
+      if (db.shoutouts.length > 300) db.shoutouts = db.shoutouts.filter((x) => x.status === 'pending' || x.at > now - 60 * 86400000).slice(-300);
     }
     db.badgesKnown[un] = ids;
   }
@@ -1767,19 +1791,44 @@ async function api(req, res, url, body) {
   if (ns && m === 'POST') {
     if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
     const n = await notifLog.get(ns[1]); if (!n) throw new HttpError(404, 'Notification not found');
-    let g = agmGroup();
-    if (!g) { // first time: make the company group with everyone
-      g = { id: crypto.randomBytes(6).toString('hex'), name: 'AGM Group', photo: null, members: db.users.filter((u) => u.active !== false).map((u) => u.username), createdBy: me.username, at: now, lastAt: now, lastText: 'Group created', lastAuthor: me.username };
-      db.chatGroups.push(g);
-    }
     const text = String(body.text || '').trim().slice(0, 2000) || `📣 ${displayName(n.username)}: ${n.title}${n.body ? '\n' + n.body : ''}`;
-    const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image: null, imageType: null, at: now, mentions: g.members.includes(n.username) && n.username !== me.username ? [n.username] : [] };
-    await chatStore.insert(msg);
-    g.lastAt = now; g.lastText = text.slice(0, 200); g.lastAuthor = me.username; db.chatRead[`${me.username}|${g.id}`] = now;
+    const g = await postToAgm(me, text, n.username, now);
     await notifLog.markPosted(n.id, me.username, now);
-    pushLater(g.members.filter((u) => u !== me.username), { title: g.name, body: `${me.name}: ${text.slice(0, 120)}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}`, gid: g.id });
     await saveDb();
     return send(res, 200, { ok: true, groupId: g.id, group: g.name });
+  }
+
+  /* ---------------- badge shout-outs: owner approves, then it is posted in the AGM Group ---------------- */
+  if (p === '/api/owner/shoutouts' && m === 'GET') {
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    const list = (db.shoutouts || []).slice().sort((a, b) => b.at - a.at).slice(0, 60).map((x) => {
+      const b = BADGES.find((y) => y.id === x.badgeId); const u = findUser(x.username);
+      return b && u ? { ...x, name: u.name, photoAt: u.photoAt || null, badge: b, text: badgeText(u.name, b) } : null;
+    }).filter(Boolean);
+    return send(res, 200, { agm: agmGroup()?.name || null, pending: list.filter((x) => x.status === 'pending'), done: list.filter((x) => x.status !== 'pending').slice(0, 20) });
+  }
+  const so = p.match(/^\/api\/owner\/shoutouts\/([a-f0-9]+|new)$/);
+  if (so && m === 'POST') {
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    let x;
+    if (so[1] === 'new') { // share any badge someone already has
+      const u = findUser(body.username); const b = BADGES.find((y) => y.id === body.badgeId);
+      if (!u || !b) bad('Unknown person or badge');
+      const has = achievementsAll(now)[u.username]?.badges.some((y) => y.id === b.id);
+      if (!has) bad(`${u.name} has not earned ${b.name} yet`);
+      if (!Array.isArray(db.shoutouts)) db.shoutouts = [];
+      x = { id: crypto.randomBytes(6).toString('hex'), username: u.username, badgeId: b.id, at: now, status: 'pending' };
+      db.shoutouts.push(x);
+    } else x = (db.shoutouts || []).find((y) => y.id === so[1]);
+    if (!x) throw new HttpError(404, 'Not found');
+    if (x.status !== 'pending') bad('Already handled');
+    if (body.action === 'skip') { x.status = 'skipped'; x.doneAt = now; await saveDb(); return send(res, 200, { ok: true }); }
+    const u = findUser(x.username); const b = BADGES.find((y) => y.id === x.badgeId);
+    const text = String(body.text || '').trim().slice(0, 2000) || badgeText(u?.name || x.username, b);
+    const g = await postToAgm(me, text, x.username, now);
+    x.status = 'posted'; x.doneAt = now;
+    await saveDb();
+    return send(res, 200, { ok: true, group: g.name, groupId: g.id });
   }
 
   /* ---------------- achievements: streaks, badges, team board (everyone) ---------------- */

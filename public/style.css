@@ -685,3 +685,12 @@ body.in-chat .composer { bottom: 0; background: transparent; border-top: 0; padd
 .nlog li { padding: .6rem 0; border-bottom: 1px solid var(--line); }
 .nlog li:last-child { border-bottom: 0; }
 .ok-t { color: var(--ok, #1f8a4c); } .warn-t { color: #b26a00; }
+
+/* badge shout-outs (owner) */
+.so-card { border: 1px solid #ecd28a; background: linear-gradient(135deg, #fffaf0, #f2fbf7); }
+.so-list { list-style: none; margin: 0; padding: 0; }
+.so-list li { display: flex; gap: .6rem; align-items: center; padding: .55rem 0; border-bottom: 1px solid var(--line); }
+.so-list li:last-child { border-bottom: 0; }
+.so-mid { flex: 1; min-width: 0; }
+.so-btns { display: flex; flex-direction: column; gap: .25rem; }
+button.pm-badge { color: var(--text); font-weight: 400; cursor: pointer; }

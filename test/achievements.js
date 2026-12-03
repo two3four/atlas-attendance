@@ -72,6 +72,25 @@ const app = require('../server.js');
   assert.ok((await call('sidd', 'GET', '/api/owner/notifications')).d.list.find((x) => x.id === n.id).postedAt, 'marked as posted');
   const sh2 = await call('sidd', 'POST', `/api/owner/notifications/${n.id}/share`, {});
   assert.equal(sh2.d.groupId, sh.d.groupId, 'the same AGM Group is reused');
+  // badge shout-outs: a NEW badge waits for the owner; approving posts it in the AGM Group
+  await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'gull', projectId: pr.id, done: 0 }] }); // first run: remembers quietly
+  assert.equal((await call('sidd', 'GET', '/api/owner/shoutouts')).d.pending.length, 0, 'no flood for old badges');
+  for (let n = 1; n <= 12; n++) db.work[`gull|${pr.id}|${addDays(today, -n)}`] = 3; // 12 days in a row -> Blazing (10)
+  await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'gull', projectId: pr.id, done: 4 }] });
+  const so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
+  const blaze = so.pending.find((x) => x.username === 'gull' && x.badge.id === 'fire10');
+  assert.ok(blaze, 'Blazing waits for approval'); assert.match(blaze.text, /Congratulations Gull/);
+  assert.equal((await call('admin', 'GET', '/api/owner/shoutouts')).status, 403, 'owner only');
+  const ap = await call('sidd', 'POST', '/api/owner/shoutouts/' + blaze.id, { action: 'post' });
+  assert.equal(ap.status, 200);
+  const agm = (await call('usman', 'GET', `/api/chat/groups/${ap.d.groupId}/messages`)).d.messages.pop();
+  assert.match(agm.text, /Congratulations Gull/); assert.deepEqual(agm.mentions, ['gull']);
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/' + blaze.id, { action: 'post' })).status, 400, 'not twice');
+  const other = so.pending.find((x) => x.id !== blaze.id);
+  if (other) assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/' + other.id, { action: 'skip' })).status, 200);
+  // share an older badge straight from the profile
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/new', { username: 'usman', badgeId: 'c100', action: 'post' })).status, 200);
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/new', { username: 'usman', badgeId: 'teamplayer', action: 'post' })).status, 400, 'only earned badges');
   srv.close();
   console.log(`Achievement tests passed ✔ (${ms} ms)`);
 })().catch((e) => { console.error(e); process.exit(1); });

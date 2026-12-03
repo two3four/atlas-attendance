@@ -1153,6 +1153,7 @@ async function adminDashboard(v) {
   v.querySelector('#goLeaves')?.addEventListener('click', () => { S.tab = 'leaves'; renderShell(); });
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'staff'; S.staffUser = b.dataset.open; renderShell(); });
   if (isCur) appendTeamBoard(v);
+  if (isOwner()) { const so = document.createElement('div'); v.prepend(so); shoutoutsCard(so, { onlyPending: true }); }
 }
 
 async function adminLeaves(v) {
@@ -2005,7 +2006,7 @@ async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
   const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
-  if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return notifLogCard(v.querySelector('#osub'), null, null); }
+  if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="oso"></div><div id="osub"></div>'; bindChips(); shoutoutsCard(v.querySelector('#oso')); return notifLogCard(v.querySelector('#osub'), null, null); }
   if (S.ownerSub === 'reports' || S.ownerSub === 'expenses') {
     v.innerHTML = chips + '<div id="osub"></div>'; bindChips();
     return (S.ownerSub === 'reports' ? ownerReports : expensesView)(v.querySelector('#osub'));
@@ -2536,7 +2537,13 @@ async function personModal(username) {
     if (p.role === 'staff') achievements().then((r) => {
       const a = r.board.find((x) => x.username === p.username); const box = m.querySelector('#pmAch'); if (!a || !box) return;
       box.innerHTML = `<div class="pm-ach"><div class="ach-chips" style="justify-content:center"><span class="ach-chip hot">🔥 ${a.streak} on target · best ${a.bestStreak}</span><span class="ach-chip">This month <b>${num(a.monthDone)}</b>${a.monthShare ? ` · ${num(a.monthShare)}%` : ''}</span></div>
-        <div class="pm-badges">${a.badges.length ? a.badges.map((b) => `<span class="pm-badge" title="${esc(b.how)}">${b.icon} ${esc(b.name)}</span>`).join('') : '<span class="small muted">No badges yet</span>'}</div></div>`;
+        <div class="pm-badges">${a.badges.length ? a.badges.map((b) => isOwner() ? `<button type="button" class="pm-badge" data-sharebadge="${esc(b.id)}" title="Share in AGM Group">${b.icon} ${esc(b.name)} 📣</button>` : `<span class="pm-badge" title="${esc(b.how)}">${b.icon} ${esc(b.name)}</span>`).join('') : '<span class="small muted">No badges yet</span>'}</div>
+        ${isOwner() && a.badges.length ? '<div class="small muted" style="margin-top:.3rem">Tap a badge to congratulate them in the AGM Group</div>' : ''}</div>`;
+      box.querySelectorAll('[data-sharebadge]').forEach((bt) => bt.onclick = () => {
+        const b = a.badges.find((y) => y.id === bt.dataset.sharebadge);
+        shareBadgeModal({ title: `${p.name} – ${b.name}`, text: `🏅 Congratulations ${p.name}! 🎉\n${b.icon} ${b.name} — ${b.how}.\nShabash, keep it up! 👏`, agm: null,
+          go: (text) => api('/api/owner/shoutouts/new', { method: 'POST', body: { username: p.username, badgeId: b.id, action: 'post', text } }) });
+      });
     }).catch(() => {});
     m.querySelector('#pmDm')?.addEventListener('click', (e) => withBtn(e.target, async () => {
       const r = await api('/api/chat/direct', { method: 'POST', body: { username: p.username } });
@@ -2659,6 +2666,33 @@ function achievementsCardHTML(r) {
   return `<div class="card"><h2>🏅 My achievements</h2>
     ${r.me ? `<div class="ach-chips" style="margin-bottom:.6rem"><span class="ach-chip hot">🔥 ${r.me.streak} now · best ${r.me.bestStreak}</span>${r.me.bestOntime ? `<span class="ach-chip">🕘 best ${r.me.bestOntime} on time</span>` : ''}${r.me.bestDay ? `<span class="ach-chip">🏆 best day ${num(r.me.bestDay)}</span>` : ''}</div>` : ''}
     <div class="ach-grid">${r.catalog.map((b) => { const e = mine.get(b.id); return `<div class="ach ${e ? 'on' : 'off'}"><div class="ach-ico">${b.icon}</div><b>${esc(b.name)}</b><div class="small muted">${e ? `Earned ${esc(when(e.at))}` : esc(b.how)}</div></div>`; }).join('')}</div></div>`;
+}
+/* ---------- badge shout-outs (owner): approve -> posted in the AGM Group ---------- */
+function shareBadgeModal({ title, text, agm, go }) {
+  openModal(`<h2>🏅 ${esc(title)}</h2>
+    <p class="small muted">This goes to <b>${esc(agm || 'AGM Group')}</b> from you, so everyone sees it${agm ? '' : ' (the group will be created with everyone)'}. The person is @mentioned. You can change the text.</p>
+    <textarea id="soTxt" rows="5" maxlength="2000">${esc(text)}</textarea>
+    <div class="grid" style="margin-top:.6rem"><button id="soGo">✅ Approve &amp; post</button><button class="secondary" id="soX">Cancel</button></div>`, (m) => {
+    m.querySelector('#soX').onclick = closeModal;
+    m.querySelector('#soGo').onclick = (e) => withBtn(e.target, async () => { const r = await go(m.querySelector('#soTxt').value); closeModal(); confetti(); toast(`Posted in ${r.group} 🎉`); });
+  });
+}
+async function shoutoutsCard(box, { onlyPending = false } = {}) {
+  let r; try { r = await api('/api/owner/shoutouts'); } catch { return; }
+  if (onlyPending && !r.pending.length) { box.innerHTML = ''; return; }
+  const row = (x, pend) => `<li>${userDp({ username: x.username, name: x.name, photoAt: x.photoAt }, 42)}
+    <div class="so-mid"><b>${esc(x.name)}</b> earned <b>${x.badge.icon} ${esc(x.badge.name)}</b><div class="small muted">${esc(x.badge.how)} · ${esc(chatTime(x.at))}</div></div>
+    ${pend ? `<div class="so-btns"><button class="sm" data-soapprove="${esc(x.id)}">✅ Approve</button><button class="ghost sm" data-soskip="${esc(x.id)}">Skip</button></div>`
+      : `<span class="small ${x.status === 'posted' ? 'ok-t' : 'muted'}">${x.status === 'posted' ? '✅ posted' : 'skipped'}</span>`}</li>`;
+  box.innerHTML = `<div class="card so-card"><div class="row between"><h2 style="margin:0">🏅 Badges to share</h2>${r.pending.length ? `<span class="wa-badge">${r.pending.length}</span>` : ''}</div>
+    <div class="small muted" style="margin:.2rem 0 .5rem">When someone earns a badge it waits here. Approve it to congratulate them in <b>${esc(r.agm || 'AGM Group')}</b> so everyone sees it 👏</div>
+    ${r.pending.length ? `<ul class="so-list">${r.pending.map((x) => row(x, true)).join('')}</ul>` : '<p class="muted small">Nothing waiting right now.</p>'}
+    ${!onlyPending && r.done.length ? `<details style="margin-top:.4rem"><summary class="small">Earlier (${r.done.length})</summary><ul class="so-list">${r.done.map((x) => row(x, false)).join('')}</ul></details>` : ''}</div>`;
+  box.querySelectorAll('[data-soapprove]').forEach((b) => b.onclick = () => {
+    const x = r.pending.find((y) => y.id === b.dataset.soapprove);
+    shareBadgeModal({ title: `${x.name} – ${x.badge.name}`, text: x.text, agm: r.agm, go: async (text) => { const res = await api('/api/owner/shoutouts/' + x.id, { method: 'POST', body: { action: 'post', text } }); shoutoutsCard(box, { onlyPending }); return res; } });
+  });
+  box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/owner/shoutouts/' + b.dataset.soskip, { method: 'POST', body: { action: 'skip' } }); shoutoutsCard(box, { onlyPending }); }));
 }
 /* ---------- notification log (owner only): who got what, and "post to AGM Group" ---------- */
 async function notifLogCard(box, username, name) {
