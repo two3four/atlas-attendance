@@ -6,7 +6,8 @@ const app = require('../server.js');
 (async () => {
   await app.loadDb();
   const db = app.db; const sal = Object.fromEntries(db.users.map((u) => [u.username, u.salary]));
-  assert.deepEqual([sal.hamza, sal.zubair, sal.usman, sal.gull, sal.raheel], [7333, 31000, 12000, 18000, 130000]);
+  assert.deepEqual([sal.hamza, sal.zubair, sal.usman, sal.gull, sal.raheel], [11000, 31000, 12000, 18000, 130000]);
+  assert.equal(db.salaryMonth['hamza|2026-11'], 7333, 'November keeps the old salary'); assert.equal(db.salaryMonth['hamza|2026-12'], undefined, 'December uses 11,000');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
   assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 7000]]);
