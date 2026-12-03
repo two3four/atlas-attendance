@@ -14,7 +14,7 @@ const app = require('../server.js');
     const sc = r.headers.get('set-cookie'); if (sc) jar[who] = sc.split(';')[0];
     return { status: r.status, d: await r.json() };
   };
-  for (const [u, pw] of [['admin', 'admin@0092'], ['usman', 'usman@0092'], ['gull', 'gull@0092']]) assert.equal((await call(u, 'POST', '/api/login', { username: u, password: pw })).status, 200);
+  for (const [u, pw] of [['sidd', '00920092'], ['admin', 'admin@0092'], ['usman', 'usman@0092'], ['gull', 'gull@0092']]) assert.equal((await call(u, 'POST', '/api/login', { username: u, password: pw })).status, 200);
   const today = (await call('usman', 'GET', '/api/user/today')).d.date || new Intl.DateTimeFormat('en-CA', { timeZone: db.settings.timezone }).format(new Date());
   const addDays = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
   // usman alone on Markups, 10 a day, works every day; gull on no project
@@ -37,13 +37,41 @@ const app = require('../server.js');
   for (const id of ['first_target', 'fire5', 'fire10', 'fire20', 'over150', 'pb', 'c100', 'c200', 'c300', 'teamgoal', 'star']) assert.ok(ids.includes(id), 'has ' + id);
   assert.ok(!ids.includes('ontime') && !ids.includes('teamplayer'), 'no attendance / shared work -> not earned');
   assert.equal(me.bestDay, 16); assert.ok(me.newest);
-  assert.ok(!r.d.board.some((x) => x.username === 'gull'), 'people without a project are not on the board'); assert.equal(r.d.catalog.length, 15);
+  assert.ok(!r.d.board.some((x) => x.username === 'gull'), 'people without a project are not on the board'); assert.equal(r.d.catalog.length, 17);
   // a missed day breaks the streak
   db.work[`usman|markups|${addDays(today, -1)}`] = 2;
   const r2 = (await call('gull', 'GET', '/api/achievements')).d;
   assert.equal(r2.board.find((x) => x.username === 'usman').streak, 0, 'yesterday missed');
   assert.ok(r2.board.find((x) => x.username === 'usman').bestStreak >= days - 1, 'best streak kept');
   assert.ok(ms < 3000, `fast enough (${ms} ms)`);
+  // projects without a daily target (Raheel, Zubair …): days with work count, they get badges too
+  const pr = (await call('sidd', 'POST', '/api/admin/projects', { name: 'Side tasks', unit: 'tasks', teamDailyTarget: 0 })).d;
+  assert.ok(pr.id, 'project made');
+  assert.equal((await call('admin', 'PUT', '/api/admin/users/gull', { schedule: every, projects: [{ projectId: pr.id }] })).status, 200);
+  for (let n = 1; n <= 6; n++) db.work[`gull|${pr.id}|${addDays(today, -n)}`] = 3;
+  const g = (await call('gull', 'GET', '/api/achievements')).d.me;
+  assert.ok(g.streak >= 6, 'streak from days with work: ' + g.streak);
+  const gids = g.badges.map((b) => b.id);
+  for (const id of ['contributor', 'first_target', 'fire5']) assert.ok(gids.includes(id), 'gull has ' + id);
+  db.work[`gull|${pr.id}|${addDays(today, -1)}`] = 0; // a working day with nothing done breaks it
+  assert.equal((await call('gull', 'GET', '/api/achievements')).d.me.streak, 0);
+  // notification log: only the owner sees who got what; he can post one to the AGM Group
+  await call('admin', 'POST', '/api/admin/push/test', { username: 'gull' }).catch(() => {});
+  const lv = await call('usman', 'POST', '/api/user/leaves', { date: addDays(today, 5), reason: 'Family' }); // notifies the admin
+  assert.equal(lv.status, 200);
+  await new Promise((r2) => setTimeout(r2, 150)); // the log is written just after sending
+  assert.equal((await call('admin', 'GET', '/api/owner/notifications')).status, 403, 'admin cannot read the log');
+  assert.equal((await call('gull', 'GET', '/api/owner/notifications')).status, 403);
+  const nl = (await call('sidd', 'GET', '/api/owner/notifications')).d;
+  const n = nl.list.find((x) => x.username === 'admin');
+  assert.ok(n, 'admin got the leave notification'); assert.equal(n.devices, 0, 'no phone set up'); assert.equal(n.postedAt, null);
+  const sh = await call('sidd', 'POST', `/api/owner/notifications/${n.id}/share`, { text: '📣 Well done team!' });
+  assert.equal(sh.status, 200); assert.equal(sh.d.group, 'AGM Group');
+  const gl = (await call('gull', 'GET', '/api/chat/groups')).d.groups.find((x) => x.id === sh.d.groupId);
+  assert.ok(gl, 'everyone is in the AGM Group'); assert.equal(gl.lastText, '📣 Well done team!');
+  assert.ok((await call('sidd', 'GET', '/api/owner/notifications')).d.list.find((x) => x.id === n.id).postedAt, 'marked as posted');
+  const sh2 = await call('sidd', 'POST', `/api/owner/notifications/${n.id}/share`, {});
+  assert.equal(sh2.d.groupId, sh.d.groupId, 'the same AGM Group is reused');
   srv.close();
   console.log(`Achievement tests passed ✔ (${ms} ms)`);
 })().catch((e) => { console.error(e); process.exit(1); });

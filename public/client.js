@@ -435,7 +435,7 @@ async function radioPanel(pick) {
 const USER_TABS = [['today', '⏱', 'Today'], ['chat', '💬', 'Chat'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
 const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['chat', '💬', 'Chat'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
 // sections inside the owner's tab (one shown at a time)
-const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin']];
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['notifs', '🔔 Notifications']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['chat', '💬', 'Chat'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
@@ -1302,6 +1302,7 @@ async function adminStaffDetail(v) {
   }); };
   v.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editDay(u, r.days.find((d) => d.date === b.dataset.edit)));
   v.querySelectorAll('[data-reset]').forEach((b) => b.onclick = () => resetDay(u, b.dataset.reset));
+  if (isOwner()) { const box = document.createElement('div'); v.appendChild(box); notifLogCard(box, u.username, u.name); }
 }
 
 function editDay(u, d) {
@@ -2004,6 +2005,7 @@ async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
   const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
+  if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return notifLogCard(v.querySelector('#osub'), null, null); }
   if (S.ownerSub === 'reports' || S.ownerSub === 'expenses') {
     v.innerHTML = chips + '<div id="osub"></div>'; bindChips();
     return (S.ownerSub === 'reports' ? ownerReports : expensesView)(v.querySelector('#osub'));
@@ -2592,15 +2594,20 @@ function cheerHTML(a) {
     head = `🎉 <b>${pickDaily(['Shabash', 'Zabardast', 'Kamaal kar diya', 'Great work', 'Well done'])} ${first}!</b> ${num(done)} done today${extra > 0 ? ` — <b>${num(extra)} above target</b>` : ' — target complete'}. Keep it up!`;
   } else if (target > 0 && done > 0) head = `💪 <b>Almost there, ${first}!</b> ${num(done)} of ${num(target)} done — just <b>${num(Math.round((target - done) * 100) / 100)}</b> more.`;
   else if (target > 0) head = `🌱 <b>${pickDaily(['New day, new chance', 'Bismillah', "Let's go"])}, ${first}!</b> Today's target is <b>${num(target)}</b>. You've got this!`;
+  else if (done > 0) head = `🎉 <b>${pickDaily(['Shabash', 'Zabardast', 'Kamaal kar diya', 'Great work', 'Well done'])} ${first}!</b> ${num(done)} done today — every one counts. Keep it up!`;
+  else if (S.me.noAttendance) head = `🌱 <b>${pickDaily(['Bismillah', "Let's go", 'Ready'])}, ${first}!</b> Every task you finish today helps the team — you are very valuable to us.`;
   else head = `☕ <b>Day off, ${first}</b> — rest well, see you next shift!`;
+  // a gentle push towards more: beat your own best
+  const nudge = a.bestDay > 0 && done < a.bestDay ? `<div class="cheer-line">🏆 <b>Challenge:</b> can you beat your best day of <b>${num(a.bestDay)}</b>${done ? ` — only ${num(Math.round((a.bestDay - done) * 100) / 100)} more` : ''}?</div>`
+    : a.bestDay > 0 && done >= a.bestDay && done > 0 ? '<div class="cheer-line">🏆 <b>This is your best day ever!</b> 🙌</div>' : '';
   const month = a.monthDone > 0 ? `<div class="cheer-line">⭐ This month you did <b>${num(a.monthDone)}</b>${a.monthShare ? ` — <b>${num(a.monthShare)}%</b> of the team's work` : ''}. ${a.leading ? '👑 <b>You are leading the team!</b>' : 'You have contributed well, keep it up!'}</div>` : '';
   const chips = [
-    `<span class="ach-chip ${a.streak ? 'hot' : ''}">🔥 ${a.streak} day${a.streak === 1 ? '' : 's'} on target</span>`,
+    `<span class="ach-chip ${a.streak ? 'hot' : ''}">🔥 ${a.streak} day${a.streak === 1 ? '' : 's'} ${a.freeTarget ? 'working' : 'on target'}</span>`,
     a.ontime ? `<span class="ach-chip">🕘 ${a.ontime} on time</span>` : '',
     a.bestDay ? `<span class="ach-chip">🏆 best day ${num(a.bestDay)}</span>` : '',
     a.newest ? `<span class="ach-chip badge-new">${a.newest.icon} ${esc(a.newest.name)}</span>` : '',
   ].join('');
-  return `<div class="card cheer"><div class="cheer-head">${head}</div>${month}<div class="ach-chips">${chips}</div>
+  return `<div class="card cheer"><div class="cheer-head">${head}</div>${month}${nudge}<div class="ach-chips">${chips}</div>
     <button class="ghost sm" data-goach style="padding-left:0">🏅 See my badges${a.badges.length ? ` (${a.badges.length})` : ''} →</button></div>`;
 }
 /** Confetti burst (skipped for people who prefer less motion). */
@@ -2633,7 +2640,7 @@ function badgesRow(list, max = 8) {
 }
 function teamBoardHTML(r) {
   return `<div class="card"><div class="row between"><h2 style="margin:0">🏅 Team board</h2><span class="small muted">this month</span></div>
-    <div class="small muted" style="margin:.2rem 0 .4rem">🔥 = working days in a row on target · tap a name for details</div>
+    <div class="small muted" style="margin:.2rem 0 .4rem">🔥 = working days in a row on target (or with work done, for projects without a daily target) · tap a name for details</div>
     <ul class="board">${r.board.map((b) => `<li data-bperson="${esc(b.username)}">${userDp(b, 40)}
       <div class="b-mid"><div class="row between"><b>${esc(b.name)}${b.leading ? ' 👑' : ''}</b><span class="b-num"><b>${num(b.monthDone)}</b>${b.monthShare ? ` <span class="small muted">${num(b.monthShare)}%</span>` : ''}</span></div>
         <div class="row between"><span class="small">${b.streak ? `<span class="hot">🔥 ${b.streak}</span>` : '<span class="muted">🔥 0</span>'}${b.ontime ? ` · 🕘 ${b.ontime}` : ''}</span><span class="b-badges">${badgesRow(b.badges, 6)}</span></div></div></li>`).join('')}</ul></div>`;
@@ -2652,6 +2659,42 @@ function achievementsCardHTML(r) {
   return `<div class="card"><h2>🏅 My achievements</h2>
     ${r.me ? `<div class="ach-chips" style="margin-bottom:.6rem"><span class="ach-chip hot">🔥 ${r.me.streak} now · best ${r.me.bestStreak}</span>${r.me.bestOntime ? `<span class="ach-chip">🕘 best ${r.me.bestOntime} on time</span>` : ''}${r.me.bestDay ? `<span class="ach-chip">🏆 best day ${num(r.me.bestDay)}</span>` : ''}</div>` : ''}
     <div class="ach-grid">${r.catalog.map((b) => { const e = mine.get(b.id); return `<div class="ach ${e ? 'on' : 'off'}"><div class="ach-ico">${b.icon}</div><b>${esc(b.name)}</b><div class="small muted">${e ? `Earned ${esc(when(e.at))}` : esc(b.how)}</div></div>`; }).join('')}</div></div>`;
+}
+/* ---------- notification log (owner only): who got what, and "post to AGM Group" ---------- */
+async function notifLogCard(box, username, name) {
+  box.innerHTML = `<div class="card"><h2>🔔 Notifications ${username ? `sent to ${esc(name)}` : 'sent to everyone'}</h2><div class="small muted">Only you can see this.</div>${loaderHTML()}</div>`;
+  let r;
+  try { r = await api('/api/owner/notifications' + (username ? '?username=' + encodeURIComponent(username) : '')); } catch (e) { box.innerHTML = `<div class="card"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
+  const paint = () => {
+    const pick = S.notifWho || '';
+    const people = [...new Map(r.list.map((x) => [x.username, x.name])).entries()];
+    const list = username ? r.list : r.list.filter((x) => !pick || x.username === pick);
+    box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🔔 Notifications${username ? ` sent to ${esc(name)}` : ''}</h2><span class="small muted">${list.length} shown</span></div>
+      <div class="small muted" style="margin:.2rem 0 .5rem">Only you can see this. Tap <b>📣 Post to ${esc(r.agm || 'AGM Group')}</b> to share one with everyone.</div>
+      ${username ? '' : `<select id="nlWho" style="margin-bottom:.5rem"><option value="">Everyone</option>${people.map(([u, n]) => `<option value="${esc(u)}" ${pick === u ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`}
+      ${list.length ? `<ul class="nlog">${list.map((x) => `<li>
+        <div class="row between"><b>${esc(x.title)}</b><span class="small muted">${esc(chatTime(x.at))}</span></div>
+        ${x.body ? `<div class="small">${esc(x.body)}</div>` : ''}
+        <div class="row between" style="margin-top:.3rem"><span class="small">${username ? '' : `👤 ${esc(x.name)} · `}${x.devices ? `<span class="ok-t">📱 reached ${x.devices} phone${x.devices > 1 ? 's' : ''}</span>` : '<span class="warn-t">⚠️ not delivered – notifications off on their phone</span>'}</span>
+          ${x.postedAt ? `<span class="small ok-t">✅ posted ${esc(chatTime(x.postedAt))}</span>` : `<button class="sm secondary" data-share="${esc(x.id)}">📣 Post to ${esc(r.agm || 'AGM Group')}</button>`}</div></li>`).join('')}</ul>`
+        : '<p class="muted">No notifications yet.</p>'}</div>`;
+    box.querySelector('#nlWho')?.addEventListener('change', (e) => { S.notifWho = e.target.value; paint(); });
+    box.querySelectorAll('[data-share]').forEach((b) => b.onclick = () => {
+      const x = r.list.find((y) => y.id === b.dataset.share);
+      const def = `📣 ${x.name}: ${x.title}${x.body ? '\n' + x.body : ''}`;
+      openModal(`<h2>📣 Post to ${esc(r.agm || 'AGM Group')}</h2>
+        <p class="small muted">Everyone in the group will see this message from you${r.agm ? '' : ' (the group will be created with everyone)'}. You can change the text first.</p>
+        <textarea id="shTxt" rows="4" maxlength="2000">${esc(def)}</textarea>
+        <div class="grid" style="margin-top:.6rem"><button id="shGo">✅ Approve &amp; post</button><button class="secondary" id="shX">Cancel</button></div>`, (m) => {
+        m.querySelector('#shX').onclick = closeModal;
+        m.querySelector('#shGo').onclick = (e) => withBtn(e.target, async () => {
+          const res = await api(`/api/owner/notifications/${x.id}/share`, { method: 'POST', body: { text: m.querySelector('#shTxt').value } });
+          x.postedAt = Date.now(); r.agm = res.group; closeModal(); toast(`Posted in ${res.group} 📣`); paint();
+        });
+      });
+    });
+  };
+  paint();
 }
 /** Start (or open) a private 1-to-1 chat. */
 async function dmModal() {

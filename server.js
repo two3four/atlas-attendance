@@ -331,6 +331,8 @@ function getPool() {
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS presence (username TEXT PRIMARY KEY, seen_at BIGINT NOT NULL DEFAULT 0, typing_group TEXT, typing_at BIGINT NOT NULL DEFAULT 0)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS chat_receipts (username TEXT NOT NULL, group_id TEXT NOT NULL, kind CHAR(1) NOT NULL, at BIGINT NOT NULL)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_receipts_group ON chat_receipts (group_id, at)'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
+      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS notif_log_user_at ON notif_log (username, at)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
@@ -950,7 +952,52 @@ function pushSetup() {
   return db.vapid;
 }
 /** Send a notification to every registered phone/browser of the given users. */
+/* ---------- notification log: every notification sent to anyone (only the owner can read it) ---------- */
+const NOTIF_FILE = path.join(DATA_DIR, 'notif-log.json');
+let notifMem = null;
+const notifFile = () => { if (!notifMem) { try { notifMem = JSON.parse(fs.readFileSync(NOTIF_FILE, 'utf8')); } catch { notifMem = []; } } return notifMem; };
+const notifLog = {
+  // written on its own pool connection: notifications are often sent after the reply, when the request's connection is gone
+  async add(rows) {
+    if (!rows.length) return;
+    if (DATABASE_URL) {
+      const pool = getPool(); await tableReady;
+      await pool.query(`INSERT INTO notif_log (id, username, title, body, tag, url, at, devices) SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::int[])`,
+        [rows.map((r) => r.id), rows.map((r) => r.username), rows.map((r) => r.title), rows.map((r) => r.body), rows.map((r) => r.tag), rows.map((r) => r.url), rows.map((r) => r.at), rows.map((r) => r.devices)]);
+      if (Math.random() < 0.02) await pool.query('DELETE FROM notif_log WHERE at < $1', [Date.now() - 90 * 86400000]);
+      return;
+    }
+    const all = notifFile(); all.push(...rows.map((r) => ({ ...r, posted_at: null, posted_by: null })));
+    if (all.length > 3000) all.splice(0, all.length - 3000);
+    fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(NOTIF_FILE, JSON.stringify(all));
+  },
+  async list(username, limit = 150) {
+    if (DATABASE_URL) {
+      const r = username ? await chatQuery('SELECT * FROM notif_log WHERE username = $1 ORDER BY at DESC LIMIT $2', [username, limit]) : await chatQuery('SELECT * FROM notif_log ORDER BY at DESC LIMIT $1', [limit]);
+      return r.rows.map((x) => ({ ...x, at: Number(x.at), posted_at: x.posted_at ? Number(x.posted_at) : null }));
+    }
+    return notifFile().filter((x) => !username || x.username === username).sort((a, b) => b.at - a.at).slice(0, limit);
+  },
+  async get(id) {
+    if (DATABASE_URL) { const r = await chatQuery('SELECT * FROM notif_log WHERE id = $1', [id]); return r.rows[0] || null; }
+    return notifFile().find((x) => x.id === id) || null;
+  },
+  async markPosted(id, by, at) {
+    if (DATABASE_URL) { await chatQuery('UPDATE notif_log SET posted_at = $2, posted_by = $3 WHERE id = $1', [id, at, by]); return; }
+    const x = notifFile().find((y) => y.id === id); if (x) { x.posted_at = at; x.posted_by = by; fs.writeFileSync(NOTIF_FILE, JSON.stringify(notifFile())); }
+  },
+};
 async function pushTo(usernames, payload) {
+  const sentTo = {};
+  try { return await pushSend(usernames, payload, sentTo); }
+  finally {
+    // remember who got what (also when their phone has notifications off: devices = 0)
+    const at = Date.now();
+    notifLog.add([...new Set(usernames)].filter((u) => findUser(u)).map((u) => ({ id: crypto.randomBytes(8).toString('hex'), username: u, title: String(payload.title || '').slice(0, 200), body: String(payload.body || '').slice(0, 500), tag: payload.tag || null, url: payload.url || null, at, devices: sentTo[u] || 0 })))
+      .catch((e) => console.error('notification log failed:', e.message));
+  }
+}
+async function pushSend(usernames, payload, sentTo) {
   if (!db.vapid || !db.pushSubs?.length) return 0;
   const webpush = require('web-push');
   const want = new Set(usernames);
@@ -963,7 +1010,7 @@ async function pushTo(usernames, payload) {
         vapidDetails: { subject: 'mailto:attendance-portal@example.com', publicKey: db.vapid.publicKey, privateKey: db.vapid.privateKey },
         TTL: 3600, urgency: 'high', timeout: 8000,
       });
-      sent++;
+      sent++; sentTo[x.username] = (sentTo[x.username] || 0) + 1;
     } catch (e) {
       if (e.statusCode === 404 || e.statusCode === 410) dead.add(x.endpoint); // phone unsubscribed / app removed
       else console.error('push failed:', e.statusCode || e.message);
@@ -1284,6 +1331,7 @@ const chatStore = {
 /* to keep in sync); only "already told them" badge ids are stored.     */
 /* ------------------------------------------------------------------ */
 const BADGES = [
+  { id: 'contributor', icon: '🙌', name: 'Contributor', how: 'Your first work counted in the app' },
   { id: 'first_target', icon: '🎯', name: 'Target Hitter', how: 'Hit your daily target for the first time' },
   { id: 'fire5', icon: '🔥', name: 'On Fire', how: '5 working days in a row on target' },
   { id: 'fire10', icon: '🔥🔥', name: 'Blazing', how: '10 working days in a row on target' },
@@ -1296,6 +1344,7 @@ const BADGES = [
   { id: 'ontime10', icon: '🕘', name: 'Punctual', how: '10 shifts in a row on time' },
   { id: 'ontime', icon: '⏰', name: 'Always On Time', how: 'A full month with no late' },
   { id: 'teamplayer', icon: '🤝', name: 'Team Player', how: 'Most shared work in a month' },
+  { id: 'multitask', icon: '🧩', name: 'Multi-Tasker', how: 'Worked on 2 or more projects in one month' },
   { id: 'star', icon: '⭐', name: 'Star of the Month', how: "Biggest share of the team's work in a month" },
   { id: 'teamgoal', icon: '🎊', name: 'Team Goal', how: 'Your team reached its monthly target' },
   { id: 'teamgold', icon: '🥇', name: 'Golden Team', how: 'Your team went far beyond its target' },
@@ -1315,24 +1364,37 @@ function achievementsAll(now = Date.now()) {
       const months = {};
       for (let d = from; d <= today; d = addDays(d, 1)) {
         let target = 0, done = 0, shared = 0;
-        for (const a of as) { target += dailyTargetFor(u, a, d); done += doneFor(u.username, a.projectId, d) || 0; shared += sharedShare(u.username, a.projectId, d); }
-        const mo = d.slice(0, 7); const mt = (months[mo] = months[mo] || { done: 0, shared: 0 });
+        const mo = d.slice(0, 7); const mt = (months[mo] = months[mo] || { done: 0, shared: 0, projects: new Set() });
+        for (const a of as) {
+          target += dailyTargetFor(u, a, d); const v = doneFor(u.username, a.projectId, d) || 0; done += v; shared += sharedShare(u.username, a.projectId, d);
+          if (v > 0) mt.projects.add(a.projectId);
+        }
         mt.done += done; mt.shared += shared;
+        if (done > 0) earn('contributor', d);
         if (d === today) { todayDone = done; todayTarget = target; }
-        if (target <= 0) continue; // off day / leave / not on a project: does not break a streak
-        const hit = done >= target;
+        // projects without a daily target (tasks, hours …): a day with work counts as "on target",
+        // a normal working day with nothing done breaks the streak; off days / leave never do
+        const free = target <= 0;
+        if (free && done <= 0) {
+          const working = d < today && !onApprovedLeave(u, d) && as.some((a) => worksOnProject(u, a, d));
+          if (working && workDays) { streak = 0; }
+          continue;
+        }
+        const hit = free ? true : done >= target;
         if (d === today && !hit) continue; // today is not over yet
         workDays++;
         if (hit) { streak++; earn('first_target', d); } else streak = 0;
         bestStreak = Math.max(bestStreak, streak);
         if (streak >= 5) earn('fire5', d); if (streak >= 10) earn('fire10', d); if (streak >= 20) earn('fire20', d);
-        if (done >= 1.5 * target) earn('over150', d);
+        if (!free && done >= 1.5 * target) earn('over150', d);
         if (workDays > 3 && bestDay > 0 && done > bestDay) earn('pb', d);
         bestDay = Math.max(bestDay, done);
       }
       for (const [mo, t] of Object.entries(months)) {
         t.done = Math.round(t.done * 100) / 100;
         if (t.done >= 100) earn('c100', mo); if (t.done >= 200) earn('c200', mo); if (t.done >= 300) earn('c300', mo);
+        if (t.projects.size >= 2) earn('multitask', mo);
+        delete t.projects;
         (monthTotals[mo] = monthTotals[mo] || {})[u.username] = t;
       }
       // on time: punched in without being late, shift after shift
@@ -1365,7 +1427,7 @@ function achievementsAll(now = Date.now()) {
           if (teamDone >= (pr.stretchMonthlyTarget || minT * 1.5)) earn('teamgold', mo);
         }
       }
-      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
+      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, freeTarget: todayTarget <= 0, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
     }
     // star of the month / team player: finished months only (the current one is shown as "leading")
     for (const [mo, per] of Object.entries(monthTotals)) {
@@ -1389,6 +1451,8 @@ function achievementsAll(now = Date.now()) {
     return out;
   } finally { planMemo = null; }
 }
+/** The company-wide group chat ("AGM Group"). */
+const agmGroup = () => db.chatGroups.find((g) => !g.direct && /^\s*agm\b/i.test(g.name || ''));
 const nextMonth = (mo) => { const [y, m] = mo.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`; };
 /** After counts change: tell people about badges they just earned (first run only remembers, no flood). */
 function notifyNewBadges(usernames, now) {
@@ -1690,6 +1754,32 @@ async function api(req, res, url, body) {
     Object.assign(me, hashPassword(body.next));
     await saveDb();
     return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- notification log + "post to AGM Group" (owner only) ---------------- */
+  if (p === '/api/owner/notifications' && m === 'GET') {
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    const un = url.searchParams.get('username') || '';
+    const list = await notifLog.list(un || null, Math.min(300, Number(url.searchParams.get('limit')) || 150));
+    return send(res, 200, { agm: agmGroup()?.name || null, list: list.map((x) => ({ id: x.id, username: x.username, name: displayName(x.username), title: x.title, body: x.body, tag: x.tag, at: x.at, devices: x.devices, postedAt: x.posted_at, postedBy: x.posted_by ? displayName(x.posted_by) : null })) });
+  }
+  const ns = p.match(/^\/api\/owner\/notifications\/([a-f0-9]+)\/share$/);
+  if (ns && m === 'POST') {
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    const n = await notifLog.get(ns[1]); if (!n) throw new HttpError(404, 'Notification not found');
+    let g = agmGroup();
+    if (!g) { // first time: make the company group with everyone
+      g = { id: crypto.randomBytes(6).toString('hex'), name: 'AGM Group', photo: null, members: db.users.filter((u) => u.active !== false).map((u) => u.username), createdBy: me.username, at: now, lastAt: now, lastText: 'Group created', lastAuthor: me.username };
+      db.chatGroups.push(g);
+    }
+    const text = String(body.text || '').trim().slice(0, 2000) || `📣 ${displayName(n.username)}: ${n.title}${n.body ? '\n' + n.body : ''}`;
+    const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: me.username, text, image: null, imageType: null, at: now, mentions: g.members.includes(n.username) && n.username !== me.username ? [n.username] : [] };
+    await chatStore.insert(msg);
+    g.lastAt = now; g.lastText = text.slice(0, 200); g.lastAuthor = me.username; db.chatRead[`${me.username}|${g.id}`] = now;
+    await notifLog.markPosted(n.id, me.username, now);
+    pushLater(g.members.filter((u) => u !== me.username), { title: g.name, body: `${me.name}: ${text.slice(0, 120)}`, tag: `chat-${g.id}`, url: `/#chat/${g.id}`, gid: g.id });
+    await saveDb();
+    return send(res, 200, { ok: true, groupId: g.id, group: g.name });
   }
 
   /* ---------------- achievements: streaks, badges, team board (everyone) ---------------- */
