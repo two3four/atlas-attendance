@@ -3102,7 +3102,10 @@ function sendToAtlas(user, job, date, text) {
 // example: sendToAtlas('Raheel', 'Spring Run Apartments', '18-Nov-2026');`;
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🔗 Messages from outside</h2>
       <span class="pill ${h.enabled ? 'present' : 'absent'}">${h.enabled ? 'On' : 'Off'}</span></div>
-    <p class="small muted">Lets your job tracker (Tampermonkey on <b>kensgs.azurewebsites.net</b>) post updates into <b>${esc(h.agm)}</b>. Everyone on Markups gets a notification; the named person gets an @mention. The key can only post messages – it cannot read or change anything else.</p>
+    <p class="small muted">Lets your job tracker (Tampermonkey on <b>kensgs.azurewebsites.net</b>) post updates. The key can only post messages – it cannot read or change anything else.</p>
+    <label>Where messages go</label>
+    <div class="grid" style="margin-bottom:.5rem"><button class="${h.mode !== 'public' ? '' : 'secondary'} sm" data-hact="private">🔒 Only me (testing)</button><button class="${h.mode === 'public' ? '' : 'secondary'} sm" data-hact="public">📣 AGM Group (public)</button></div>
+    <div class="small muted" style="margin-bottom:.5rem">${h.mode === 'public' ? 'Messages go to <b>AGM Group</b>; everyone on Markups is notified.' : 'Messages go to your private chat <b>“Job tracker (only you)”</b> – only you are notified. Approve the day\'s total from there to post it in the AGM Group.'}</div>
     <label>Address (POST)</label><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input readonly value="${esc(h.url)}" style="font-size:.8rem"><button class="secondary sm" data-hcopy="url">Copy</button></div>
     <label style="margin-top:.5rem">Key (header X-Atlas-Key)</label><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input readonly value="${esc(h.key)}" style="font-size:.8rem;font-family:monospace"><button class="secondary sm" data-hcopy="key">Copy</button></div>
     <label style="margin-top:.5rem">JSON it accepts</label><code class="small" style="display:block;background:var(--bg);padding:.5rem;border-radius:8px">{"user":"Raheel","job":"Spring Run Apartments","date":"18-Nov-2026","text":"optional"}</code>
@@ -3280,7 +3283,7 @@ async function chatRoom(v) {
   const mentionRe = new RegExp(`@(everyone|${allNames.join('|')})(?![\\w])`, 'g');
   const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
   // AGM Group: job-tracker messages from earlier days are hidden (today's only), with a summary on top
-  const isAgm = !g.direct && /^\s*agm\b/i.test(g.name || '');
+  const isAgm = !g.direct && (/^\s*agm\b/i.test(g.name || '') || !!g.jobsPrivate);
   let showOldJobs = false;
   // work day = 12 pm to 12 pm, so a night shift is one day
   const workDay = (ts) => dayKey(ts - 12 * 3600000);
@@ -3295,16 +3298,28 @@ async function chatRoom(v) {
       const r = await api(`/api/chat/groups/${gid}/jobs`);
       const hidden = msgs.filter((x) => x.author === 'jobbot' && workDay(x.at) !== todayK()).length;
       jobSum.classList.remove('hidden');
-      jobSum.innerHTML = `<button type="button" class="js-head" data-jobs="toggle"><span>📋 <b>This shift:</b> ${r.people.length ? r.people.map((p) => `${esc(p.name)} <b>${p.count}</b> job${p.count === 1 ? '' : 's'}`).join(' · ') : 'no jobs yet'}</span><span class="small muted">${jobOpen ? '▲' : '▼'}</span></button>
-        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count}</b> (duplicates not counted)<ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No job updates this shift.</div>'}</div>` : ''}
+      jobSum.innerHTML = `<button type="button" class="js-head" data-jobs="toggle"><span>📋 <b>Today's markups:</b> ${r.people.length ? r.people.map((p) => `${esc(p.name)} <b>${p.count}</b>`).join(' · ') : 'none yet'}</span><span class="small muted">${jobOpen ? '▲' : '▼'}</span></button>
+        ${isOwner() && g.jobsPrivate && r.people.length ? '<button type="button" class="sm" data-jobs="post" style="margin:.2rem 0 .3rem">📣 Approve &amp; post to AGM Group</button>' : ''}
+        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count} markups</b> (duplicates not counted)<ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No markups yet today.</div>'}</div>` : ''}
         ${hidden ? `<button type="button" class="ghost sm" data-jobs="old" style="padding:0 .2rem">${showOldJobs ? 'Hide older job messages' : `Show older job messages (${hidden})`}</button>` : ''}`;
     } catch {}
   };
   jobSum.addEventListener('click', (e) => {
     const b = e.target.closest('[data-jobs]'); if (!b) return;
+    if (b.dataset.jobs === 'post') return jobsPostModal();
     if (b.dataset.jobs === 'toggle') jobOpen = !jobOpen; else { showOldJobs = !showOldJobs; box.dataset.painted = ''; paint(); }
     loadJobs();
   });
+  const jobsPostModal = async () => {
+    const r = await api(`/api/chat/groups/${gid}/jobs`);
+    const def = `📋 Today's markups\n${r.people.map((x) => `${x.name} – ${x.count}`).join('\n')}${r.people.length > 1 ? `\nTotal – ${r.total}` : ''}\nShabash, keep it up! 👏`;
+    openModal(`<h2>📣 Post to AGM Group</h2><p class="small muted">Everyone sees this in the AGM Group. You can change the text first.</p>
+      <textarea id="jpTxt" rows="5" maxlength="2000">${esc(def)}</textarea>
+      <div class="grid" style="margin-top:.6rem"><button id="jpGo">✅ Approve &amp; post</button><button class="secondary" id="jpX">Cancel</button></div>`, (m) => {
+      m.querySelector('#jpX').onclick = closeModal;
+      m.querySelector('#jpGo').onclick = (e) => withBtn(e.target, async () => { const x = await api('/api/owner/jobs-post', { method: 'POST', body: { groupId: gid, text: m.querySelector('#jpTxt').value } }); closeModal(); toast(`Posted in ${x.group} 📣`); });
+    });
+  };
   const bubble = (x, i) => {
     const prev = shown[i - 1];
     const newDay = !prev || dayKey(prev.at) !== dayKey(x.at);

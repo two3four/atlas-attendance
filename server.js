@@ -286,6 +286,8 @@ function migrate(state) {
     }
     state.hamza11k = true;
   }
+  // job tracker: private (only the owner) until he approves going public
+  if (!state.hookPrivate2026) { if (state.hook) state.hook.mode = 'private'; state.hookPrivate2026 = true; }
   // Internet bill is Rs 6,700 a month (was 7,000)
   if (!state.internet6700 && process.env.SKIP_COMPANY_DATA !== '1') {
     for (const t of state.recurring || []) if (/internet/i.test(t.name || '') && t.amount === 7000) t.amount = 6700;
@@ -1764,6 +1766,36 @@ const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: display
   lockedByName: db.radioLocked && db.radioLockedBy ? displayName(db.radioLockedBy) : null });
 const canManageGroup = (g, me) => !g.direct && (me.role === 'owner' || g.createdBy === me.username);
 const HOOK_AUTHOR = 'jobbot';
+/** Unique jobs per person for one work day (12 pm – 12 pm company time) in a chat group. */
+async function jobSummary(gid, date, now) {
+  const day = isDate(date) ? date : todayStr(now - 12 * 3600000);
+  const from = zonedToUtc(day, '12:00', db.settings.timezone), to = zonedToUtc(addDays(day, 1), '12:00', db.settings.timezone);
+  const list = (await chatStore.list(gid, from - 1, 2000)).filter((x) => x.author === HOOK_AUTHOR && x.at < to);
+  const per = new Map();
+  for (const x of list) {
+    const first = String(x.text || '').split('\n')[0].replace(/^📋\s*/, '');
+    const parts = first.split(' – ');
+    if (parts.length < 2) continue;
+    const user = parts[0].trim(); const job = (parts.length >= 3 ? parts.slice(1, -1) : parts.slice(1)).join(' – ').trim();
+    if (!user || !job) continue;
+    const key = user.toLowerCase();
+    if (!per.has(key)) per.set(key, { name: user, jobs: new Map() });
+    const jk = job.toLowerCase().replace(/\s+/g, ' ');
+    if (!per.get(key).jobs.has(jk)) per.get(key).jobs.set(jk, { job, at: x.at });
+  }
+  const people = [...per.values()].map((x) => ({ name: x.name, count: x.jobs.size, jobs: [...x.jobs.values()] })).sort((a, b) => b.count - a.count);
+  return { date: day, from, people, total: people.reduce((a, x) => a + x.count, 0), messages: list.length };
+}
+/** Private job-tracker chat that only the owner sees (testing / before approving). */
+function jobsPrivateGroup(now) {
+  let g = db.chatGroups.find((x) => x.jobsPrivate);
+  const owner = db.users.find((u) => u.role === 'owner');
+  if (!g) {
+    g = { id: crypto.randomBytes(6).toString('hex'), name: 'Job tracker (only you)', photo: null, members: owner ? [owner.username] : [], createdBy: owner?.username || 'admin', at: now, lastAt: now, lastText: 'Job tracker messages arrive here', lastAuthor: owner?.username || 'admin', jobsPrivate: true };
+    db.chatGroups.push(g);
+  }
+  return g;
+}
 const HOOK_ORIGINS = ['https://kensgs.azurewebsites.net'];
 const displayName = (un) => { if (un === HOOK_AUTHOR) return '🤖 Job tracker'; const u = findUser(un); return u ? u.name : un; }; // just the name (no "(Owner)" / "(Admin)")
 function cleanPhoto(v) {
@@ -1939,24 +1971,26 @@ async function api(req, res, url, body) {
     const who = userIn ? db.users.find((u) => u.active !== false && String(u.name).trim().toLowerCase() === userIn.toLowerCase())
       || findUser(userIn) : null;
     const owner = db.users.find((u) => u.role === 'owner');
-    let g = agmGroup();
+    const isPublic = h.mode === 'public';
+    let g = isPublic ? agmGroup() : jobsPrivateGroup(now);
     if (!g) {
       g = { id: crypto.randomBytes(6).toString('hex'), name: 'AGM Group', photo: null, members: db.users.filter((u) => u.active !== false).map((u) => u.username), createdBy: owner?.username || 'admin', at: now, lastAt: now, lastText: 'Group created', lastAuthor: owner?.username || 'admin' };
       db.chatGroups.push(g);
     }
     const name = who ? who.name : userIn;
     const text = [`📋 ${[name, job, date].filter(Boolean).join(' – ')}`, extra].filter(Boolean).join('\n');
-    const mentions = who && g.members.includes(who.username) ? [who.username] : [];
+    const mentions = isPublic && who && g.members.includes(who.username) ? [who.username] : [];
     const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: HOOK_AUTHOR, text, image: null, imageType: null, at: now, mentions };
     await chatStore.insert(msg);
     g.lastAt = now; g.lastText = text.slice(0, 200); g.lastAuthor = HOOK_AUTHOR;
     // notify everyone on Markups (the named person gets the stronger @mention one)
-    const markupsPeople = [...new Set([...projectMembers('markups').map((u) => u.username), ...mentions])].filter((u) => g.members.includes(u));
+    // public: everyone on Markups; private (testing): only the owner
+    const markupsPeople = isPublic ? [...new Set([...projectMembers('markups').map((u) => u.username), ...mentions])].filter((u) => g.members.includes(u)) : g.members.slice();
     if (mentions.length) pushLater(mentions, { title: `📋 Job update for you`, body: text.slice(0, 160), tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, gid: g.id, important: true });
     pushLater(markupsPeople.filter((u) => !mentions.includes(u)), { title: `📋 ${g.name}`, body: text.slice(0, 160), tag: `chat-${g.id}`, url: `/#chat/${g.id}`, gid: g.id });
     h.lastAt = now; h.count = (h.count || 0) + 1;
     await saveDb();
-    return send(res, 200, { ok: true, posted: text, group: g.name, matchedUser: who ? who.name : null, notified: markupsPeople.length });
+    return send(res, 200, { ok: true, mode: isPublic ? 'public' : 'private', posted: text, group: g.name, matchedUser: who ? who.name : null, notified: markupsPeople.length });
   }
   if (p === '/api/logout' && m === 'POST') {
     const token = parseCookies(req).sid;
@@ -2099,18 +2133,31 @@ async function api(req, res, url, body) {
     throw new HttpError(404, 'Not found');
   }
 
+  if (p === '/api/owner/jobs-post' && m === 'POST') { // owner approves: post the shift's markups total in the AGM Group
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    const g = db.chatGroups.find((x) => x.id === body.groupId); if (!g) bad('Unknown chat');
+    const sum = await jobSummary(g.id, body.date, now);
+    if (!sum.people.length) bad('No markups in this shift yet');
+    const text = String(body.text || '').trim().slice(0, 2000) || `📋 Today's markups\n${sum.people.map((x) => `${x.name} – ${x.count}`).join('\n')}${sum.people.length > 1 ? `\nTotal – ${sum.total}` : ''}\nShabash, keep it up! 👏`;
+    const who = sum.people.length === 1 ? db.users.find((u) => u.active !== false && u.name.toLowerCase() === sum.people[0].name.toLowerCase())?.username : null;
+    const ag = await postToAgm(me, text, who, now);
+    await saveDb();
+    return send(res, 200, { ok: true, group: ag.name, text });
+  }
   /* ---------------- outside messages (job tracker) settings – owner only ---------------- */
   if (p === '/api/owner/hook' && (m === 'GET' || m === 'POST')) {
     if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
     if (!db.hook) db.hook = { key: crypto.randomBytes(18).toString('base64url'), enabled: false, count: 0, lastAt: null };
+    if (!db.hook.mode) db.hook.mode = 'private';
     if (m === 'POST') {
       if (body.action === 'regen') db.hook.key = crypto.randomBytes(18).toString('base64url');
       if (body.action === 'on') db.hook.enabled = true;
       if (body.action === 'off') db.hook.enabled = false;
+      if (body.action === 'private' || body.action === 'public') db.hook.mode = body.action;
     }
     if (m === 'POST' || !db.hook.at) { db.hook.at = now; await saveDb(); }
     const host = req.headers['x-forwarded-host'] || req.headers.host;
-    return send(res, 200, { ...db.hook, url: `https://${host}/api/hook/message`, origins: HOOK_ORIGINS, agm: agmGroup()?.name || 'AGM Group (made on first message)' });
+    return send(res, 200, { ...db.hook, url: `https://${host}/api/hook/message`, origins: HOOK_ORIGINS, agm: agmGroup()?.name || 'AGM Group (made on first message)', privateGroup: db.chatGroups.find((x) => x.jobsPrivate)?.id || null });
   }
 
   /* ---------------- notification log + "post to AGM Group" (owner only) ---------------- */
@@ -2403,29 +2450,12 @@ async function api(req, res, url, body) {
       return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(','), reply: reply ? JSON.stringify(reply) : null }), authorName: displayName(me.username), mine: true });
     }
   }
-  // job tracker summary for a day (AGM Group): unique jobs per person, duplicates ignored
+  // job tracker summary for one work day: unique jobs per person, duplicates ignored
   const cj = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)\/jobs$/);
   if (cj && m === 'GET') {
     const g = db.chatGroups.find((x) => x.id === cj[1]);
     if (!g || !canSeeGroup(g, me)) throw new HttpError(404, 'Group not found');
-    // a work day runs from 12 pm to 12 pm (Pakistan time) so a night shift (e.g. 10 pm – 2 am) stays together
-    const day = isDate(url.searchParams.get('date')) ? url.searchParams.get('date') : todayStr(now - 12 * 3600000);
-    const from = zonedToUtc(day, '12:00', db.settings.timezone), to = zonedToUtc(addDays(day, 1), '12:00', db.settings.timezone);
-    const list = (await chatStore.list(g.id, from - 1, 2000)).filter((x) => x.author === HOOK_AUTHOR && x.at < to);
-    const per = new Map();
-    for (const x of list) {
-      const first = String(x.text || '').split('\n')[0].replace(/^📋\s*/, '');
-      const parts = first.split(' – ');
-      if (parts.length < 2) continue;
-      const user = parts[0].trim(); const job = (parts.length >= 3 ? parts.slice(1, -1) : parts.slice(1)).join(' – ').trim();
-      if (!user || !job) continue;
-      const key = user.toLowerCase();
-      if (!per.has(key)) per.set(key, { name: user, jobs: new Map() });
-      const jk = job.toLowerCase().replace(/\s+/g, ' ');
-      if (!per.get(key).jobs.has(jk)) per.get(key).jobs.set(jk, { job, at: x.at });
-    }
-    const people = [...per.values()].map((x) => ({ name: x.name, count: x.jobs.size, jobs: [...x.jobs.values()] })).sort((a, b) => b.count - a.count);
-    return send(res, 200, { date: day, from, people, total: people.reduce((a, x) => a + x.count, 0), messages: list.length });
+    return send(res, 200, await jobSummary(g.id, url.searchParams.get('date'), now));
   }
   const ci = p.match(/^\/api\/chat\/img\/([a-f0-9]+)$/);
   if (ci && m === 'GET') {
