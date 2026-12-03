@@ -270,6 +270,17 @@ function migrate(state) {
     }
     state.hourRates2026 = true; state.hourRates2026b = true;
   }
+  // Hamza's salary is Rs 11,000 a month from December 2026 (November keeps the old 7,333)
+  if (!state.hamza11k && process.env.SKIP_COMPANY_DATA !== '1') {
+    const h = state.users.find((u) => u.username === 'hamza');
+    if (h) {
+      if (!state.salaryMonth) state.salaryMonth = {};
+      if (state.salaryMonth['hamza|2026-11'] == null && h.salary && h.salary !== 11000) state.salaryMonth['hamza|2026-11'] = h.salary;
+      h.salary = 11000;
+      delete state.salaryMonth['hamza|2026-12'];
+    }
+    state.hamza11k = true;
+  }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
   if (!state.hourCountsMoved) {
     const hourIds = new Set(state.projects.filter((p) => p.billing === 'hour').map((p) => p.id));
