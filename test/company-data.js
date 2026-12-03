@@ -10,7 +10,7 @@ const app = require('../server.js');
   assert.equal(db.salaryMonth['hamza|2026-11'], 7333, 'November keeps the old salary'); assert.equal(db.salaryMonth['hamza|2026-12'], undefined, 'December uses 11,000');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
-  assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 7000]]);
+  assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 6700]]);
   const mo = app.localParts(Date.now(), db.settings.timezone).date.slice(0, 7);
   assert.deepEqual(db.salaryPays[`raheel|${mo}`].map((x) => [x.amount, x.payer, x.status]), [[40000, 'Third party', 'due'], [90000, 'Owner', 'due']]);
   const spR = app.salaryPayments(mo).find((x) => x.username === 'raheel');

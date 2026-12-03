@@ -281,6 +281,11 @@ function migrate(state) {
     }
     state.hamza11k = true;
   }
+  // Internet bill is Rs 6,700 a month (was 7,000)
+  if (!state.internet6700 && process.env.SKIP_COMPANY_DATA !== '1') {
+    for (const t of state.recurring || []) if (/internet/i.test(t.name || '') && t.amount === 7000) t.amount = 6700;
+    state.internet6700 = true;
+  }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
   if (!state.hourCountsMoved) {
     const hourIds = new Set(state.projects.filter((p) => p.billing === 'hour').map((p) => p.id));
