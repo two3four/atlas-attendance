@@ -1363,7 +1363,7 @@ async function adminMarkups(v) {
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
           <div style="min-width:0"><b>${esc(m.name)}</b>
-            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.leaveDays && m.target > m.base ? ` ↑ incl. ${m.leaveDays} leave day${m.leaveDays > 1 ? 's' : ''}` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
+            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : m.target < m.base ? ` ↓ team ahead (normal ${num(m.base)})` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
           <div class="two-in"><label><span>${esc(p.unit)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)}"></label>

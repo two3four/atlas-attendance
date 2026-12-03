@@ -581,17 +581,36 @@ function monthWorkDays(u, month, a) {
   }
   return { work, available, workWeight, availWeight };
 }
-/** Target for one day. Off days, holidays, non-project days and approved leave are 0; the monthly
- *  target is spread over the remaining days (in proportion to each day's normal target), so leave
- *  days are made up on the other days. */
+/** What the TEAM still needs this month as of the start of `ref`, and everyone's remaining normal targets from `ref` on.
+ *  Team still needed = sum of members' monthly targets - everything done before `ref` (admin included when counted). */
+function teamPlan(pid, ref) {
+  const p = projectById(pid);
+  const month = ref.slice(0, 7), refDay = Number(ref.slice(8, 10)), days = daysInMonth(month);
+  let total = 0, doneBefore = 0, weight = 0;
+  for (const u of projectMembers(pid)) {
+    const a = u.projects.find((x) => x.projectId === pid);
+    total += monthlyTargetFor(u, a, month);
+    for (let i = 1; i <= days; i++) {
+      const date = `${month}-${pad(i)}`;
+      if (i < refDay) doneBefore += doneFor(u.username, pid, date) || 0;
+      else if (worksOnProject(u, a, date) && !onApprovedLeave(u, date)) weight += baseTargetOn(u, a, date);
+    }
+  }
+  if (p?.includeAdmin) for (let i = 1; i < refDay; i++) doneBefore += adminDone(pid, `${month}-${pad(i)}`) || 0;
+  return { remaining: Math.max(0, total - doneBefore), weight };
+}
+/** Target for one day. Off days, holidays, non-project days and approved leave are 0.
+ *  The team's monthly target is shared out over the days that are left: if the team ends a day under target
+ *  (or someone takes leave), the missing part is spread over EVERYONE's upcoming days, in proportion to each
+ *  person's normal daily target – so the team still reaches its monthly target. Past days keep the target they
+ *  had that morning; future days use today's plan. */
 function dailyTargetFor(u, a, date) {
   if (!worksOnProject(u, a, date) || onApprovedLeave(u, date)) return 0;
-  const month = date.slice(0, 7);
-  const { available, availWeight } = monthWorkDays(u, month, a);
-  if (!available) return 0;
-  const monthly = monthlyTargetFor(u, a, month);
-  const base = baseTargetOn(u, a, date);
-  return ceilUp(availWeight ? (monthly * base) / availWeight : monthly / available);
+  const today = todayStr(), month = date.slice(0, 7);
+  const ref = date <= today ? date : today.slice(0, 7) === month ? today : `${month}-01`;
+  const plan = teamPlan(a.projectId, ref);
+  if (!plan.weight) return 0;
+  return ceilUp((plan.remaining * baseTargetOn(u, a, date)) / plan.weight);
 }
 /** Share of the project's fixed monthly target for people without a custom monthly target. */
 function autoMonthlyShare(pid) {

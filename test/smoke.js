@@ -121,7 +121,22 @@ const app = require('../server.js');
   await call('admin', 'PUT', '/api/admin/users/usman', { schedule: [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '18:00' })) });
   let prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
   const mk = prod.d.projects[0];
-  assert.equal(mk.members.find((x) => x.username === 'usman').target, 75);
+  const t0 = mk.members.find((x) => x.username === 'usman').target;
+  assert.ok(t0 >= 75, 'normal 75, plus catch-up if the team is behind this month');
+  // catch-up is shared by the team: work done earlier this month lowers today's target, a shortfall raises it
+  if (Number(today.slice(8, 10)) >= 2) {
+    const first = today.slice(0, 8) + '01';
+    const gullT0 = mk.members.find((x) => x.username === 'gull').target;
+    db.work['usman|markups|' + first] = 100000; // way ahead
+    let p2 = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    assert.equal(p2.members.find((x) => x.username === 'usman').target, 0, 'team already reached the month');
+    db.work['usman|markups|' + first] = 0; // a day with nothing done -> everyone's upcoming target rises
+    p2 = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
+    assert.equal(p2.members.find((x) => x.username === 'gull').target, gullT0, 'same as before (nothing done on day 1 either way)');
+    const past = (await call('admin', 'GET', '/api/admin/production?date=' + first)).d.projects[0];
+    assert.ok(past.members.find((x) => x.username === 'usman').target <= t0, 'day 1 kept the smaller target it had that morning');
+    delete db.work['usman|markups|' + first];
+  }
   assert.equal((await call('admin', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'usman', projectId: 'markups', done: 90 }, { username: 'gull', projectId: 'markups', done: 80 }] })).status, 200);
   prod = await call('admin', 'GET', '/api/admin/production?date=' + today);
   assert.equal(prod.d.projects[0].teamDone, 170);
@@ -202,14 +217,16 @@ const app = require('../server.js');
   assert.equal(um.d.work[0].target, 67 * 31);
   // Leave catch-up: approve 1 leave day for usman -> month total unchanged, other days go up
   const monthBefore = um.d.work[0].target;
+  const hamzaBefore = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].members.find((x) => x.username === 'hamza').target;
   const lv = await call('usman', 'POST', '/api/user/leaves', { date: '2026-12-20', reason: 'Wedding' });
   await call('admin', 'POST', `/api/admin/leaves/${lv.d.leave.id}`, { status: 'approved' });
   const um2 = await call('usman', 'GET', '/api/user/month?month=2026-12');
   assert.equal(um2.d.work[0].target, monthBefore, 'monthly target unchanged by leave');
   const prod2 = await call('admin', 'GET', '/api/admin/production?date=' + today);
   const us = prod2.d.projects[0].members.find((x) => x.username === 'usman');
-  assert.equal(us.target, Math.ceil(monthBefore / 30), 'spread over 30 remaining days, rounded up');
-  assert.ok(us.target > us.base);
+  assert.ok(us.target > us.base, 'usman catches up');
+  const hamzaAfter = prod2.d.projects[0].members.find((x) => x.username === 'hamza').target;
+  assert.ok(hamzaAfter >= hamzaBefore, 'the whole team shares the leave day');
   const prod3 = await call('admin', 'GET', '/api/admin/production?date=2026-12-20');
   assert.equal(prod3.d.projects[0].members.find((x) => x.username === 'usman').target, 0, 'no target on the leave day');
 
@@ -239,7 +256,7 @@ const app = require('../server.js');
   const qa = pd0.d.projects.find((x) => x.id === hp.d.id).members.find((x) => x.username === 'usman');
   assert.equal(qa.base, 108, 'rate x shift hours');
   assert.equal(qa.monthTarget, 108 * 31, 'month total keeps the leave day');
-  assert.equal(qa.target, 112, 'leave on 20 Dec is made up: 3348 / 30 = 111.6, rounded up');
+  assert.ok(qa.target >= 112, 'leave on 20 Dec is made up (3348 / 30 = 111.6), plus any days already missed this month');
   await call('admin', 'DELETE', '/api/admin/projects/' + hp.d.id);
   // Project days: hamza works Saturday only on Digitizing, not on Markups
   const sat = [false, false, false, false, false, false, true];
