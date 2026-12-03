@@ -1787,7 +1787,7 @@ function projectReportCanvas(d) {
   g.fillText('bar = team total · black line = that day\'s target', pad + 8, top + ch + 70);
   // footer
   g.fillStyle = '#8696a0'; g.font = font(400, 22);
-  g.fillText(`Generated ${new Date().toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}${d.stretch ? ' · contains the hidden goal – owner/admin only' : ''}`, pad, H - 30);
+  g.fillText(`Generated ${new Date().toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`, pad, H - 30);
   return c;
 }
 function shareReport(r) {
@@ -1841,14 +1841,11 @@ async function chartCard(v, opts = {}) {
   card.className = 'card chart-card';
   card.innerHTML = `
     <div class="row between"><h2 style="margin:0">📈 ${esc(d.project.name)}</h2>${opts.monthPicker ? monthPicker('c') : `<span class="small muted">${esc(fmtMonth(d.month))}</span>`}</div>
-    <button type="button" class="secondary sm" data-saverep style="margin-top:.5rem">📥 Save report as image${d.stretch ? ' (with hidden goal)' : ''}</button>
+    <button type="button" class="secondary sm" data-saverep style="margin-top:.5rem">📥 Save report as image</button>
     ${d.projects.length > 1 ? `<div class="chips proj-pick" style="margin-top:.5rem">${d.projects.map((p) => `<button type="button" class="chip-btn ${p.id === d.project.id ? 'on' : ''}" data-chartproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
     <div class="hero-row"><div><div class="hero">${num(d.monthDone)}</div><div class="small muted">team ${esc(unit)} this month</div></div>
       <div style="text-align:right"><div class="hero-sub">${pctText(d.monthDone, d.monthTarget)}</div><div class="small muted">of ${num(d.monthTarget)} minimum</div></div></div>
     ${progress(d.monthDone, d.monthTarget)}
-    ${d.stretch ? `<div class="stretch-box"><div class="row between"><b>🎯 Hidden goal ${num(d.stretch.target)}</b><b>${pctText(d.monthDone, d.stretch.target)}</b></div>
-      <div class="bar stretch"><i style="width:${Math.min(100, (d.monthDone / d.stretch.target) * 100)}%"></i><span class="min-mark" style="left:${Math.min(100, (d.monthTarget / d.stretch.target) * 100)}%" title="Minimum"></span></div>
-      <div class="small muted">${d.stretch.left ? `${num(d.stretch.left)} to go${d.stretch.perDay ? ` · team needs about <b>${num(d.stretch.perDay)}/day</b> for the ${num(d.stretch.daysLeft)} working day${d.stretch.daysLeft > 1 ? 's' : ''} left` : ''}` : '🎉 Goal reached!'} · only you and the admin see this</div></div>` : ''}
     <h3 style="margin:1rem 0 .2rem">Team per day — who did what</h3>
     <div class="legend">${series.map((x) => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join('')}<span><i class="tline"></i>Team target</span></div>
     <div class="chart-wrap" data-c1></div>
@@ -1859,8 +1856,17 @@ async function chartCard(v, opts = {}) {
       <tbody>${d.days.slice().reverse().map((day) => `<tr><td>${esc(fmtDate(day.date))}</td>${series.map((x) => `<td>${num(val(day, x.key))}</td>`).join('')}<td><b>${num(day.total)}</b></td><td>${num(day.target)}</td></tr>`).join('')}</tbody></table></div>
     </details>`;
   v.appendChild(card);
+  if (d.stretch) {
+    // hidden goal on top of the page (owner/admin only) – easy to screenshot, never in the saved image
+    const top = document.createElement('div'); top.className = 'card stretch-top';
+    top.innerHTML = `<div class="row between"><b>📈 ${esc(d.project.name)} · ${esc(fmtMonth(d.month))}</b><span class="small muted">🔒 only you &amp; admin</span></div>
+      <div class="row between" style="margin-top:.3rem"><span><b style="font-size:1.6rem">${num(d.monthDone)}</b> <span class="small muted">done · minimum ${num(d.monthTarget)}</span></span></div><div class="stretch-box"><div class="row between"><b>🎯 Hidden goal ${num(d.stretch.target)}</b><b>${pctText(d.monthDone, d.stretch.target)}</b></div>
+      <div class="bar stretch"><i style="width:${Math.min(100, (d.monthDone / d.stretch.target) * 100)}%"></i><span class="min-mark" style="left:${Math.min(100, (d.monthTarget / d.stretch.target) * 100)}%" title="Minimum"></span></div>
+      <div class="small muted">${d.stretch.left ? `${num(d.stretch.left)} to go${d.stretch.perDay ? ` · team needs about <b>${num(d.stretch.perDay)}/day</b> for the ${num(d.stretch.daysLeft)} working day${d.stretch.daysLeft > 1 ? 's' : ''} left` : ''}` : '🎉 Goal reached!'}</div></div>`;
+    v.prepend(top);
+  }
   card.querySelectorAll('[data-chartproj]').forEach((b) => b.onclick = () => { S.chartProj = b.dataset.chartproj; renderView(); });
-  card.querySelector('[data-saverep]').onclick = () => shareCanvas(projectReportCanvas(d), { title: `${d.project.name} – ${fmtMonth(d.month)}`, fname: `${d.project.name.replace(/\W+/g, '-').toLowerCase()}-${d.month}.png` });
+  card.querySelector('[data-saverep]').onclick = () => shareCanvas(projectReportCanvas({ ...d, stretch: null }), { title: `${d.project.name} – ${fmtMonth(d.month)}`, fname: `${d.project.name.replace(/\W+/g, '-').toLowerCase()}-${d.month}.png` });
   if (opts.monthPicker) bindMonthPicker(card, renderView);
 
   // ---- chart 1: stacked columns per day + team target step line
