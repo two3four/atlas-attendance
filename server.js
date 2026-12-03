@@ -247,6 +247,11 @@ function migrate(state) {
   }
   // One-time change requested by the company: Markups team target 350 -> 300
   // Markups: team MONTHLY target 350 (was blank, so it came from the daily target: 5/day x 23 days x 3 = 345)
+  if (!state.markupsStretch550 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const mk = state.projects.find((p) => p.id === 'markups');
+    if (mk && mk.stretchMonthlyTarget == null) mk.stretchMonthlyTarget = 550; // 350 is the minimum; 550 is the hidden goal
+    state.markupsStretch550 = true;
+  }
   if (!state.markupsMonthly350 && process.env.SKIP_COMPANY_DATA !== '1') {
     const mk = state.projects.find((p) => p.id === 'markups');
     if (mk && mk.teamMonthlyTarget == null) mk.teamMonthlyTarget = 350;
@@ -475,7 +480,10 @@ function validProject(b) {
   let mt = b.teamMonthlyTarget;
   if (mt === '' || mt === undefined || mt === null) mt = null;
   else { mt = Number(mt); if (!Number.isFinite(mt) || mt < 0 || mt > 1e8) bad('Bad team monthly target'); }
-  return { name, unit, targetMode, ratePerHour: rate, teamDailyTarget: t, teamMonthlyTarget: mt, includeAdmin: b.includeAdmin === undefined ? true : !!b.includeAdmin };
+  let st = b.stretchMonthlyTarget; // hidden stretch goal: only owner/admin see it
+  if (st === '' || st === undefined || st === null) st = null;
+  else { st = Number(st); if (!Number.isFinite(st) || st < 0 || st > 1e8) bad('Bad stretch goal'); }
+  return { name, unit, targetMode, ratePerHour: rate, teamDailyTarget: t, teamMonthlyTarget: mt, stretchMonthlyTarget: st, includeAdmin: b.includeAdmin === undefined ? true : !!b.includeAdmin };
 }
 const daySched = (u, date) => scheduleOf(u)[weekday(date)];
 const overnight = (d) => toMin(d.end) <= toMin(d.start); // e.g. 22:00 -> 02:00
@@ -610,7 +618,9 @@ function dailyTargetFor(u, a, date) {
   const ref = date <= today ? date : today.slice(0, 7) === month ? today : `${month}-01`;
   const plan = teamPlan(a.projectId, ref);
   if (!plan.weight) return 0;
-  return ceilUp((plan.remaining * baseTargetOn(u, a, date)) / plan.weight);
+  const base = baseTargetOn(u, a, date);
+  // catch up when behind; when the team is ahead, keep the normal target (the monthly target is a minimum)
+  return Math.max(ceilUp(base), ceilUp((plan.remaining * base) / plan.weight));
 }
 /** Share of the project's fixed monthly target for people without a custom monthly target. */
 function autoMonthlyShare(pid) {
@@ -1046,7 +1056,7 @@ function salaryPayments(month, now = Date.now()) {
   }).filter((x) => x.parts.length); // only salaries the owner split / tracks (e.g. Raheel)
 }
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
-function projectChart(pr, month, now = Date.now()) {
+function projectChart(pr, month, now = Date.now(), showStretch = false) {
   const today = todayStr(now);
   const members = projectMembers(pr.id);
   const days = [];
@@ -1069,10 +1079,25 @@ function projectChart(pr, month, now = Date.now()) {
     return { username: u.username, name: u.name, done: w.done, target: w.target };
   });
   const adminMonth = adminMonthDone(pr.id, month);
+  const monthDone = Math.round((people.reduce((x, p2) => x + p2.done, 0) + (pr.includeAdmin ? adminMonth : 0)) * 100) / 100;
+  let stretch = null;
+  if (showStretch && pr.stretchMonthlyTarget) {
+    // team per-day pace still needed to reach the hidden goal (working days left, from today)
+    let daysLeft = 0;
+    if (month === today.slice(0, 7)) {
+      for (let i = Number(today.slice(8, 10)); i <= daysInMonth(month); i++) {
+        const date = `${month}-${pad(i)}`;
+        if (members.some((u) => { const a = u.projects.find((x) => x.projectId === pr.id); return worksOnProject(u, a, date) && !onApprovedLeave(u, date); })) daysLeft++;
+      }
+    }
+    const left = Math.max(0, pr.stretchMonthlyTarget - monthDone);
+    stretch = { target: pr.stretchMonthlyTarget, left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
+  }
   return {
+    stretch,
     project: { id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, includeAdmin: pr.includeAdmin },
     month, today, days, people, adminMonth,
-    monthDone: Math.round((people.reduce((x, p2) => x + p2.done, 0) + (pr.includeAdmin ? adminMonth : 0)) * 100) / 100,
+    monthDone,
     monthTarget: pr.teamMonthlyTarget ?? Math.round(people.reduce((x, p2) => x + p2.target, 0)),
   };
 }
@@ -1764,7 +1789,7 @@ async function api(req, res, url, body) {
     const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
     if (!isMonth(month)) bad('Bad month');
     if (!pr) return send(res, 200, { projects: [], project: null });
-    return send(res, 200, { projects: mine.map((x) => ({ id: x.id, name: x.name })), ...projectChart(pr, month, now) });
+    return send(res, 200, { projects: mine.map((x) => ({ id: x.id, name: x.name })), ...projectChart(pr, month, now, isManager(me)) });
   }
 
   /* ---------------- user routes ---------------- */
@@ -2355,7 +2380,7 @@ async function api(req, res, url, body) {
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
           teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
-          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null,
         };
       });
       return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });

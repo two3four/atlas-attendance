@@ -129,7 +129,7 @@ const app = require('../server.js');
     const gullT0 = mk.members.find((x) => x.username === 'gull').target;
     db.work['usman|markups|' + first] = 100000; // way ahead
     let p2 = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
-    assert.equal(p2.members.find((x) => x.username === 'usman').target, 0, 'team already reached the month');
+    assert.equal(p2.members.find((x) => x.username === 'usman').target, 75, 'team already reached the month: normal target stays (the month target is a minimum)');
     db.work['usman|markups|' + first] = 0; // a day with nothing done -> everyone's upcoming target rises
     p2 = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0];
     assert.equal(p2.members.find((x) => x.username === 'gull').target, gullT0, 'same as before (nothing done on day 1 either way)');
@@ -230,6 +230,15 @@ const app = require('../server.js');
   const prod3 = await call('admin', 'GET', '/api/admin/production?date=2026-12-20');
   assert.equal(prod3.d.projects[0].members.find((x) => x.username === 'usman').target, 0, 'no target on the leave day');
 
+  // hidden stretch goal: owner/admin see it, staff never do
+  assert.equal((await call('admin', 'PUT', '/api/admin/projects/markups', { stretchMonthlyTarget: 550 })).status, 200);
+  const chA = (await call('admin', 'GET', '/api/chart?projectId=markups')).d;
+  assert.equal(chA.stretch.target, 550); assert.ok(chA.stretch.left >= 0);
+  const chU = await call('usman', 'GET', '/api/chart?projectId=markups');
+  assert.equal(chU.d.stretch, null, 'staff do not get the hidden goal'); assert.ok(!JSON.stringify(chU.d).includes('550'));
+  assert.ok(!JSON.stringify((await call('usman', 'GET', '/api/user/today')).d).includes('stretch'));
+  assert.equal((await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].teamStretch, 550);
+  await call('admin', 'PUT', '/api/admin/projects/markups', { stretchMonthlyTarget: null });
   // second project with two members
   const np = await call('admin', 'POST', '/api/admin/projects', { name: 'Digitizing', unit: 'maps', teamDailyTarget: 50, members: ['usman', 'hamza'] });
   assert.equal(np.status, 200);

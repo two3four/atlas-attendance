@@ -1359,11 +1359,11 @@ async function adminMarkups(v) {
         <div class="small muted">✓ Add puts the number into that person's count below (saved straight away).</div></div>` : ''}
       <div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
       ${progress(p.teamDone, p.teamTarget)}
-      <div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}</div>
+      <div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}${p.teamStretch ? ` · 🎯 goal ${num(p.teamStretch)}` : ''}</div>
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
           <div style="min-width:0"><b>${esc(m.name)}</b>
-            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : m.target < m.base ? ` ↓ team ahead (normal ${num(m.base)})` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
+            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
             ${progress(m.done || 0, m.target)}
           </div>
           <div class="two-in"><label><span>${esc(p.unit)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)}"></label>
@@ -1703,8 +1703,11 @@ async function chartCard(v, opts = {}) {
     <div class="row between"><h2 style="margin:0">📈 ${esc(d.project.name)}</h2>${opts.monthPicker ? monthPicker('c') : `<span class="small muted">${esc(fmtMonth(d.month))}</span>`}</div>
     ${d.projects.length > 1 ? `<div class="chips proj-pick" style="margin-top:.5rem">${d.projects.map((p) => `<button type="button" class="chip-btn ${p.id === d.project.id ? 'on' : ''}" data-chartproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
     <div class="hero-row"><div><div class="hero">${num(d.monthDone)}</div><div class="small muted">team ${esc(unit)} this month</div></div>
-      <div style="text-align:right"><div class="hero-sub">${pctText(d.monthDone, d.monthTarget)}</div><div class="small muted">of ${num(d.monthTarget)} target</div></div></div>
+      <div style="text-align:right"><div class="hero-sub">${pctText(d.monthDone, d.monthTarget)}</div><div class="small muted">of ${num(d.monthTarget)} minimum</div></div></div>
     ${progress(d.monthDone, d.monthTarget)}
+    ${d.stretch ? `<div class="stretch-box"><div class="row between"><b>🎯 Hidden goal ${num(d.stretch.target)}</b><b>${pctText(d.monthDone, d.stretch.target)}</b></div>
+      <div class="bar stretch"><i style="width:${Math.min(100, (d.monthDone / d.stretch.target) * 100)}%"></i><span class="min-mark" style="left:${Math.min(100, (d.monthTarget / d.stretch.target) * 100)}%" title="Minimum"></span></div>
+      <div class="small muted">${d.stretch.left ? `${num(d.stretch.left)} to go${d.stretch.perDay ? ` · team needs about <b>${num(d.stretch.perDay)}/day</b> for the ${num(d.stretch.daysLeft)} working day${d.stretch.daysLeft > 1 ? 's' : ''} left` : ''}` : '🎉 Goal reached!'} · only you and the admin see this</div></div>` : ''}
     <h3 style="margin:1rem 0 .2rem">Team per day — who did what</h3>
     <div class="legend">${series.map((x) => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join('')}<span><i class="tline"></i>Team target</span></div>
     <div class="chart-wrap" data-c1></div>
@@ -1797,7 +1800,7 @@ async function adminProjects(v) {
     ${projects.map((p) => `
     <div class="card">
       <div class="row between"><div><h2 style="margin:0">${esc(p.name)} ${p.active ? '' : '<span class="pill off">Paused</span>'}</h2>
-        <div class="small muted">${p.targetMode === 'hour' ? `Target <b>${num(p.ratePerHour)} ${esc(p.unit)}/hour</b> per person` : `Daily target <b>${num(p.teamDailyTarget)}</b> ${esc(p.unit)}`} · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b></div></div>
+        <div class="small muted">${p.targetMode === 'hour' ? `Target <b>${num(p.ratePerHour)} ${esc(p.unit)}/hour</b> per person` : `Daily target <b>${num(p.teamDailyTarget)}</b> ${esc(p.unit)}`} · Monthly target <b>${p.teamMonthlyTarget != null ? num(p.teamMonthlyTarget) : num(p.monthTarget) + ' (auto)'}</b>${p.stretchMonthlyTarget ? ` · 🎯 hidden goal <b>${num(p.stretchMonthlyTarget)}</b>` : ''}</div></div>
         <button class="secondary sm" data-proj="${esc(p.id)}">Edit</button></div>
       ${splitLine(p)}
       <div class="small muted" style="margin-top:.3rem">Admin's own ${esc(p.unit)} this month: ${num(p.adminMonthDone)} · ${p.includeAdmin ? 'counted in team total' : 'not counted in team total'}</div>
@@ -1841,7 +1844,8 @@ function projectModal(p, staff) {
         <option value="hour" ${p?.targetMode === 'hour' ? 'selected' : ''}>Per person, per hour</option></select></div>
       <div class="tm-day"><label>Team daily target</label><input type="number" name="teamDailyTarget" min="0" step="1" inputmode="numeric" value="${p ? p.teamDailyTarget : 300}"></div>
       <div class="tm-hour"><label>Target per hour (each person)</label><input type="number" name="ratePerHour" min="0" step="0.1" inputmode="decimal" value="${p?.ratePerHour || ''}" placeholder="e.g. 12"></div>
-      <div><label>Team monthly target</label><input type="number" name="teamMonthlyTarget" min="0" step="1" inputmode="numeric" value="${p?.teamMonthlyTarget ?? ''}" placeholder="auto"></div>
+      <div><label>Team monthly target (minimum)</label><input type="number" name="teamMonthlyTarget" min="0" step="1" inputmode="numeric" value="${p?.teamMonthlyTarget ?? ''}" placeholder="auto"></div>
+      <div><label>🎯 Hidden goal / month</label><input type="number" name="stretchMonthlyTarget" min="0" step="1" inputmode="numeric" value="${p?.stretchMonthlyTarget ?? ''}" placeholder="none"><div class="small muted">Only owner &amp; admin see it</div></div>
       <div class="full small muted tm-hour">Each person's daily target = target per hour × their shift hours that day (e.g. 12 × 8h = 96).</div>
       <div><label>Status</label><select name="active"><option value="1" ${!p || p.active ? 'selected' : ''}>Active</option><option value="0" ${p && !p.active ? 'selected' : ''}>Paused</option></select></div>
       <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="includeAdmin" ${!p || p.includeAdmin ? 'checked' : ''}> Count admin's own work in the team total</label></div>
@@ -1867,7 +1871,7 @@ function projectModal(p, staff) {
       const members = [...f.querySelectorAll('.proj-row')].filter((r) => r.querySelector('[data-k=on]').checked).map((r) => ({
         username: r.dataset.u, dailyTarget: r.querySelector('[data-k=daily]').value || null, monthlyTarget: r.querySelector('[data-k=monthly]').value || null, days: readDays(r),
       }));
-      const body = { name: d.name, unit: d.unit, targetMode: d.targetMode, ratePerHour: Number(d.ratePerHour || 0), teamDailyTarget: Number(d.teamDailyTarget || 0), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), active: d.active === '1', includeAdmin: !!d.includeAdmin, members };
+      const body = { name: d.name, unit: d.unit, targetMode: d.targetMode, ratePerHour: Number(d.ratePerHour || 0), teamDailyTarget: Number(d.teamDailyTarget || 0), teamMonthlyTarget: d.teamMonthlyTarget === '' ? null : Number(d.teamMonthlyTarget), stretchMonthlyTarget: d.stretchMonthlyTarget === '' ? null : Number(d.stretchMonthlyTarget), active: d.active === '1', includeAdmin: !!d.includeAdmin, members };
       try {
         if (p) await api('/api/admin/projects/' + p.id, { method: 'PUT', body });
         else await api('/api/admin/projects', { method: 'POST', body });
