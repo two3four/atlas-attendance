@@ -2809,12 +2809,26 @@ async function voiceCardInto(el) {
 }
 async function relayCard(box) {
   const r = await api('/api/voice/relay').catch(() => null); if (!r) return;
+  const turn = r.servers.find((x) => [].concat(x.urls).some((u) => String(u).startsWith('turn'))) || {};
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🎧 Voice relay</h2><span class="pill ${r.servers.length ? 'present' : 'absent'}">${r.servers.length ? 'On' : 'Off'}</span></div>
-    <p class="small muted">Needed when people are on different internet / mobile networks, so the voice room can connect everyone. Free: sign up at <b>metered.ca</b> → TURN server → copy the <b>iceServers</b> list and paste it here.</p>
-    <textarea id="relayTxt" rows="5" placeholder='[{"urls":"turn:...","username":"...","credential":"..."}]' style="font-family:monospace;font-size:.78rem">${esc(r.servers.length ? JSON.stringify(r.servers, null, 1) : '')}</textarea>
+    <p class="small muted">Needed when people are on different internet / mobile networks, so the voice room can connect everyone. Only you set this once; everyone gets it when they join. Free providers: <b>expressturn.com</b> or <b>metered.ca</b>.</p>
+    <label>Server (TURN address)</label><input id="rlUrl" placeholder="turn:relay1.expressturn.com:3478" value="${esc([].concat(turn.urls || [])[0] || '')}">
+    <div class="fields" style="margin-top:.4rem"><div><label>Username</label><input id="rlUser" autocomplete="off" value="${esc(turn.username || '')}"></div>
+      <div><label>Password</label><input id="rlPass" autocomplete="off" value="${esc(turn.credential || '')}"></div></div>
+    <details class="small" style="margin-top:.4rem"><summary>…or paste a full iceServers list (metered.ca)</summary>
+      <textarea id="relayTxt" rows="4" placeholder='[{"urls":"turn:...","username":"...","credential":"..."}]' style="font-family:monospace;font-size:.78rem"></textarea></details>
     <div class="grid" style="margin-top:.5rem"><button id="relaySave">Save relay</button>${r.servers.length ? '<button class="ghost" id="relayClear">Remove</button>' : ''}</div></div>`;
-  const save = (val) => withBtn(box.querySelector('#relaySave'), async () => { const x = await api('/api/voice/relay', { method: 'PUT', body: { servers: val } }); toast(x.servers.length ? `Relay saved (${x.servers.length}) – rejoin the voice room` : 'Relay removed'); relayCard(box); });
-  box.querySelector('#relaySave').onclick = () => save(box.querySelector('#relayTxt').value);
+  const save = (val) => withBtn(box.querySelector('#relaySave'), async () => { const x = await api('/api/voice/relay', { method: 'PUT', body: { servers: val } }); toast(x.servers.length ? 'Relay saved – everyone just rejoins the voice room' : 'Relay removed'); relayCard(box); });
+  box.querySelector('#relaySave').onclick = () => {
+    const pasted = box.querySelector('#relayTxt').value.trim();
+    if (pasted) return save(pasted);
+    let url = box.querySelector('#rlUrl').value.trim(); const u = box.querySelector('#rlUser').value.trim(), pw = box.querySelector('#rlPass').value.trim();
+    if (!url) return toast('Type the server address', true);
+    if (!/^(turns?|stun):/.test(url)) url = 'turn:' + url;
+    const list = [{ urls: url, username: u, credential: pw }];
+    if (/^turn:/.test(url) && !/transport=/.test(url)) list[0].urls = [url, url + '?transport=tcp'];
+    save(list);
+  };
   box.querySelector('#relayClear')?.addEventListener('click', () => save(''));
 }
 /* ---------- people: profile card with call / WhatsApp ---------- */
