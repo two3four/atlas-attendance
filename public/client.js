@@ -270,7 +270,7 @@ function renderLogin() {
 async function logout() {
   try { const sub = await getPushSub(); if (sub) { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); } } catch {}
   try { await api('/api/logout', { method: 'POST' }); } catch {}
-  radioStop();
+  radioStop(); if (V.joined) voiceLeave();
   S.me = null; history.replaceState(null, '', location.pathname); renderLogin();
 }
 
@@ -803,7 +803,7 @@ function updateBadge(n) {
 }
 async function renderView() {
   clearInterval(S.clockTimer); clearInterval(S.chatPoll); document.body.classList.remove('in-chat');
-  document.body.dataset.tab = S.tab; document.getElementById('chatPanel')?.remove();
+  document.body.dataset.tab = S.tab; document.getElementById('chatPanel')?.remove(); setTimeout(vPaint, 0);
   if (S.stopRec) { S.stopRec(); S.stopRec = null; } // never keep the microphone on after leaving a chat
   writeHash();
   const v = document.getElementById('view');
@@ -2450,7 +2450,7 @@ function chatHeadUpdate(r) {
 function chatHeadPlace(el) {
   const pos = lsGet('chatHeadPos2', { side: 'right', y: 1 });
   const size = el.offsetWidth || 56, vh = window.innerHeight;
-  const floor = vh - size - 80 - (document.body.classList.contains('radio-on') ? 62 : 0); // stay above the tab bar (and radio bar)
+  const floor = vh - size - 80 - (document.body.classList.contains('radio-on') ? 62 : 0) - (document.body.classList.contains('voice-on') ? 62 : 0); // stay above the tab bar (and radio bar)
   el.style.top = Math.round(Math.min(floor, Math.max(70, pos.y * vh))) + 'px';
   el.style.left = pos.side === 'left' ? '8px' : `${window.innerWidth - size - 8}px`;
   el.dataset.side = pos.side;
@@ -2639,6 +2639,7 @@ async function chatList(v) {
   const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
   S.radioState = r.radio || S.radioState;
   v.innerHTML = `
+    ${S.me.role !== 'user' || (S.me.projects || []).some((a) => a.projectId === 'markups') ? '<div class="card voice-card" id="voiceCard"></div>' : ''}
     <div class="card g-radio" data-radio-strip></div>
     <div class="wa-list">
       <div class="wa-list-head"><h2>Chats</h2></div>
@@ -2653,8 +2654,145 @@ async function chatList(v) {
     <button class="wa-fab" id="newDm" aria-label="New chat"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M19.005 3.175H4.674C3.642 3.175 3 3.789 3 4.821V21.02l3.544-3.514h12.461c1.033 0 2.064-1.06 2.064-2.093V4.821c-.001-1.032-1.032-1.646-2.064-1.646zm-4.989 9.869H7.041V11.1h6.975v1.944zm3-4H7.041V7.1h9.975v1.944z"/></svg></button>`;
   v.querySelectorAll('[data-g]').forEach((li) => li.onclick = () => { S.chatGroup = li.dataset.g; renderView(); });
   paintRadioStrips();
+  const vc = v.querySelector('#voiceCard'); if (vc) voiceCardInto(vc);
   v.querySelector('#newDm').onclick = dmModal;
   chatNotifBanner(v);
+}
+/* =================================================================== */
+/* VOICE ROOM (Markups team): live talk like Discord. Phones connect    */
+/* directly (WebRTC); our server only passes the hand-shake messages.   */
+/* Sound goes out only while you speak; noise/echo removed by the phone. */
+/* =================================================================== */
+const V = { joined: false, me: null, stream: null, pcs: new Map(), audios: new Map(), people: [], muted: false, deaf: false, forced: false, timer: null, ctx: null, speaking: new Set(), talking: false };
+const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+const vapi = (p, body) => api('/api/voice/' + p, body ? { method: 'POST', body } : {});
+function vSignal(to, kind, data) { vapi('signal', { to, kind, data }).catch(() => {}); }
+function vLevel(stream, onLevel) { // calls onLevel(rms) ~20x a second
+  const src = V.ctx.createMediaStreamSource(stream); const an = V.ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+  const buf = new Float32Array(an.fftSize);
+  const t = setInterval(() => { an.getFloatTimeDomainData(buf); let sum = 0; for (const x of buf) sum += x * x; onLevel(Math.sqrt(sum / buf.length)); }, 50);
+  return () => { clearInterval(t); try { src.disconnect(); } catch {} };
+}
+function vApplyMic() { const tr = V.stream?.getAudioTracks()[0]; if (tr) tr.enabled = !V.muted && !V.forced && V.talking; }
+function vPeer(un) {
+  let pc = V.pcs.get(un); if (pc) return pc;
+  pc = new RTCPeerConnection({ iceServers: ICE });
+  V.stream.getTracks().forEach((t) => pc.addTrack(t, V.stream));
+  pc.onicecandidate = (e) => { if (e.candidate) vSignal(un, 'ice', e.candidate.toJSON()); };
+  pc.ontrack = (e) => {
+    let a = V.audios.get(un);
+    if (!a) { a = document.createElement('audio'); a.autoplay = true; a.playsInline = true; document.body.appendChild(a); V.audios.set(un, { el: a, stop: null }); a = V.audios.get(un); }
+    a.el.srcObject = e.streams[0]; a.el.muted = V.deaf; a.el.play().catch(() => {});
+    a.stop?.(); a.stop = vLevel(e.streams[0], (lv) => { const on = lv > 0.015; if (on !== V.speaking.has(un)) { on ? V.speaking.add(un) : V.speaking.delete(un); vPaint(); } });
+  };
+  pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState)) vDrop(un); vPaint(); };
+  V.pcs.set(un, pc);
+  return pc;
+}
+function vDrop(un) {
+  const pc = V.pcs.get(un); if (pc) { try { pc.close(); } catch {} V.pcs.delete(un); }
+  const a = V.audios.get(un); if (a) { a.stop?.(); a.el.remove(); V.audios.delete(un); }
+  V.speaking.delete(un);
+}
+async function vOffer(un) {
+  const pc = vPeer(un);
+  const off = await pc.createOffer(); await pc.setLocalDescription(off);
+  vSignal(un, 'offer', pc.localDescription.toJSON());
+}
+async function vHandle(sig) {
+  const data = JSON.parse(sig.data || 'null');
+  try {
+    if (sig.kind === 'offer') { vDrop(sig.from); const pc = vPeer(sig.from); await pc.setRemoteDescription(data); const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); vSignal(sig.from, 'answer', pc.localDescription.toJSON()); }
+    else if (sig.kind === 'answer') { const pc = V.pcs.get(sig.from); if (pc && pc.signalingState === 'have-local-offer') await pc.setRemoteDescription(data); }
+    else if (sig.kind === 'ice') { const pc = V.pcs.get(sig.from); if (pc && data) await pc.addIceCandidate(data).catch(() => {}); }
+    else if (sig.kind === 'bye') vDrop(sig.from);
+  } catch (e) { console.warn('voice', e); }
+}
+async function vPoll() {
+  if (!V.joined) return;
+  try {
+    const r = await vapi('poll', { muted: V.muted || V.forced });
+    V.people = r.people;
+    for (const s2 of r.signals) await vHandle(s2);
+    const others = r.people.filter((x) => x.username !== V.me).map((x) => x.username);
+    for (const un of [...V.pcs.keys()]) if (!others.includes(un)) vDrop(un);
+    // the one with the "smaller" name starts the call, so two phones never call each other at once
+    for (const un of others) if (V.me < un && (!V.pcs.has(un) || V.pcs.get(un).connectionState === 'failed')) vOffer(un).catch(() => {});
+    const mine = r.people.find((x) => x.username === V.me);
+    if (mine && mine.forceMuted !== V.forced) { V.forced = mine.forceMuted; vApplyMic(); if (V.forced) toast('🔇 You were muted by the owner/admin'); }
+    if (!mine) { V.joined = false; voiceLeave(true); return; }
+  } catch {}
+  vPaint();
+}
+async function voiceJoin() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) return toast('This browser cannot do voice. Use Chrome or Edge.', true);
+  try {
+    V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  } catch { return toast('Microphone blocked. Allow the microphone for this site and try again.', true); }
+  V.ctx = V.ctx || new (window.AudioContext || window.webkitAudioContext)(); V.ctx.resume().catch(() => {});
+  // voice activation: only send sound while you speak (noise floor is learned and ignored)
+  let floor = 0.01, last = 0;
+  // listen on a COPY of the mic: the real one is switched off while quiet, so it could not hear you start talking
+  V.vadStream = V.stream.clone();
+  V.stopMe = vLevel(V.vadStream, (lv) => {
+    floor = Math.min(0.05, lv < floor * 2 ? floor * 0.97 + lv * 0.03 : floor * 1.002);
+    const loud = lv > Math.max(0.018, floor * 2.4);
+    if (loud) last = Date.now();
+    const talk = Date.now() - last < 450;
+    if (talk !== V.talking) { V.talking = talk; vApplyMic(); talk ? V.speaking.add(V.me) : V.speaking.delete(V.me); vPaint(); }
+  });
+  const r = await vapi('join', {});
+  V.me = r.me; V.people = r.people; V.joined = true; V.muted = false; V.deaf = false; V.forced = false; V.talking = false; vApplyMic();
+  clearInterval(V.timer); V.timer = setInterval(vPoll, 1200); vPoll();
+  toast('🎧 You joined the voice room');
+  vPaint();
+}
+async function voiceLeave(silent) {
+  clearInterval(V.timer); V.timer = null;
+  for (const un of [...V.pcs.keys()]) { vSignal(un, 'bye', null); vDrop(un); }
+  V.stopMe?.(); V.stream?.getTracks().forEach((t) => t.stop()); V.vadStream?.getTracks().forEach((t) => t.stop()); V.stream = null; V.vadStream = null;
+  if (V.joined || silent === true) vapi('leave', {}).catch(() => {});
+  V.joined = false; V.speaking.clear();
+  vPaint();
+}
+window.addEventListener('pagehide', () => { if (V.joined) navigator.sendBeacon?.('/api/voice/leave', new Blob(['{}'], { type: 'application/json' })); });
+function voiceCardHTML() {
+  const ppl = V.people || [];
+  const mgr = S.me.role === 'owner' || S.me.role === 'admin';
+  return `<div class="row between"><b>🎧 Markups voice room</b><span class="small muted">${ppl.length ? `${ppl.length} in room` : 'nobody yet'}</span></div>
+    <div class="v-people">${ppl.map((x) => `<div class="v-p ${V.speaking.has(x.username) ? 'talk' : ''}">${userDp(x, 44)}<span class="small">${esc(x.username === V.me ? 'You' : x.name.split(' ')[0])}${x.muted || x.forceMuted ? ' 🔇' : ''}</span>
+      ${mgr && V.joined && x.username !== V.me ? `<button class="ghost sm" data-vforce="${esc(x.username)}" data-on="${x.forceMuted ? '0' : '1'}">${x.forceMuted ? 'Unmute' : 'Mute'}</button>` : ''}</div>`).join('') || '<span class="small muted">Join and talk with your team while you work.</span>'}</div>
+    ${V.joined ? `<div class="v-ctrl"><button class="${V.muted || V.forced ? '' : 'secondary'} sm" data-v="mute" ${V.forced ? 'disabled' : ''}>${V.muted || V.forced ? '🔇 Unmute' : '🎤 Mute'}</button>
+      <button class="${V.deaf ? '' : 'secondary'} sm" data-v="deaf">${V.deaf ? '🔈 Hear again' : '🎧 Deafen'}</button><button class="sm danger" data-v="leave">Leave</button></div>
+      <div class="small muted" style="margin-top:.3rem">Your mic only sends sound while you speak. Keep the app open on screen.</div>`
+    : '<button class="sm" data-v="join" style="margin-top:.4rem">🎧 Join voice</button>'}`;
+}
+function vPaint() {
+  document.querySelectorAll('[data-voice-card]').forEach((el) => { el.innerHTML = voiceCardHTML(); });
+  // small bar on every tab while you are in the room
+  let bar = document.getElementById('voiceBar');
+  const setOn = (on) => { if (document.body.classList.contains('voice-on') !== on) { document.body.classList.toggle('voice-on', on); const h = document.getElementById('chatHead'); if (h) chatHeadPlace(h); } };
+  if (!V.joined || (S.tab === 'chat' && !S.chatGroup)) { bar?.remove(); setOn(false); return; }
+  setOn(true);
+  if (!bar) { bar = document.createElement('div'); bar.id = 'voiceBar'; bar.className = 'voice-bar'; document.body.appendChild(bar); }
+  const talkers = V.people.filter((x) => V.speaking.has(x.username)).map((x) => (x.username === V.me ? 'You' : x.name.split(' ')[0]));
+  bar.innerHTML = `<button class="vb-main" data-v="open"><span class="${talkers.length ? 'vb-live' : ''}">🎧</span><span class="rb-txt"><b>Voice · ${V.people.length} in room</b><small>${talkers.length ? '🗣 ' + esc(talkers.join(', ')) : 'quiet'}</small></span></button>
+    <button class="rb-btn" data-v="mute" ${V.forced ? 'disabled' : ''}>${V.muted || V.forced ? '🔇' : '🎤'}</button><button class="rb-btn" data-v="leave" aria-label="Leave">📴</button>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-v], [data-vforce]'); if (!b || !S.me) return;
+  if (b.dataset.vforce) return vapi('mute', { username: b.dataset.vforce, on: b.dataset.on === '1' }).then(vPoll).catch((err) => toast(err.message, true));
+  const a = b.dataset.v;
+  if (a === 'join') return withBtn(b, voiceJoin);
+  if (a === 'leave') return voiceLeave();
+  if (a === 'mute') { V.muted = !V.muted; vApplyMic(); vapi('poll', { muted: V.muted }).catch(() => {}); return vPaint(); }
+  if (a === 'deaf') { V.deaf = !V.deaf; V.audios.forEach((x) => { x.el.muted = V.deaf; }); return vPaint(); }
+  if (a === 'open') { S.tab = 'chat'; S.chatGroup = null; S.staffUser = null; renderShell(); }
+});
+async function voiceCardInto(el) {
+  el.setAttribute('data-voice-card', ''); el.innerHTML = voiceCardHTML();
+  const refresh = async () => { if (!document.body.contains(el)) return clearInterval(t); if (!V.joined) { try { V.people = (await vapi('room')).people; vPaint(); } catch {} } };
+  const t = setInterval(refresh, 6000); refresh();
 }
 /* ---------- people: profile card with call / WhatsApp ---------- */
 async function peopleList(force) {

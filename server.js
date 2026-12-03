@@ -387,6 +387,9 @@ function getPool() {
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS presence (username TEXT PRIMARY KEY, seen_at BIGINT NOT NULL DEFAULT 0, typing_group TEXT, typing_at BIGINT NOT NULL DEFAULT 0)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS chat_receipts (username TEXT NOT NULL, group_id TEXT NOT NULL, kind CHAR(1) NOT NULL, at BIGINT NOT NULL)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_receipts_group ON chat_receipts (group_id, at)'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_people (username TEXT PRIMARY KEY, joined_at BIGINT NOT NULL, seen_at BIGINT NOT NULL, muted BOOLEAN NOT NULL DEFAULT false, force_muted BOOLEAN NOT NULL DEFAULT false)'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_signals (id BIGSERIAL PRIMARY KEY, to_user TEXT NOT NULL, from_user TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at BIGINT NOT NULL)'))
+      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS voice_signals_to ON voice_signals (to_user, id)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS notif_log_user_at ON notif_log (username, at)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
@@ -1708,6 +1711,50 @@ const presence = {
   },
 };
 const ONLINE_MS = 70000;
+/* ---------- voice room (Markups team): who is in it + WebRTC hand-shake messages between phones ---------- */
+const VOICE_ALIVE_MS = 15000;
+const voiceMem = { people: {}, signals: [], nextId: 1 };
+const voice = {
+  async upsert(un, at, muted) {
+    if (DATABASE_URL) { await chatQuery('INSERT INTO voice_people (username, joined_at, seen_at, muted) VALUES ($1,$2,$2,$3) ON CONFLICT (username) DO UPDATE SET seen_at = $2, muted = $3', [un, at, !!muted]); return; }
+    const p0 = voiceMem.people[un]; voiceMem.people[un] = { joined_at: p0?.joined_at || at, seen_at: at, muted: !!muted, force_muted: p0?.force_muted || false };
+  },
+  async rejoin(un, at) { // fresh join: reset the join time and any force-mute
+    if (DATABASE_URL) { await chatQuery('INSERT INTO voice_people (username, joined_at, seen_at) VALUES ($1,$2,$2) ON CONFLICT (username) DO UPDATE SET joined_at = $2, seen_at = $2, force_muted = false', [un, at]); await chatQuery('DELETE FROM voice_signals WHERE to_user = $1', [un]); return; }
+    voiceMem.people[un] = { joined_at: at, seen_at: at, muted: false, force_muted: false }; voiceMem.signals = voiceMem.signals.filter((x) => x.to_user !== un);
+  },
+  async leave(un) {
+    if (DATABASE_URL) { await chatQuery('DELETE FROM voice_people WHERE username = $1', [un]); await chatQuery('DELETE FROM voice_signals WHERE to_user = $1 OR from_user = $1', [un]); return; }
+    delete voiceMem.people[un]; voiceMem.signals = voiceMem.signals.filter((x) => x.to_user !== un && x.from_user !== un);
+  },
+  async list(now) {
+    if (DATABASE_URL) {
+      await chatQuery('DELETE FROM voice_people WHERE seen_at < $1', [now - VOICE_ALIVE_MS]);
+      return (await chatQuery('SELECT username, joined_at, muted, force_muted FROM voice_people ORDER BY joined_at')).rows.map((x) => ({ username: x.username, joinedAt: Number(x.joined_at), muted: x.muted, forceMuted: x.force_muted }));
+    }
+    for (const [k, v] of Object.entries(voiceMem.people)) if (v.seen_at < now - VOICE_ALIVE_MS) delete voiceMem.people[k];
+    return Object.entries(voiceMem.people).sort((a, b) => a[1].joined_at - b[1].joined_at).map(([k, v]) => ({ username: k, joinedAt: v.joined_at, muted: v.muted, forceMuted: v.force_muted }));
+  },
+  async forceMute(un, on) {
+    if (DATABASE_URL) { await chatQuery('UPDATE voice_people SET force_muted = $2 WHERE username = $1', [un, !!on]); return; }
+    if (voiceMem.people[un]) voiceMem.people[un].force_muted = !!on;
+  },
+  async send(from, to, kind, data, at) {
+    if (DATABASE_URL) { await chatQuery('INSERT INTO voice_signals (to_user, from_user, kind, data, at) VALUES ($1,$2,$3,$4,$5)', [to, from, kind, data, at]); return; }
+    voiceMem.signals.push({ id: voiceMem.nextId++, to_user: to, from_user: from, kind, data, at });
+  },
+  async take(un, now) { // my waiting hand-shake messages (and forget them)
+    if (DATABASE_URL) {
+      const r = await chatQuery('DELETE FROM voice_signals WHERE to_user = $1 RETURNING id, from_user, kind, data, at', [un]);
+      if (Math.random() < 0.05) await chatQuery('DELETE FROM voice_signals WHERE at < $1', [now - 120000]);
+      return r.rows.sort((a, b) => Number(a.id) - Number(b.id)).map((x) => ({ from: x.from_user, kind: x.kind, data: x.data }));
+    }
+    const mine = voiceMem.signals.filter((x) => x.to_user === un); voiceMem.signals = voiceMem.signals.filter((x) => x.to_user !== un);
+    return mine.map((x) => ({ from: x.from_user, kind: x.kind, data: x.data }));
+  },
+};
+/** Who may use the Markups voice room: people on Markups + owner/admin. */
+const canVoice = (u) => isManager(u) || (u.projects || []).some((a) => a.projectId === 'markups');
 const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === 'owner' && !g.direct);
 /** One company radio for everyone: who set it, and whether owner/admin locked it. */
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
@@ -1978,6 +2025,34 @@ async function api(req, res, url, body) {
     Object.assign(me, hashPassword(body.next));
     await saveDb();
     return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- Markups voice room ---------------- */
+  if (p.startsWith('/api/voice/')) {
+    if (!canVoice(me)) throw new HttpError(403, 'The voice room is for the Markups team');
+    const people = async () => (await voice.list(now)).map((x) => ({ ...x, name: displayName(x.username), photoAt: findUser(x.username)?.photoAt || null }));
+    if (p === '/api/voice/room' && m === 'GET') return send(res, 200, { people: await people() });
+    if (p === '/api/voice/join' && m === 'POST') { await voice.rejoin(me.username, now); return send(res, 200, { me: me.username, people: await people() }); }
+    if (p === '/api/voice/leave' && m === 'POST') { await voice.leave(me.username); return send(res, 200, { ok: true }); }
+    if (p === '/api/voice/poll' && m === 'POST') {
+      await voice.upsert(me.username, now, body.muted);
+      const [list, signals] = await Promise.all([people(), voice.take(me.username, now)]);
+      return send(res, 200, { people: list, signals });
+    }
+    if (p === '/api/voice/signal' && m === 'POST') {
+      const to = String(body.to || ''); const kind = String(body.kind || '');
+      if (!findUser(to) || !['offer', 'answer', 'ice', 'bye'].includes(kind)) bad('Bad signal');
+      const data = typeof body.data === 'string' ? body.data : JSON.stringify(body.data ?? null);
+      if (data.length > 20000) bad('Too large');
+      await voice.send(me.username, to, kind, data, now);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/voice/mute' && m === 'POST') { // owner/admin mutes someone (they can unmute only when allowed again)
+      if (!isManager(me)) throw new HttpError(403, 'Only owner or admin can mute others');
+      await voice.forceMute(String(body.username || ''), !!body.on);
+      return send(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'Not found');
   }
 
   /* ---------------- outside messages (job tracker) settings – owner only ---------------- */
@@ -3205,7 +3280,7 @@ async function handle(req, res) {
       }
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
       // sending a chat message / marking read skips the big lock (see chatPatch) -> the ✓ comes back faster
-      const light = !isHook && req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
+      const light = !isHook && req.method === 'POST' && url.pathname.startsWith('/api/voice/') || !isHook && req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
       if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body));
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);
