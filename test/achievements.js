@@ -33,14 +33,14 @@ const app = require('../server.js');
   const ms = Date.now() - t0;
   assert.equal(r.status, 200);
   const me = r.d.me;
-  assert.equal(me.badges.length, 1, 'staff start with ONE badge: their best'); assert.equal(me.badges[0].id, 'c300');
+  assert.equal(me.badges.length, 0, 'everyone starts with zero badges');
   assert.equal(me.waiting, undefined, 'staff never see waiting badges');
   const earnedOf = async (un) => { const so0 = (await call('sidd', 'GET', '/api/owner/shoutouts')).d; return [...so0.pending, ...so0.done].filter((x) => x.username === un).map((x) => x.badge.id); };
   const ids = await earnedOf('usman');
   assert.equal(me.streak, days, 'every working day on target');
   for (const id of ['first_target', 'fire5', 'fire10', 'fire20', 'over150', 'pb', 'c100', 'c200', 'c300', 'teamgoal', 'star']) assert.ok(ids.includes(id), 'has ' + id);
   assert.ok(!ids.includes('ontime') && !ids.includes('teamplayer'), 'no attendance / shared work -> not earned');
-  assert.equal(me.bestDay, 16); assert.ok(me.newest);
+  assert.equal(me.bestDay, 16); assert.equal(me.newest, null);
   assert.ok(!r.d.board.some((x) => x.username === 'gull'), 'people without a project are not on the board'); assert.equal(r.d.catalog.length, 17);
   // a missed day breaks the streak
   db.work[`usman|markups|${addDays(today, -1)}`] = 2;
@@ -96,11 +96,15 @@ const app = require('../server.js');
   assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'gull', badgeId: 'fire10', action: 'give' })).status, 400, 'already given');
   // give quietly, and skip
   assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'fire20', action: 'give' })).status, 200);
-  assert.equal((await call('usman', 'GET', '/api/achievements')).d.me.badges.length, 2);
+  assert.equal((await call('usman', 'GET', '/api/achievements')).d.me.badges.length, 1, 'only the one Sidd gave');
   assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'pb', action: 'skip' })).status, 200);
   so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
   assert.ok(!so.pending.some((x) => x.username === 'usman' && ['fire20', 'pb'].includes(x.badge.id)), 'given / skipped leave the list');
   assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'teamplayer', action: 'post' })).status, 400, 'only earned badges');
+  // old "best badge" given automatically at the start is taken away again
+  const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
+  st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };
+  assert.deepEqual(app.migrate(st).awardedBadges.usman.map((x) => x.id), ['fire20']);
   srv.close();
   console.log(`Achievement tests passed ✔ (${ms} ms)`);
 })().catch((e) => { console.error(e); process.exit(1); });

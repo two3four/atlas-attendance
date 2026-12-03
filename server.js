@@ -247,6 +247,10 @@ function migrate(state) {
   }
   // One-time change requested by the company: Markups team target 350 -> 300
   // Markups: team MONTHLY target 350 (was blank, so it came from the daily target: 5/day x 23 days x 3 = 345)
+  if (!state.badgesZeroStart) {
+    for (const [un, list] of Object.entries(state.awardedBadges || {})) if (Array.isArray(list)) state.awardedBadges[un] = list.filter((x) => x.by !== 'start');
+    state.badgesZeroStart = true;
+  }
   if (!state.markupsStretch550 && process.env.SKIP_COMPANY_DATA !== '1') {
     const mk = state.projects.find((p) => p.id === 'markups');
     if (mk && mk.stretchMonthlyTarget == null) mk.stretchMonthlyTarget = 550; // 350 is the minimum; 550 is the hidden goal
@@ -1475,18 +1479,15 @@ async function postToAgm(me, text, aboutUser, now) {
 const badgeText = (name, b) => `🏅 Congratulations ${name}! 🎉\n${b.icon} ${b.name} — ${b.how}.\nShabash, keep it up! 👏`;
 /** The company-wide group chat ("AGM Group"). */
 const agmGroup = () => db.chatGroups.find((g) => !g.direct && /^\s*agm\b/i.test(g.name || ''));
-/* Badges the owner has given. Until he has decided anything for a person, they get ONE badge: their best one. */
-const BADGE_RANK = ['c300', 'fire20', 'c200', 'star', 'fire10', 'teamgold', 'c100', 'fire5', 'teamgoal', 'over150', 'pb', 'ontime', 'ontime10', 'teamplayer', 'multitask', 'first_target', 'contributor'];
+/* Badges the owner has given. Everyone starts with none: every badge waits for the owner's approval. */
 function awardedFor(un, earned) {
   const list = db.awardedBadges && db.awardedBadges[un];
-  if (Array.isArray(list)) return list;
-  const best = BADGE_RANK.map((id) => earned.find((b) => b.id === id)).find(Boolean);
-  return best ? [{ id: best.id, at: best.at, by: 'start' }] : [];
+  void earned;
+  return Array.isArray(list) ? list : [];
 }
-/** Save the "one badge each" starting point the first time anything about badges is written. */
 function ensureBadgeInit(all) {
   if (!db.awardedBadges || typeof db.awardedBadges !== 'object') db.awardedBadges = {};
-  for (const o of Object.values(all)) if (!Array.isArray(db.awardedBadges[o.username])) db.awardedBadges[o.username] = o.badges.map((b) => ({ id: b.id, at: b.at, by: 'start' }));
+  for (const o of Object.values(all)) if (!Array.isArray(db.awardedBadges[o.username])) db.awardedBadges[o.username] = [];
 }
 const nextMonth = (mo) => { const [y, m] = mo.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`; };
 /** After counts change: tell people about badges they just earned (first run only remembers, no flood). */
