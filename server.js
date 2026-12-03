@@ -2031,8 +2031,22 @@ async function api(req, res, url, body) {
   if (p.startsWith('/api/voice/')) {
     if (!canVoice(me)) throw new HttpError(403, 'The voice room is for the Markups team');
     const people = async () => (await voice.list(now)).map((x) => ({ ...x, name: displayName(x.username), photoAt: findUser(x.username)?.photoAt || null }));
-    if (p === '/api/voice/room' && m === 'GET') return send(res, 200, { people: await people() });
-    if (p === '/api/voice/join' && m === 'POST') { await voice.rejoin(me.username, now); return send(res, 200, { me: me.username, people: await people() }); }
+    const iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }, ...(Array.isArray(db.voiceRelay) ? db.voiceRelay : [])];
+    if (p === '/api/voice/room' && m === 'GET') return send(res, 200, { people: await people(), relay: Array.isArray(db.voiceRelay) && db.voiceRelay.length > 0 });
+    if (p === '/api/voice/join' && m === 'POST') { await voice.rejoin(me.username, now); return send(res, 200, { me: me.username, people: await people(), iceServers }); }
+    if (p === '/api/voice/relay' && (m === 'GET' || m === 'PUT')) { // owner: relay (TURN) servers so phones on different networks can connect
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      if (m === 'PUT') {
+        let list = body.servers;
+        if (typeof list === 'string') { const t = list.trim(); if (!t) list = []; else { try { list = JSON.parse(t.replace(/^[^[{]*/, '').replace(/;\s*$/, '')); } catch { bad('Paste the iceServers list exactly as the relay website shows it'); } } }
+        if (list && !Array.isArray(list)) list = list.iceServers || [list];
+        if (!Array.isArray(list) || list.length > 10) bad('Bad list');
+        db.voiceRelay = list.map((x) => ({ urls: x.urls, ...(x.username ? { username: String(x.username) } : {}), ...(x.credential ? { credential: String(x.credential) } : {}) }))
+          .filter((x) => (Array.isArray(x.urls) ? x.urls : [x.urls]).every((u) => /^(turns?|stun):[^\s]{3,200}$/.test(String(u))));
+        await saveDb();
+      }
+      return send(res, 200, { servers: db.voiceRelay || [] });
+    }
     if (p === '/api/voice/leave' && m === 'POST') { await voice.leave(me.username); return send(res, 200, { ok: true }); }
     if (p === '/api/voice/poll' && m === 'POST') {
       await voice.upsert(me.username, now, body.muted);

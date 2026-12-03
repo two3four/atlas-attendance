@@ -738,3 +738,4 @@ body.radio-on .voice-bar { bottom: calc(8.4rem + env(safe-area-inset-bottom)); }
 .vb-live { animation: rbPulse 1s ease-in-out infinite; display: inline-block; }
 @media (prefers-reduced-motion: reduce) { .vb-live { animation: none; } }
 body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); }
+.v-st { font-size: .65rem; color: var(--muted); white-space: nowrap; } .v-st.ok { color: #1f8a4c; } .v-st.bad { color: var(--bad); }

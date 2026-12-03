@@ -63,6 +63,12 @@ const app = require('../server.js');
   assert.equal((await call('usman', 'POST', '/api/voice/poll', {})).d.people.find((x) => x.username === 'usman').forceMuted, true);
   await call('gull', 'POST', '/api/voice/leave', {});
   assert.deepEqual((await call('usman', 'POST', '/api/voice/poll', {})).d.people.map((x) => x.username), ['usman']);
+  // relay (TURN) servers: owner pastes the list; phones get it when they join
+  assert.equal((await call('admin', 'PUT', '/api/voice/relay', { servers: '[]' })).status, 403);
+  const paste = 'var iceServers = [{"urls":"stun:stun.relay.metered.ca:80"},{"urls":"turn:global.relay.metered.ca:80","username":"u1","credential":"c1"}];';
+  assert.equal((await call('sidd', 'PUT', '/api/voice/relay', { servers: paste })).d.servers.length, 2, 'pasted snippet understood');
+  assert.ok((await call('gull', 'POST', '/api/voice/join', {})).d.iceServers.some((x) => String(x.urls).startsWith('turn:')), 'phones get the relay');
+  assert.equal((await call('sidd', 'PUT', '/api/voice/relay', { servers: 'nonsense' })).status, 400);
   app.db.users.find((u) => u.username === 'usman').projects = [];
   assert.equal((await call('usman', 'GET', '/api/voice/room')).status, 403, 'not on Markups -> no voice room');
   srv.close();
