@@ -2138,8 +2138,8 @@ async function api(req, res, url, body) {
     const g = db.chatGroups.find((x) => x.id === body.groupId); if (!g) bad('Unknown chat');
     const sum = await jobSummary(g.id, body.date, now);
     if (!sum.people.length) bad('No markups in this shift yet');
-    const text = String(body.text || '').trim().slice(0, 2000) || `📋 Today's markups\n${sum.people.map((x) => `${x.name} – ${x.count}`).join('\n')}${sum.people.length > 1 ? `\nTotal – ${sum.total}` : ''}\nShabash, keep it up! 👏`;
-    const who = sum.people.length === 1 ? db.users.find((u) => u.active !== false && u.name.toLowerCase() === sum.people[0].name.toLowerCase())?.username : null;
+    const text = String(body.text || '').trim().slice(0, 2000) || `📋 Team markups today – ${sum.total}\nShabash team, keep it up! 👏`;
+    const who = null; // it is the team's total – no single person is named
     const ag = await postToAgm(me, text, who, now);
     await saveDb();
     return send(res, 200, { ok: true, group: ag.name, text });

@@ -40,7 +40,7 @@ const app = require('../server.js');
   assert.ok(pg0); assert.equal((await call('sidd', 'GET', `/api/chat/groups/${pg0.id}/jobs`)).d.people[0].count, 1);
   // Sidd approves -> today's total goes public in the AGM Group
   const ap = await call('sidd', 'POST', '/api/owner/jobs-post', { groupId: pg0.id });
-  assert.equal(ap.status, 200); assert.match(ap.d.text, /Today's markups\nRaheel – 1/);
+  assert.equal(ap.status, 200); assert.match(ap.d.text, /Team markups today – 1/);
   assert.equal((await call('admin', 'POST', '/api/owner/jobs-post', { groupId: pg0.id })).status, 403);
   h = (await call('sidd', 'POST', '/api/owner/hook', { action: 'public' })).d; assert.equal(h.mode, 'public');
   // a real message from the allowed site

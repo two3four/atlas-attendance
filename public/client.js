@@ -3298,9 +3298,9 @@ async function chatRoom(v) {
       const r = await api(`/api/chat/groups/${gid}/jobs`);
       const hidden = msgs.filter((x) => x.author === 'jobbot' && workDay(x.at) !== todayK()).length;
       jobSum.classList.remove('hidden');
-      jobSum.innerHTML = `<button type="button" class="js-head" data-jobs="toggle"><span>📋 <b>Today's markups:</b> ${r.people.length ? r.people.map((p) => `${esc(p.name)} <b>${p.count}</b>`).join(' · ') : 'none yet'}</span><span class="small muted">${jobOpen ? '▲' : '▼'}</span></button>
+      jobSum.innerHTML = `<button type="button" class="js-head" data-jobs="toggle" title="Tap for the list (duplicates are not counted)"><span>📋 <b>Team markups today: ${r.total}</b></span><span class="small muted">${jobOpen ? '▲' : '▼'}</span></button>
         ${isOwner() && g.jobsPrivate && r.people.length ? '<button type="button" class="sm" data-jobs="post" style="margin:.2rem 0 .3rem">📣 Approve &amp; post to AGM Group</button>' : ''}
-        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count} markups</b> (duplicates not counted)<ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No markups yet today.</div>'}</div>` : ''}
+        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count}</b><ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No markups yet today.</div>'}</div>` : ''}
         ${hidden ? `<button type="button" class="ghost sm" data-jobs="old" style="padding:0 .2rem">${showOldJobs ? 'Hide older job messages' : `Show older job messages (${hidden})`}</button>` : ''}`;
     } catch {}
   };
@@ -3312,7 +3312,7 @@ async function chatRoom(v) {
   });
   const jobsPostModal = async () => {
     const r = await api(`/api/chat/groups/${gid}/jobs`);
-    const def = `📋 Today's markups\n${r.people.map((x) => `${x.name} – ${x.count}`).join('\n')}${r.people.length > 1 ? `\nTotal – ${r.total}` : ''}\nShabash, keep it up! 👏`;
+    const def = `📋 Team markups today – ${r.total}\nShabash team, keep it up! 👏`;
     openModal(`<h2>📣 Post to AGM Group</h2><p class="small muted">Everyone sees this in the AGM Group. You can change the text first.</p>
       <textarea id="jpTxt" rows="5" maxlength="2000">${esc(def)}</textarea>
       <div class="grid" style="margin-top:.6rem"><button id="jpGo">✅ Approve &amp; post</button><button class="secondary" id="jpX">Cancel</button></div>`, (m) => {
