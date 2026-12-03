@@ -32,7 +32,11 @@ const app = require('../server.js');
   const r = await call('usman', 'GET', '/api/achievements');
   const ms = Date.now() - t0;
   assert.equal(r.status, 200);
-  const me = r.d.me; const ids = me.badges.map((b) => b.id);
+  const me = r.d.me;
+  assert.equal(me.badges.length, 1, 'staff start with ONE badge: their best'); assert.equal(me.badges[0].id, 'c300');
+  assert.equal(me.waiting, undefined, 'staff never see waiting badges');
+  const earnedOf = async (un) => { const so0 = (await call('sidd', 'GET', '/api/owner/shoutouts')).d; return [...so0.pending, ...so0.done].filter((x) => x.username === un).map((x) => x.badge.id); };
+  const ids = await earnedOf('usman');
   assert.equal(me.streak, days, 'every working day on target');
   for (const id of ['first_target', 'fire5', 'fire10', 'fire20', 'over150', 'pb', 'c100', 'c200', 'c300', 'teamgoal', 'star']) assert.ok(ids.includes(id), 'has ' + id);
   assert.ok(!ids.includes('ontime') && !ids.includes('teamplayer'), 'no attendance / shared work -> not earned');
@@ -51,7 +55,7 @@ const app = require('../server.js');
   for (let n = 1; n <= 6; n++) db.work[`gull|${pr.id}|${addDays(today, -n)}`] = 3;
   const g = (await call('gull', 'GET', '/api/achievements')).d.me;
   assert.ok(g.streak >= 6, 'streak from days with work: ' + g.streak);
-  const gids = g.badges.map((b) => b.id);
+  const gids = await earnedOf('gull');
   for (const id of ['contributor', 'first_target', 'fire5']) assert.ok(gids.includes(id), 'gull has ' + id);
   db.work[`gull|${pr.id}|${addDays(today, -1)}`] = 0; // a working day with nothing done breaks it
   assert.equal((await call('gull', 'GET', '/api/achievements')).d.me.streak, 0);
@@ -72,25 +76,31 @@ const app = require('../server.js');
   assert.ok((await call('sidd', 'GET', '/api/owner/notifications')).d.list.find((x) => x.id === n.id).postedAt, 'marked as posted');
   const sh2 = await call('sidd', 'POST', `/api/owner/notifications/${n.id}/share`, {});
   assert.equal(sh2.d.groupId, sh.d.groupId, 'the same AGM Group is reused');
-  // badge shout-outs: a NEW badge waits for the owner; approving posts it in the AGM Group
-  await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'gull', projectId: pr.id, done: 0 }] }); // first run: remembers quietly
-  assert.equal((await call('sidd', 'GET', '/api/owner/shoutouts')).d.pending.length, 0, 'no flood for old badges');
+  // badges under the owner's approval
+  await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'gull', projectId: pr.id, done: 0 }] }); // saves "one badge each"
+  let so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
+  assert.ok(so.pending.some((x) => x.username === 'usman' && x.badge.id === 'fire20'), 'the rest of usman\'s badges wait for approval');
+  assert.equal((await call('admin', 'GET', '/api/owner/shoutouts')).status, 403, 'owner only');
   for (let n = 1; n <= 12; n++) db.work[`gull|${pr.id}|${addDays(today, -n)}`] = 3; // 12 days in a row -> Blazing (10)
   await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'gull', projectId: pr.id, done: 4 }] });
-  const so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
+  so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
   const blaze = so.pending.find((x) => x.username === 'gull' && x.badge.id === 'fire10');
   assert.ok(blaze, 'Blazing waits for approval'); assert.match(blaze.text, /Congratulations Gull/);
-  assert.equal((await call('admin', 'GET', '/api/owner/shoutouts')).status, 403, 'owner only');
-  const ap = await call('sidd', 'POST', '/api/owner/shoutouts/' + blaze.id, { action: 'post' });
+  assert.ok(!(await call('gull', 'GET', '/api/achievements')).d.me.badges.some((b) => b.id === 'fire10'), 'gull does not see it yet');
+  // give + post
+  const ap = await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'gull', badgeId: 'fire10', action: 'post' });
   assert.equal(ap.status, 200);
+  assert.ok((await call('gull', 'GET', '/api/achievements')).d.me.badges.some((b) => b.id === 'fire10'), 'now gull has it');
   const agm = (await call('usman', 'GET', `/api/chat/groups/${ap.d.groupId}/messages`)).d.messages.pop();
   assert.match(agm.text, /Congratulations Gull/); assert.deepEqual(agm.mentions, ['gull']);
-  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/' + blaze.id, { action: 'post' })).status, 400, 'not twice');
-  const other = so.pending.find((x) => x.id !== blaze.id);
-  if (other) assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/' + other.id, { action: 'skip' })).status, 200);
-  // share an older badge straight from the profile
-  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/new', { username: 'usman', badgeId: 'c100', action: 'post' })).status, 200);
-  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts/new', { username: 'usman', badgeId: 'teamplayer', action: 'post' })).status, 400, 'only earned badges');
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'gull', badgeId: 'fire10', action: 'give' })).status, 400, 'already given');
+  // give quietly, and skip
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'fire20', action: 'give' })).status, 200);
+  assert.equal((await call('usman', 'GET', '/api/achievements')).d.me.badges.length, 2);
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'pb', action: 'skip' })).status, 200);
+  so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
+  assert.ok(!so.pending.some((x) => x.username === 'usman' && ['fire20', 'pb'].includes(x.badge.id)), 'given / skipped leave the list');
+  assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'teamplayer', action: 'post' })).status, 400, 'only earned badges');
   srv.close();
   console.log(`Achievement tests passed ✔ (${ms} ms)`);
 })().catch((e) => { console.error(e); process.exit(1); });

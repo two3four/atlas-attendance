@@ -2542,7 +2542,7 @@ async function personModal(username) {
       box.querySelectorAll('[data-sharebadge]').forEach((bt) => bt.onclick = () => {
         const b = a.badges.find((y) => y.id === bt.dataset.sharebadge);
         shareBadgeModal({ title: `${p.name} – ${b.name}`, text: `🏅 Congratulations ${p.name}! 🎉\n${b.icon} ${b.name} — ${b.how}.\nShabash, keep it up! 👏`, agm: null,
-          go: (text) => api('/api/owner/shoutouts/new', { method: 'POST', body: { username: p.username, badgeId: b.id, action: 'post', text } }) });
+          go: (text) => api('/api/owner/shoutouts', { method: 'POST', body: { username: p.username, badgeId: b.id, action: 'post', text } }) });
       });
     }).catch(() => {});
     m.querySelector('#pmDm')?.addEventListener('click', (e) => withBtn(e.target, async () => {
@@ -2680,19 +2680,24 @@ function shareBadgeModal({ title, text, agm, go }) {
 async function shoutoutsCard(box, { onlyPending = false } = {}) {
   let r; try { r = await api('/api/owner/shoutouts'); } catch { return; }
   if (onlyPending && !r.pending.length) { box.innerHTML = ''; return; }
+  const key = (x) => `${x.username}|${x.badge.id}`;
   const row = (x, pend) => `<li>${userDp({ username: x.username, name: x.name, photoAt: x.photoAt }, 42)}
-    <div class="so-mid"><b>${esc(x.name)}</b> earned <b>${x.badge.icon} ${esc(x.badge.name)}</b><div class="small muted">${esc(x.badge.how)} · ${esc(chatTime(x.at))}</div></div>
-    ${pend ? `<div class="so-btns"><button class="sm" data-soapprove="${esc(x.id)}">✅ Approve</button><button class="ghost sm" data-soskip="${esc(x.id)}">Skip</button></div>`
-      : `<span class="small ${x.status === 'posted' ? 'ok-t' : 'muted'}">${x.status === 'posted' ? '✅ posted' : 'skipped'}</span>`}</li>`;
-  box.innerHTML = `<div class="card so-card"><div class="row between"><h2 style="margin:0">🏅 Badges to share</h2>${r.pending.length ? `<span class="wa-badge">${r.pending.length}</span>` : ''}</div>
-    <div class="small muted" style="margin:.2rem 0 .5rem">When someone earns a badge it waits here. Approve it to congratulate them in <b>${esc(r.agm || 'AGM Group')}</b> so everyone sees it 👏</div>
+    <div class="so-mid"><b>${esc(x.name)}</b> ${pend ? 'earned' : 'has'} <b>${x.badge.icon} ${esc(x.badge.name)}</b><div class="small muted">${esc(x.badge.how)}</div></div>
+    ${pend ? `<div class="so-btns"><button class="sm" data-sopost="${esc(key(x))}">📣 Give &amp; post</button><button class="secondary sm" data-sogive="${esc(key(x))}">🏅 Give</button><button class="ghost sm" data-soskip="${esc(key(x))}">Skip</button></div>`
+      : x.posted ? '<span class="small ok-t">✅ posted</span>' : `<button class="ghost sm" data-sopost="${esc(key(x))}">📣 Post</button>`}</li>`;
+  box.innerHTML = `<div class="card so-card"><div class="row between"><h2 style="margin:0">🏅 Badges waiting for you</h2>${r.pending.length ? `<span class="wa-badge">${r.pending.length}</span>` : ''}</div>
+    <div class="small muted" style="margin:.2rem 0 .5rem">Staff only see a badge after you give it. <b>🏅 Give</b> = they get it quietly · <b>📣 Give &amp; post</b> = they get it and everyone is told in <b>${esc(r.agm || 'AGM Group')}</b> 👏</div>
     ${r.pending.length ? `<ul class="so-list">${r.pending.map((x) => row(x, true)).join('')}</ul>` : '<p class="muted small">Nothing waiting right now.</p>'}
-    ${!onlyPending && r.done.length ? `<details style="margin-top:.4rem"><summary class="small">Earlier (${r.done.length})</summary><ul class="so-list">${r.done.map((x) => row(x, false)).join('')}</ul></details>` : ''}</div>`;
-  box.querySelectorAll('[data-soapprove]').forEach((b) => b.onclick = () => {
-    const x = r.pending.find((y) => y.id === b.dataset.soapprove);
-    shareBadgeModal({ title: `${x.name} – ${x.badge.name}`, text: x.text, agm: r.agm, go: async (text) => { const res = await api('/api/owner/shoutouts/' + x.id, { method: 'POST', body: { action: 'post', text } }); shoutoutsCard(box, { onlyPending }); return res; } });
+    ${!onlyPending && r.done.length ? `<details style="margin-top:.4rem"><summary class="small">Badges already given (${r.done.length})</summary><ul class="so-list">${r.done.map((x) => row(x, false)).join('')}</ul></details>` : ''}</div>`;
+  const find = (k) => [...r.pending, ...r.done].find((x) => key(x) === k);
+  const send = (x, action, text) => api('/api/owner/shoutouts', { method: 'POST', body: { username: x.username, badgeId: x.badge.id, action, text } });
+  box.querySelectorAll('[data-sopost]').forEach((b) => b.onclick = () => {
+    const x = find(b.dataset.sopost);
+    shareBadgeModal({ title: `${x.name} – ${x.badge.name}`, text: x.text || `🏅 Congratulations ${x.name}! 🎉\n${x.badge.icon} ${x.badge.name} — ${x.badge.how}.\nShabash, keep it up! 👏`, agm: r.agm,
+      go: async (text) => { const res = await send(x, 'post', text); shoutoutsCard(box, { onlyPending }); return res; } });
   });
-  box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/owner/shoutouts/' + b.dataset.soskip, { method: 'POST', body: { action: 'skip' } }); shoutoutsCard(box, { onlyPending }); }));
+  box.querySelectorAll('[data-sogive]').forEach((b) => b.onclick = () => withBtn(b, async () => { const x = find(b.dataset.sogive); await send(x, 'give'); toast(`${x.badge.icon} Given to ${x.name}`); shoutoutsCard(box, { onlyPending }); }));
+  box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await send(find(b.dataset.soskip), 'skip'); shoutoutsCard(box, { onlyPending }); }));
 }
 /* ---------- notification log (owner only): who got what, and "post to AGM Group" ---------- */
 async function notifLogCard(box, username, name) {
