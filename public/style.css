@@ -651,3 +651,31 @@ body.in-chat .composer { bottom: 0; background: transparent; border-top: 0; padd
 .bar.stretch { position: relative; height: 10px; border-radius: 999px; background: #ece7d8; margin: .4rem 0 .3rem; overflow: visible; }
 .bar.stretch i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0f6b5c, #e0a400); }
 .bar.stretch .min-mark { position: absolute; top: -4px; width: 2px; height: 18px; background: var(--text); }
+
+/* achievements */
+.cheer { background: linear-gradient(135deg, #e9f8f1, #fff6df); border: 1px solid #d8eee6; }
+.cheer-head { font-size: 1.02rem; line-height: 1.4; }
+.cheer-line { margin-top: .45rem; font-size: .92rem; }
+.ach-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .55rem; }
+.ach-chip { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: .15rem .6rem; font-size: .8rem; white-space: nowrap; }
+.ach-chip.hot { border-color: #f5b48a; background: #fff3ea; }
+.ach-chip.badge-new { border-color: #e0b84a; background: #fff8e1; font-weight: 600; }
+.board { list-style: none; margin: 0; padding: 0; }
+.board li { display: flex; gap: .65rem; align-items: center; padding: .55rem 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.board li:last-child { border-bottom: 0; }
+.board .b-mid { flex: 1; min-width: 0; }
+.board .b-num { font-variant-numeric: tabular-nums; }
+.board .hot { color: #d9480f; font-weight: 600; }
+.b-badges { display: flex; gap: 1px; }
+.mini-badge { font-size: .95rem; }
+.ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .5rem; }
+.ach { border: 1px solid var(--line); border-radius: 12px; padding: .6rem; text-align: center; }
+.ach.on { background: #fffaf0; border-color: #ecd28a; }
+.ach.off { opacity: .55; }
+.ach.off .ach-ico { filter: grayscale(1); }
+.ach-ico { font-size: 1.7rem; line-height: 1.2; }
+.ach b { display: block; font-size: .88rem; margin-top: .15rem; }
+.pm-ach { margin-top: .7rem; text-align: center; }
+.pm-badges { display: flex; flex-wrap: wrap; gap: .3rem; justify-content: center; margin-top: .5rem; }
+.pm-badge { background: #fff8e1; border: 1px solid #ecd28a; border-radius: 999px; padding: .1rem .55rem; font-size: .78rem; }
+.confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 90; }

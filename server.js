@@ -591,7 +591,12 @@ function monthWorkDays(u, month, a) {
 }
 /** What the TEAM still needs this month as of the start of `ref`, and everyone's remaining normal targets from `ref` on.
  *  Team still needed = sum of members' monthly targets - everything done before `ref` (admin included when counted). */
+let planMemo = null;
 function teamPlan(pid, ref) {
+  if (planMemo) { const k = pid + '|' + ref; if (!planMemo.has(k)) { planMemo.set(k, null); planMemo.set(k, teamPlanCalc(pid, ref)); } return planMemo.get(k); }
+  return teamPlanCalc(pid, ref);
+}
+function teamPlanCalc(pid, ref) {
   const p = projectById(pid);
   const month = ref.slice(0, 7), refDay = Number(ref.slice(8, 10)), days = daysInMonth(month);
   let total = 0, doneBefore = 0, weight = 0;
@@ -1273,6 +1278,134 @@ const chatStore = {
   },
 };
 // private (1-to-1) chats are only for the two people in them – not even the owner sees them
+/* ------------------------------------------------------------------ */
+/* Achievements: streaks, badges and an encouraging summary per staff   */
+/* member. Worked out from the saved numbers every time (nothing extra  */
+/* to keep in sync); only "already told them" badge ids are stored.     */
+/* ------------------------------------------------------------------ */
+const BADGES = [
+  { id: 'first_target', icon: '🎯', name: 'Target Hitter', how: 'Hit your daily target for the first time' },
+  { id: 'fire5', icon: '🔥', name: 'On Fire', how: '5 working days in a row on target' },
+  { id: 'fire10', icon: '🔥🔥', name: 'Blazing', how: '10 working days in a row on target' },
+  { id: 'fire20', icon: '🔥🔥🔥', name: 'Unstoppable', how: '20 working days in a row on target' },
+  { id: 'over150', icon: '🚀', name: 'Overachiever', how: '150% of your daily target in one day' },
+  { id: 'pb', icon: '🏆', name: 'Personal Best', how: 'Beat your own best day' },
+  { id: 'c100', icon: '💯', name: 'Century', how: '100 done in one month' },
+  { id: 'c200', icon: '💎', name: 'Double Century', how: '200 done in one month' },
+  { id: 'c300', icon: '👑', name: 'Triple Century', how: '300 done in one month' },
+  { id: 'ontime10', icon: '🕘', name: 'Punctual', how: '10 shifts in a row on time' },
+  { id: 'ontime', icon: '⏰', name: 'Always On Time', how: 'A full month with no late' },
+  { id: 'teamplayer', icon: '🤝', name: 'Team Player', how: 'Most shared work in a month' },
+  { id: 'star', icon: '⭐', name: 'Star of the Month', how: "Biggest share of the team's work in a month" },
+  { id: 'teamgoal', icon: '🎊', name: 'Team Goal', how: 'Your team reached its monthly target' },
+  { id: 'teamgold', icon: '🥇', name: 'Golden Team', how: 'Your team went far beyond its target' },
+];
+const ACH_DAYS = 120; // look back this far
+function achievementsAll(now = Date.now()) {
+  planMemo = new Map();
+  try {
+    const today = todayStr(now), curMonth = today.slice(0, 7);
+    let from = addDays(today, -ACH_DAYS); if (db.settings.startDate && from < db.settings.startDate) from = db.settings.startDate;
+    const staff = db.users.filter((u) => u.role === 'user' && u.active !== false);
+    const out = {}, monthTotals = {}; // month -> { username: { done, shared } }
+    for (const u of staff) {
+      const earned = {}; const earn = (id, date) => { if (!earned[id]) earned[id] = date; };
+      const as = userAssignments(u);
+      let streak = 0, bestStreak = 0, bestDay = 0, workDays = 0, todayDone = 0, todayTarget = 0;
+      const months = {};
+      for (let d = from; d <= today; d = addDays(d, 1)) {
+        let target = 0, done = 0, shared = 0;
+        for (const a of as) { target += dailyTargetFor(u, a, d); done += doneFor(u.username, a.projectId, d) || 0; shared += sharedShare(u.username, a.projectId, d); }
+        const mo = d.slice(0, 7); const mt = (months[mo] = months[mo] || { done: 0, shared: 0 });
+        mt.done += done; mt.shared += shared;
+        if (d === today) { todayDone = done; todayTarget = target; }
+        if (target <= 0) continue; // off day / leave / not on a project: does not break a streak
+        const hit = done >= target;
+        if (d === today && !hit) continue; // today is not over yet
+        workDays++;
+        if (hit) { streak++; earn('first_target', d); } else streak = 0;
+        bestStreak = Math.max(bestStreak, streak);
+        if (streak >= 5) earn('fire5', d); if (streak >= 10) earn('fire10', d); if (streak >= 20) earn('fire20', d);
+        if (done >= 1.5 * target) earn('over150', d);
+        if (workDays > 3 && bestDay > 0 && done > bestDay) earn('pb', d);
+        bestDay = Math.max(bestDay, done);
+      }
+      for (const [mo, t] of Object.entries(months)) {
+        t.done = Math.round(t.done * 100) / 100;
+        if (t.done >= 100) earn('c100', mo); if (t.done >= 200) earn('c200', mo); if (t.done >= 300) earn('c300', mo);
+        (monthTotals[mo] = monthTotals[mo] || {})[u.username] = t;
+      }
+      // on time: punched in without being late, shift after shift
+      let ontime = 0, bestOntime = 0;
+      if (!noRules(u)) {
+        for (let mo = from.slice(0, 7); mo <= curMonth; mo = nextMonth(mo)) {
+          const cm = computeMonth(u, mo, now);
+          for (const day of cm.days) {
+            if (day.date < from || day.date > today) continue;
+            if (day.status === 'present') { ontime++; if (ontime >= 10) earn('ontime10', day.date); }
+            else if (['late', 'absent', 'halfday'].includes(day.status)) ontime = 0;
+            bestOntime = Math.max(bestOntime, ontime);
+          }
+          if (mo < curMonth && cm.totals.present >= 5 && !cm.totals.lates && !cm.totals.absents) earn('ontime', mo);
+        }
+      }
+      // team goals: the team reached its month target (and went far beyond it) in a month this person helped
+      for (const a of as) {
+        const pr = projectById(a.projectId); if (!pr) continue;
+        for (let mo = from.slice(0, 7); mo <= curMonth; mo = nextMonth(mo)) {
+          const members = projectMembers(pr.id); let teamDone = 0, mine = 0, minT = 0;
+          for (const m of members) {
+            const ma = m.projects.find((x) => x.projectId === pr.id); minT += monthlyTargetFor(m, ma, mo);
+            for (let i = 1; i <= daysInMonth(mo); i++) { const v = doneFor(m.username, pr.id, `${mo}-${pad(i)}`) || 0; teamDone += v; if (m.username === u.username) mine += v; }
+          }
+          if (pr.includeAdmin) teamDone += adminMonthDone(pr.id, mo);
+          if (pr.teamMonthlyTarget != null) minT = pr.teamMonthlyTarget;
+          if (!mine || !minT) continue;
+          if (teamDone >= minT) earn('teamgoal', mo);
+          if (teamDone >= (pr.stretchMonthlyTarget || minT * 1.5)) earn('teamgold', mo);
+        }
+      }
+      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
+    }
+    // star of the month / team player: finished months only (the current one is shown as "leading")
+    for (const [mo, per] of Object.entries(monthTotals)) {
+      const list = Object.entries(per);
+      const total = list.reduce((x, [, t]) => x + t.done, 0);
+      const top = list.filter(([, t]) => t.done > 0).sort((a, b) => b[1].done - a[1].done)[0];
+      const topShared = list.filter(([, t]) => t.shared > 0).sort((a, b) => b[1].shared - a[1].shared)[0];
+      if (mo < curMonth) {
+        if (top) out[top[0]].earned.star = out[top[0]].earned.star || mo;
+        if (topShared) out[topShared[0]].earned.teamplayer = out[topShared[0]].earned.teamplayer || mo;
+      } else {
+        for (const [un, t] of list) out[un].monthShare = total ? Math.round((t.done / total) * 1000) / 10 : 0;
+        if (top) out[top[0]].leading = true;
+      }
+    }
+    for (const o of Object.values(out)) {
+      o.badges = BADGES.filter((b) => o.earned[b.id]).map((b) => ({ ...b, at: o.earned[b.id] }));
+      o.newest = o.badges.slice().sort((a, b) => (a.at < b.at ? 1 : -1))[0] || null;
+      delete o.earned;
+    }
+    return out;
+  } finally { planMemo = null; }
+}
+const nextMonth = (mo) => { const [y, m] = mo.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`; };
+/** After counts change: tell people about badges they just earned (first run only remembers, no flood). */
+function notifyNewBadges(usernames, now) {
+  if (!db.badgesKnown || typeof db.badgesKnown !== 'object') db.badgesKnown = {};
+  const all = achievementsAll(now);
+  for (const un of usernames) {
+    const a = all[un]; if (!a) continue;
+    const known = db.badgesKnown[un];
+    const ids = a.badges.map((b) => b.id);
+    if (known) {
+      const fresh = a.badges.filter((b) => !known.includes(b.id));
+      if (fresh.length) pushLater([un], { title: `${fresh[0].icon} New badge: ${fresh[0].name}!`, body: `${fresh[0].how}. Shabash, keep it up! 👏`, tag: 'badge', url: '/#account' });
+    }
+    db.badgesKnown[un] = ids;
+  }
+}
+
 /* ---------- profile pictures (own table, so the main record stays small) ---------- */
 const AVATAR_FILE = path.join(DATA_DIR, 'avatars.json');
 const avatarStore = {
@@ -1557,6 +1690,14 @@ async function api(req, res, url, body) {
     Object.assign(me, hashPassword(body.next));
     await saveDb();
     return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- achievements: streaks, badges, team board (everyone) ---------------- */
+  if (p === '/api/achievements' && m === 'GET') {
+    const all = achievementsAll(now);
+    // only people who have work targets (not e.g. staff without a project)
+    const board = Object.values(all).filter((x) => userAssignments(findUser(x.username)).length).sort((a, b) => b.monthDone - a.monthDone || b.streak - a.streak);
+    return send(res, 200, { me: all[me.username] || null, board, catalog: BADGES });
   }
 
   /* ---------------- company radio (one for everyone) ---------------- */
@@ -2439,6 +2580,8 @@ async function api(req, res, url, body) {
         const shared = w.sharedWith.length ? ` (${w.typed} typed, shared with ${w.sharedWith.flatMap((x) => x.with).join(', ')})` : '';
         pushLater([un], { title: `${w.name} count updated`, body: `${after} / ${w.target} ${w.unit}${shared}. Team today ${w.teamDone} / ${w.teamTarget}.`, tag: `count-${pid}`, url: '/' });
       }
+      // new badges (streaks, centuries, team goal …) -> a little "well done" on their phone
+      try { notifyNewBadges(db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => u.username), now); } catch (e) { console.error('badges:', e.message); }
       await saveDb();
       return send(res, 200, { ok: true });
     }

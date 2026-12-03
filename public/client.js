@@ -831,7 +831,17 @@ function shiftCountdown(d, n) {
   return `<span class="cd cd-late">⚠ Shift started ${span(n - d.shiftStartTs)} ago — punch in now</span>`;
 }
 
+async function fillCheer(v) {
+  try {
+    const r = await achievements(true); const box = v.querySelector('#cheerBox');
+    if (!box || !r.me) return;
+    box.innerHTML = cheerHTML(r.me);
+    box.querySelector('[data-goach]').onclick = () => { S.tab = 'account'; renderShell(); };
+    celebrate(r.me);
+  } catch {}
+}
 async function userToday(v) {
+  setTimeout(() => fillCheer(v), 0);
   const [d, mon, rep] = await Promise.all([api('/api/user/today'), api('/api/user/month?month=' + curMonth()), api('/api/user/reports')]);
   const myProjects = (d.work || []);
   S.clockOffset = d.serverTime - Date.now();
@@ -871,6 +881,7 @@ async function userToday(v) {
         <div><div class="small muted">Worked</div><div class="v" id="worked">${rec.in && rec.out ? dur(Math.round((rec.out - rec.in) / 60000)) : '—'}</div></div>
       </div>`}
     </div>
+    <div id="cheerBox"></div>
     ${d.work && d.work.length ? `<div class="card"><div class="row between"><h2 style="margin:0">🎯 My targets</h2><span class="small muted">live</span></div>
       ${d.work.map((w) => `<div class="my-work">
         <div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}${w.done !== null ? ` · ${pctText(w.done, w.target)}` : ''}${w.hours ? ` · ${num(w.hours)} h` : ''}</span></div>
@@ -1012,6 +1023,7 @@ async function accountView(v) {
       ${S.me.role === 'user' && S.me.schedule ? `<h3 style="margin-top:.8rem">My weekly schedule</h3><ul class="list">${ORDER.map((i) => `<li class="row between" style="padding:.4rem 0"><b>${WD[i]}</b><span class="${S.me.schedule[i].on ? '' : 'muted'}">${S.me.schedule[i].on ? `${shiftText(S.me.schedule[i])} · ${shiftHours(S.me.schedule[i])}` : 'Off'}</span></li>`).join('')}</ul>` : ''}
     </div>
     ${profileCard()}
+    ${S.me.role === 'user' ? '<div id="achBox"></div>' : ''}
     ${await notifCard()}
     ${textSizeCard()}
     ${chatHeadCard()}
@@ -1019,6 +1031,7 @@ async function accountView(v) {
     <button class="secondary block" id="lo">Log out</button>`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
   bindPasswordCard(v); bindProfileCard(v);
+  if (S.me.role === 'user') achievements(true).then((r) => { const b = v.querySelector('#achBox'); if (b) b.innerHTML = achievementsCardHTML(r); }).catch(() => {});
   document.getElementById('lo').onclick = logout;
 }
 function passwordCard() {
@@ -1139,6 +1152,7 @@ async function adminDashboard(v) {
   bindMonthPicker(v, renderView);
   v.querySelector('#goLeaves')?.addEventListener('click', () => { S.tab = 'leaves'; renderShell(); });
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'staff'; S.staffUser = b.dataset.open; renderShell(); });
+  if (isCur) appendTeamBoard(v);
 }
 
 async function adminLeaves(v) {
@@ -1786,6 +1800,7 @@ const daysInMonthStr = (m) => { const [yy, mm] = m.split('-').map(Number); retur
 async function userTeam(v) {
   v.innerHTML = '';
   await chartCard(v, { monthPicker: true });
+  appendTeamBoard(v, 'afterbegin');
 }
 
 /* ---------------- Projects tab ---------------- */
@@ -2512,9 +2527,15 @@ async function personModal(username) {
       <a class="btn" href="tel:${esc(p.phone.replace(/[^\d+]/g, ''))}">📞 Call</a>
       <a class="btn wa" href="https://wa.me/${esc(p.wa)}" target="_blank" rel="noopener">🟢 WhatsApp</a></div>
       <p class="small muted" style="margin:.4rem 0 0">WhatsApp opens your chat with ${esc(p.name)} – tap the 📞 call button at the top there.</p>` : ''}
+    <div id="pmAch"></div>
     ${!me ? '<button class="secondary block" id="pmDm" style="margin-top:.6rem">💬 Private chat</button>' : ''}
     <button class="ghost block" id="pmX" style="margin-top:.4rem">Close</button>`, (m) => {
     m.querySelector('#pmX').onclick = closeModal;
+    if (p.role === 'staff') achievements().then((r) => {
+      const a = r.board.find((x) => x.username === p.username); const box = m.querySelector('#pmAch'); if (!a || !box) return;
+      box.innerHTML = `<div class="pm-ach"><div class="ach-chips" style="justify-content:center"><span class="ach-chip hot">🔥 ${a.streak} on target · best ${a.bestStreak}</span><span class="ach-chip">This month <b>${num(a.monthDone)}</b>${a.monthShare ? ` · ${num(a.monthShare)}%` : ''}</span></div>
+        <div class="pm-badges">${a.badges.length ? a.badges.map((b) => `<span class="pm-badge" title="${esc(b.how)}">${b.icon} ${esc(b.name)}</span>`).join('') : '<span class="small muted">No badges yet</span>'}</div></div>`;
+    }).catch(() => {});
     m.querySelector('#pmDm')?.addEventListener('click', (e) => withBtn(e.target, async () => {
       const r = await api('/api/chat/direct', { method: 'POST', body: { username: p.username } });
       closeModal(); S.tab = 'chat'; S.chatGroup = r.id; S.staffUser = null; renderShell();
@@ -2552,6 +2573,85 @@ function bindProfileCard(v) {
     Object.assign(S.me, { about: u.about, phone: u.phone, photoAt: u.photoAt }); S.people = null;
     toast('Profile saved'); renderView();
   }); };
+}
+/* =================================================================== */
+/* ACHIEVEMENTS: encouragement card, streaks, badges, team board        */
+/* =================================================================== */
+async function achievements(force) {
+  if (!force && S.ach && Date.now() - S.achAt < 30000) return S.ach;
+  S.ach = await api('/api/achievements'); S.achAt = Date.now(); return S.ach;
+}
+const achDay = () => dayKey(Date.now() + (S.clockOffset || 0));
+const pickDaily = (arr) => arr[Number(achDay().replace(/-/g, '')) % arr.length];
+function cheerHTML(a) {
+  const first = esc(S.me.name.split(' ')[0]);
+  const done = a.todayDone || 0, target = a.todayTarget || 0;
+  let head;
+  if (target > 0 && done >= target) {
+    const extra = Math.round((done - target) * 100) / 100;
+    head = `🎉 <b>${pickDaily(['Shabash', 'Zabardast', 'Kamaal kar diya', 'Great work', 'Well done'])} ${first}!</b> ${num(done)} done today${extra > 0 ? ` — <b>${num(extra)} above target</b>` : ' — target complete'}. Keep it up!`;
+  } else if (target > 0 && done > 0) head = `💪 <b>Almost there, ${first}!</b> ${num(done)} of ${num(target)} done — just <b>${num(Math.round((target - done) * 100) / 100)}</b> more.`;
+  else if (target > 0) head = `🌱 <b>${pickDaily(['New day, new chance', 'Bismillah', "Let's go"])}, ${first}!</b> Today's target is <b>${num(target)}</b>. You've got this!`;
+  else head = `☕ <b>Day off, ${first}</b> — rest well, see you next shift!`;
+  const month = a.monthDone > 0 ? `<div class="cheer-line">⭐ This month you did <b>${num(a.monthDone)}</b>${a.monthShare ? ` — <b>${num(a.monthShare)}%</b> of the team's work` : ''}. ${a.leading ? '👑 <b>You are leading the team!</b>' : 'You have contributed well, keep it up!'}</div>` : '';
+  const chips = [
+    `<span class="ach-chip ${a.streak ? 'hot' : ''}">🔥 ${a.streak} day${a.streak === 1 ? '' : 's'} on target</span>`,
+    a.ontime ? `<span class="ach-chip">🕘 ${a.ontime} on time</span>` : '',
+    a.bestDay ? `<span class="ach-chip">🏆 best day ${num(a.bestDay)}</span>` : '',
+    a.newest ? `<span class="ach-chip badge-new">${a.newest.icon} ${esc(a.newest.name)}</span>` : '',
+  ].join('');
+  return `<div class="card cheer"><div class="cheer-head">${head}</div>${month}<div class="ach-chips">${chips}</div>
+    <button class="ghost sm" data-goach style="padding-left:0">🏅 See my badges${a.badges.length ? ` (${a.badges.length})` : ''} →</button></div>`;
+}
+/** Confetti burst (skipped for people who prefer less motion). */
+function confetti() {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const c = document.createElement('canvas'); c.className = 'confetti'; document.body.appendChild(c);
+  const W = (c.width = innerWidth * devicePixelRatio), H = (c.height = innerHeight * devicePixelRatio), g = c.getContext('2d');
+  const colors = ['#0f6b5c', '#25d366', '#f2a600', '#e5476f', '#1f7aec', '#7f66ff'];
+  const parts = Array.from({ length: 140 }, () => ({ x: W / 2 + (Math.random() - .5) * W * .3, y: H * .35, vx: (Math.random() - .5) * 22 * devicePixelRatio, vy: (-Math.random() * 18 - 6) * devicePixelRatio, s: (5 + Math.random() * 6) * devicePixelRatio, r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: colors[(Math.random() * colors.length) | 0] }));
+  const t0 = performance.now();
+  (function frame(t) {
+    g.clearRect(0, 0, W, H);
+    for (const p of parts) { p.vy += .55 * devicePixelRatio; p.x += p.vx; p.y += p.vy; p.vx *= .99; p.r += p.vr; g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.fillStyle = p.c; g.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); g.restore(); }
+    if (t - t0 < 2800) requestAnimationFrame(frame); else c.remove();
+  })(t0);
+}
+/** Celebrate once: target hit today, or a badge not seen on this phone before. */
+function celebrate(a) {
+  let seen = lsGet('badgesSeen:' + S.me.username, null);
+  const ids = a.badges.map((b) => b.id);
+  let party = false;
+  if (seen) { const fresh = a.badges.filter((b) => !seen.includes(b.id)); if (fresh.length) { party = true; toast(`${fresh[0].icon} New badge: ${fresh[0].name}! Shabash 👏`); } }
+  lsSet('badgesSeen:' + S.me.username, ids);
+  const hitKey = 'targetHit:' + S.me.username;
+  if (a.todayTarget > 0 && a.todayDone >= a.todayTarget && lsGet(hitKey, '') !== achDay()) { lsSet(hitKey, achDay()); party = true; }
+  if (party) confetti();
+}
+function badgesRow(list, max = 8) {
+  return list.length ? list.slice(-max).map((b) => `<span class="mini-badge" title="${esc(b.name)}">${b.icon}</span>`).join('') : '<span class="small muted">No badges yet</span>';
+}
+function teamBoardHTML(r) {
+  return `<div class="card"><div class="row between"><h2 style="margin:0">🏅 Team board</h2><span class="small muted">this month</span></div>
+    <div class="small muted" style="margin:.2rem 0 .4rem">🔥 = working days in a row on target · tap a name for details</div>
+    <ul class="board">${r.board.map((b) => `<li data-bperson="${esc(b.username)}">${userDp(b, 40)}
+      <div class="b-mid"><div class="row between"><b>${esc(b.name)}${b.leading ? ' 👑' : ''}</b><span class="b-num"><b>${num(b.monthDone)}</b>${b.monthShare ? ` <span class="small muted">${num(b.monthShare)}%</span>` : ''}</span></div>
+        <div class="row between"><span class="small">${b.streak ? `<span class="hot">🔥 ${b.streak}</span>` : '<span class="muted">🔥 0</span>'}${b.ontime ? ` · 🕘 ${b.ontime}` : ''}</span><span class="b-badges">${badgesRow(b.badges, 6)}</span></div></div></li>`).join('')}</ul></div>`;
+}
+async function appendTeamBoard(v, where = 'beforeend') {
+  try {
+    const r = await achievements(true);
+    if (!document.body.contains(v)) return;
+    v.insertAdjacentHTML(where, teamBoardHTML(r));
+    v.querySelectorAll('[data-bperson]').forEach((li) => li.onclick = () => personModal(li.dataset.bperson));
+  } catch {}
+}
+function achievementsCardHTML(r) {
+  const mine = new Map((r.me?.badges || []).map((b) => [b.id, b]));
+  const when = (at) => (at.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' }).format(new Date(at + '-15')) : fmtDate(at, { day: 'numeric', month: 'short' }));
+  return `<div class="card"><h2>🏅 My achievements</h2>
+    ${r.me ? `<div class="ach-chips" style="margin-bottom:.6rem"><span class="ach-chip hot">🔥 ${r.me.streak} now · best ${r.me.bestStreak}</span>${r.me.bestOntime ? `<span class="ach-chip">🕘 best ${r.me.bestOntime} on time</span>` : ''}${r.me.bestDay ? `<span class="ach-chip">🏆 best day ${num(r.me.bestDay)}</span>` : ''}</div>` : ''}
+    <div class="ach-grid">${r.catalog.map((b) => { const e = mine.get(b.id); return `<div class="ach ${e ? 'on' : 'off'}"><div class="ach-ico">${b.icon}</div><b>${esc(b.name)}</b><div class="small muted">${e ? `Earned ${esc(when(e.at))}` : esc(b.how)}</div></div>`; }).join('')}</div></div>`;
 }
 /** Start (or open) a private 1-to-1 chat. */
 async function dmModal() {

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "build": "node scripts/bundle-static.js",
-    "test": "node scripts/bundle-static.js --check && node test/smoke.js && node test/push.js && node test/company-data.js && node test/chat.js"
+    "test": "node scripts/bundle-static.js --check && node test/smoke.js && node test/push.js && node test/company-data.js && node test/chat.js && node test/achievements.js"
   },
   "engines": {
     "node": ">=18"
