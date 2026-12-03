@@ -528,6 +528,24 @@ function shiftBounds(u, date) {
   const end = zonedToUtc(overnight(d) ? addDays(date, 1) : date, d.end, tz);
   return { start, end };
 }
+/** Hours typed as 11:20 (11 h 20 min), 11h20, "11 20", 11.33 or 11 -> decimal hours, exact to the minute. */
+function parseHours(v, label = 'Hours', max = 24) {
+  if (v === null || v === undefined || v === '') return null;
+  let h;
+  if (typeof v === 'number') h = v;
+  else {
+    const t = String(v).trim().toLowerCase().replace(/\s+/g, ' ');
+    let m;
+    if ((m = t.match(/^(\d{1,5})\s*(?::|;|h|hrs?|hours?| )\s*(\d{1,2})\s*(?:m|mins?|minutes?)?$/))) {
+      if (Number(m[2]) > 59) bad(`${label}: minutes must be 0–59 (e.g. 11:20)`);
+      h = Number(m[1]) + Number(m[2]) / 60;
+    } else if ((m = t.match(/^(\d{1,4})\s*(?:m|mins?|minutes?)$/))) h = Number(m[1]) / 60;
+    else if ((m = t.match(/^(\d{1,5}(?:[.,]\d+)?|[.,]\d+)\s*(?:h|hrs?|hours?)?$/))) h = Number(m[1].replace(',', '.'));
+    else bad(`${label}: type hours like 11:20 or 11.33`);
+  }
+  if (!Number.isFinite(h) || h < 0 || h > max) bad(`${label} must be between 0 and ${max}`);
+  return Math.round(h * 60) / 60; // keep it to the exact minute
+}
 const recKey = (username, date) => `${username}|${date}`;
 function isOffDay(u, date) {
   return !daySched(u, date).on || db.settings.holidays.some((h) => h.date === date);
@@ -766,7 +784,7 @@ function workForMonth(u, month) {
       done += doneFor(u.username, a.projectId, d) || 0;
       hours += db.hours[workKey(u.username, a.projectId, d)] || 0;
     }
-    done = Math.round(done * 100) / 100; hours = Math.round(hours * 100) / 100;
+    done = Math.round(done * 100) / 100; hours = Math.round(hours * 60) / 60;
     const target = monthlyTargetFor(u, a, month);
     return { projectId: p.id, name: p.name, unit: p.unit, done, hours, target, percent: target ? Math.round((done / target) * 100) : null };
   });
@@ -1091,7 +1109,7 @@ function projectRevenue(pr, month) {
   const mf = db.monthFigures[month]?.projects?.[pr.id];
   if (mf) { units += Number(mf.units) || 0; hours += Number(mf.hours) || 0; }
   const variable = pr.billing === 'hour' ? hours * (pr.incomePerHour || 0) : units * (pr.incomePerUnit || 0);
-  return { units: r2(units), hours: r2(hours), revenue: r2(variable + (pr.monthlyIncome || 0)) };
+  return { units: r2(units), hours: Math.round(hours * 60) / 60, revenue: r2(variable + (pr.monthlyIncome || 0)) };
 }
 /** Which dates may this person still change? Admin: this month. Owner: any past date. */
 function editableFrom(me, now = Date.now()) {
@@ -2189,9 +2207,9 @@ async function api(req, res, url, body) {
       const pr = projectById(body.projectId);
       if (!pr || !(me.projects || []).some((a) => a.projectId === pr.id)) bad('Pick one of your projects');
       const count = Number(body.count);
-      if (!Number.isFinite(count) || count < 0 || count > 10000 || (count === 0 && !Number(body.hours))) bad('Enter how many you finished (and/or hours)');
+      if (!Number.isFinite(count) || count < 0 || count > 10000 || (count === 0 && !parseHours(body.hours))) bad('Enter how many you finished (and/or hours)');
       const date = shiftDateFor(me, now);
-      const hrs = body.hours === undefined || body.hours === '' || body.hours === null ? null : Number(body.hours);
+      const hrs = parseHours(body.hours);
       if (hrs !== null && (!Number.isFinite(hrs) || hrs < 0 || hrs > 24)) bad('Hours must be 0–24');
       const r = { id: crypto.randomBytes(6).toString('hex'), username: me.username, projectId: pr.id, date, count: Math.round(count * 10) / 10, hours: hrs, note: String(body.note || '').trim().slice(0, 200), at: now, status: 'pending' };
       db.reports.push(r);
@@ -2481,7 +2499,7 @@ async function api(req, res, url, body) {
       if (body.profit !== undefined && body.profit !== null && body.profit !== '') { const pv = Number(body.profit); if (!Number.isFinite(pv) || Math.abs(pv) > 1e10) bad('Bad profit'); f.profit = r2(pv); }
       for (const [pid, v] of Object.entries(body.projects || {})) {
         if (!projectById(pid)) continue;
-        const units = num0(v.units, 'tasks'), hours = num0(v.hours, 'hours');
+        const units = num0(v.units, 'tasks'), hours = parseHours(v.hours, 'Hours', 100000) || 0;
         if (units || hours) f.projects[pid] = { units: units || 0, hours: hours || 0 };
       }
       const empty = !Object.keys(f.projects).length && f.salaries == null && f.expenses == null && f.extraIncome == null && f.profit == null;
@@ -2760,7 +2778,7 @@ async function api(req, res, url, body) {
         const k = workKey(u.username, e.projectId, body.date);
         if (e.hours !== undefined) {
           if (e.hours === null || e.hours === '') delete db.hours[k];
-          else { const h = Number(e.hours); if (!Number.isFinite(h) || h < 0 || h > 24) bad(`Hours for ${u.name} must be 0–24`); db.hours[k] = Math.round(h * 100) / 100; }
+          else db.hours[k] = parseHours(e.hours, `Hours for ${u.name}`);
           if (db.hoursAuto && db.hours[k] !== db.hoursAuto[k]) delete db.hoursAuto[k];
         }
         if (e.done === null || e.done === '' || e.done === undefined) { delete db.work[k]; continue; }
@@ -2851,8 +2869,8 @@ async function api(req, res, url, body) {
         assertEditable(me, r.date, now);
         // add the verified number (and hours) to the person's count for that day
         const k = workKey(r.username, r.projectId, r.date);
-        const addH = body.hours !== undefined && body.hours !== '' ? Number(body.hours) : r.hours;
-        if (addH) db.hours[k] = Math.round(((db.hours[k] || 0) + addH) * 100) / 100;
+        const addH = body.hours !== undefined && body.hours !== '' ? parseHours(body.hours) : r.hours;
+        if (addH) db.hours[k] = Math.round(((db.hours[k] || 0) + addH) * 60) / 60;
         r.addedHours = addH || 0;
         const add = body.count !== undefined && body.count !== '' ? Number(body.count) : r.count;
         if (!Number.isFinite(add) || add < 0 || add > 10000) bad('Bad number');

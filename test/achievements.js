@@ -131,6 +131,20 @@ const app = require('../server.js');
   assert.equal(db.hours[hk], 7, 'typed hours kept');
   const hz = (await call('sidd', 'GET', '/api/achievements')).d.board.find((x) => x.username === 'hamza');
   assert.ok(hz.monthHours >= 7, 'hours show on the board');
+  // hours typed as 11:20 (11 h 20 min) or decimals; kept to the minute; profit uses the exact time
+  const put = (h) => call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'hamza', projectId: disp.id, done: null, hours: h }] });
+  assert.equal((await put('11:20')).status, 200); assert.equal(Math.round(db.hours[hk] * 60), 680, '11:20 = 680 minutes');
+  await put('5:39'); assert.equal(Math.round(db.hours[hk] * 60), 339);
+  await put('7.5'); assert.equal(db.hours[hk], 7.5);
+  await put('8h 15m'); assert.equal(Math.round(db.hours[hk] * 60), 495);
+  assert.equal((await put('5:75')).status, 400, 'minutes over 59');
+  assert.equal((await put('abc')).status, 400);
+  assert.equal((await put('25:00')).status, 400, 'more than a day');
+  await put('11:20');
+  await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 600 });
+  const mo2 = today.slice(0, 7);
+  const ip = (await call('sidd', 'GET', '/api/owner/costs?month=' + mo2)).d.projects.find((x) => x.id === disp.id);
+  assert.equal(ip.revenue, Math.round((680 / 60) * 600 * 100) / 100, '11:20 x Rs 600 = Rs 6,800');
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };
