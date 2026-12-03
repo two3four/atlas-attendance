@@ -81,6 +81,16 @@ const app = require('../server.js');
   assert.equal(pg.rooms.find((r) => r.id === 'general').people[0].username, 'usman', 'but you can see who is in General');
   await call('gull', 'POST', '/api/voice/join', { room: 'general' }); // switch
   assert.deepEqual((await call('usman', 'POST', '/api/voice/poll', {})).d.people.map((x) => x.username).sort(), ['gull', 'usman']);
+  // invites: notification + pop-up data; only people allowed in that room; not someone already inside
+  const iv = await call('gull', 'POST', '/api/voice/invite', { room: 'general', usernames: ['hamza', 'usman', 'nobody'] });
+  assert.equal(iv.status, 200); assert.deepEqual(iv.d.invited, ['Hamza'], 'usman is already in the room');
+  const hz = (await call('sidd', 'GET', '/api/chat/groups')).d; assert.equal(hz.voiceInvite, null, 'sidd was not invited');
+  await call('hamza', 'POST', '/api/login', { username: 'hamza', password: 'hamza@0092' });
+  const hi = (await call('hamza', 'GET', '/api/chat/groups')).d.voiceInvite;
+  assert.equal(hi.fromName, 'Gull'); assert.equal(hi.room, 'general');
+  await call('hamza', 'POST', '/api/voice/invite/dismiss', {});
+  assert.equal((await call('hamza', 'GET', '/api/chat/groups')).d.voiceInvite, null);
+  assert.equal((await call('usman', 'POST', '/api/voice/invite', { room: 'markups', usernames: ['gull'] })).status, 403, 'usman is not on Markups');
   srv.close();
   console.log('Outside message tests passed ✔');
 })().catch((e) => { console.error(e); process.exit(1); });

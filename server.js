@@ -2073,6 +2073,24 @@ async function api(req, res, url, body) {
       await voice.send(me.username, to, kind, data, now);
       return send(res, 200, { ok: true });
     }
+    // invite people to a room: phone notification + "Join now" pop-up when they open the app
+    if (p === '/api/voice/invite' && m === 'POST') {
+      const room = VOICE_ROOMS[body.room] ? body.room : null; if (!room) bad('Pick a room');
+      if (!canRoom(me, room)) throw new HttpError(403, 'Not your room');
+      const inRoom = new Set((await everyone()).filter((x) => x.room === room).map((x) => x.username));
+      const list = [...new Set((Array.isArray(body.usernames) ? body.usernames : []).map(String))]
+        .map(findUser).filter((u) => u && u.active !== false && u.username !== me.username && canRoom(u, room) && !inRoom.has(u.username));
+      if (!list.length) bad('Nobody to invite (they may already be in the room)');
+      if (!db.voiceInvites) db.voiceInvites = {};
+      for (const u of list) db.voiceInvites[u.username] = { from: me.username, room, at: now };
+      pushLater(list.map((u) => u.username), { title: `🎧 ${me.name} invites you to talk`, body: `Join the ${VOICE_ROOMS[room]} voice room now`, tag: 'voice-invite', url: '/#chat', important: true });
+      await saveDb();
+      return send(res, 200, { ok: true, invited: list.map((u) => u.name) });
+    }
+    if (p === '/api/voice/invite/dismiss' && m === 'POST') {
+      if (db.voiceInvites?.[me.username]) { delete db.voiceInvites[me.username]; await saveDb(); }
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/voice/mute' && m === 'POST') { // owner/admin mutes someone (they can unmute only when allowed again)
       if (!isManager(me)) throw new HttpError(403, 'Only owner or admin can mute others');
       await voice.forceMute(String(body.username || ''), !!body.on);
@@ -2215,7 +2233,9 @@ async function api(req, res, url, body) {
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));
-    return send(res, 200, { radio: companyRadio(), groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0), mentionedTotal: out.reduce((a, g) => a + g.mentioned, 0) });
+    const inv = db.voiceInvites?.[me.username];
+    const voiceInvite = inv && inv.at > now - 10 * 60000 ? { ...inv, fromName: displayName(inv.from), roomName: VOICE_ROOMS[inv.room] } : null;
+    return send(res, 200, { voiceInvite, radio: companyRadio(), groups: out, unreadTotal: out.reduce((a, g) => a + g.unread, 0), mentionedTotal: out.reduce((a, g) => a + g.mentioned, 0) });
   }
   // open (or start) a private chat with one person
   if (p === '/api/chat/direct' && m === 'POST') {
@@ -3306,7 +3326,7 @@ async function handle(req, res) {
       }
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
       // sending a chat message / marking read skips the big lock (see chatPatch) -> the ✓ comes back faster
-      const light = !isHook && req.method === 'POST' && url.pathname.startsWith('/api/voice/') || !isHook && req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
+      const light = !isHook && req.method === 'POST' && url.pathname.startsWith('/api/voice/') && !url.pathname.startsWith('/api/voice/invite') || !isHook && req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
       if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body));
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);

@@ -740,3 +740,4 @@ body.radio-on .voice-bar { bottom: calc(8.4rem + env(safe-area-inset-bottom)); }
 body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); }
 .v-st { font-size: .65rem; color: var(--muted); white-space: nowrap; } .v-st.ok { color: #1f8a4c; } .v-st.bad { color: var(--bad); }
 .v-room { padding: .55rem .1rem; border-bottom: 1px solid var(--line); } .v-room:last-of-type { border-bottom: 0; } .v-room.here { background: #effaf5; border-radius: 12px; padding: .55rem .6rem; border-bottom: 0; }
+.iv-row { cursor: pointer; } .iv-row input { width: 1.3rem; height: 1.3rem; flex: none; margin-left: auto; }

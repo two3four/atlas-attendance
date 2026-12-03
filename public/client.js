@@ -2418,7 +2418,7 @@ function startChatBadge() {
     try {
       const r = await api('/api/chat/groups');
       const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
-      S.chatGroups = r.groups; chatHeadUpdate(r); sharedRadioSync(r.radio);
+      S.chatGroups = r.groups; chatHeadUpdate(r); sharedRadioSync(r.radio); voiceInvitePop(r.voiceInvite);
       // pop-up at the top for a new message (not for the chat you are reading, not on the first check)
       const newest = r.groups.filter((g) => g.unread && g.lastAuthor !== S.me.username).sort((a, b2) => b2.lastAt - a.lastAt)[0];
       if (S.chatSeenLast !== null && newest && newest.lastAt > S.chatSeenLast && !(S.tab === 'chat' && S.chatGroup === newest.id)) showTopPop(newest);
@@ -2777,7 +2777,7 @@ function voiceCardHTML() {
       return `<div class="v-p ${here && V.speaking.has(x.username) ? 'talk' : ''}">${userDp(x, 44)}<span class="small">${esc(x.username === V.me ? 'You' : x.name.split(' ')[0])}${x.muted || x.forceMuted ? ' 🔇' : ''}</span>${badge}
       ${mgr && here && x.username !== V.me ? `<button class="ghost sm" data-vforce="${esc(x.username)}" data-on="${x.forceMuted ? '0' : '1'}">${x.forceMuted ? 'Unmute' : 'Mute'}</button>` : ''}</div>`; }).join('')}</div>
     ${here ? `<div class="v-ctrl"><button class="${V.muted || V.forced ? '' : 'secondary'} sm" data-v="mute" ${V.forced ? 'disabled' : ''}>${V.muted || V.forced ? '🔇 Unmute' : '🎤 Mute'}</button>
-      <button class="${V.deaf ? '' : 'secondary'} sm" data-v="deaf">${V.deaf ? '🔈 Hear again' : '🎧 Deafen'}</button><button class="sm danger" data-v="leave">Leave</button></div>
+      <button class="${V.deaf ? '' : 'secondary'} sm" data-v="deaf">${V.deaf ? '🔈 Hear again' : '🎧 Deafen'}</button><button class="sm" data-v="invite">➕ Invite</button><button class="sm danger" data-v="leave">Leave</button></div>
       ${V.ctx && V.ctx.state !== 'running' ? '<button class="sm" data-v="sound" style="margin-top:.4rem">🔊 Tap to turn sound on</button>' : ''}
       ${[...V.pcs.values()].some((pc) => pc.connectionState === 'failed') || (V.joinedAt && Date.now() - V.joinedAt > 15000 && [...V.pcs.values()].some((pc) => pc.connectionState !== 'connected')) ? `<div class="notice warn small" style="margin-top:.4rem">Some phones can't connect directly – usually different internet / mobile networks. ${isOwner() ? 'Check <b>Settings → 🎧 Voice relay</b>.' : 'Ask Sidd to check the voice relay.'}</div>` : ''}`
       : `<button class="sm ${V.joined ? 'secondary' : ''}" data-v="join" data-room="${rm.id}" style="margin-top:.3rem">${V.joined ? '↪ Switch to this room' : '🎧 Join'}</button>`}</div>`;
@@ -2804,9 +2804,44 @@ document.addEventListener('click', (e) => {
   if (a === 'leave') return voiceLeave();
   if (a === 'mute') { V.muted = !V.muted; vApplyMic(); vapi('poll', { muted: V.muted }).catch(() => {}); return vPaint(); }
   if (a === 'deaf') { V.deaf = !V.deaf; V.audios.forEach((x) => { if (x.out) x.out.gain.gain.value = V.deaf ? 0 : 1; }); V.ctx?.resume(); return vPaint(); }
+  if (a === 'invite') return voiceInviteModal();
   if (a === 'sound') { V.ctx?.resume().then(() => toast('🔊 Sound on')); return; }
   if (a === 'open') { S.tab = 'chat'; S.chatGroup = null; S.staffUser = null; renderShell(); }
 });
+async function voiceInviteModal() {
+  const people = (await peopleList(true)).filter((p) => p.username !== S.me.username && !V.people.some((x) => x.username === p.username));
+  const roomName = V.room === 'general' ? 'General' : 'Markups';
+  openModal(`<div class="row between"><h2 style="margin:0">➕ Invite to ${roomName} room</h2><button class="ghost sm" id="ivX">Close</button></div>
+    <p class="small muted">They get a notification on their phone and a "Join now" pop-up in the app.</p>
+    ${people.length ? `<button class="ghost sm" id="ivAll" style="padding-left:0">Select everyone</button>
+    <ul class="list dm-list">${people.map((p) => `<li><label class="cp-row iv-row">${userDp(p, 38)}<span class="cp-mid"><b>${esc(p.name)}</b><small>${p.online ? '🟢 online' : esc(lastSeenText(p) || '')}</small></span><input type="checkbox" data-iv="${esc(p.username)}"></label></li>`).join('')}</ul>
+    <button class="block" id="ivGo" style="margin-top:.6rem">📨 Send invite</button>` : '<p class="muted">Everyone is already in the room.</p>'}`, (m) => {
+    m.querySelector('#ivX').onclick = closeModal;
+    m.querySelector('#ivAll')?.addEventListener('click', () => m.querySelectorAll('[data-iv]').forEach((c) => { c.checked = true; }));
+    m.querySelector('#ivGo')?.addEventListener('click', (e) => withBtn(e.target, async () => {
+      const usernames = [...m.querySelectorAll('[data-iv]:checked')].map((c) => c.dataset.iv);
+      if (!usernames.length) return toast('Pick someone', true);
+      const r = await vapi('invite', { room: V.room, usernames });
+      closeModal(); toast(`📨 Invited ${r.invited.join(', ')}`);
+    }));
+  }, 'voiceInvite');
+}
+/** Someone invited me: offer to join (a tap is needed anyway to allow the microphone). */
+function voiceInvitePop(inv) {
+  if (!inv || (V.joined && V.room === inv.room) || S.voiceInviteShown === inv.at || modalOpen()) return;
+  S.voiceInviteShown = inv.at;
+  try { navigator.vibrate?.([200, 100, 200]); } catch {}
+  openModal(`<div class="center"><div style="font-size:2.6rem">🎧</div><h2 style="margin:.3rem 0">${esc(inv.fromName)} invites you to talk</h2>
+    <p class="muted">${esc(inv.roomName)} voice room</p></div>
+    <div class="grid" style="margin-top:.6rem"><button id="viJoin">🎧 Join now</button><button class="secondary" id="viLater">Not now</button></div>`, (m) => {
+    m.querySelector('#viLater').onclick = () => { closeModal(); vapi('invite/dismiss', {}).catch(() => {}); };
+    m.querySelector('#viJoin').onclick = (e) => withBtn(e.target, async () => {
+      closeModal(); vapi('invite/dismiss', {}).catch(() => {});
+      if (S.tab !== 'chat' || S.chatGroup) { S.tab = 'chat'; S.chatGroup = null; S.staffUser = null; renderShell(); }
+      await voiceJoin(inv.room);
+    });
+  }, 'voiceInvitePop');
+}
 async function voiceCardInto(el) {
   el.setAttribute('data-voice-card', ''); el.innerHTML = voiceCardHTML();
   const refresh = async () => { if (!document.body.contains(el)) return clearInterval(t); if (!V.joined) { try { V.rooms = (await vapi('room')).rooms || []; vPaint(); } catch {} } };
