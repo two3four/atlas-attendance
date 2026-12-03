@@ -3310,15 +3310,10 @@ async function chatRoom(v) {
     if (b.dataset.jobs === 'toggle') jobOpen = !jobOpen; else { showOldJobs = !showOldJobs; box.dataset.painted = ''; paint(); }
     loadJobs();
   });
+  // approve = post the total straight to the AGM Group (no extra step)
   const jobsPostModal = async () => {
-    const r = await api(`/api/chat/groups/${gid}/jobs`);
-    const def = `📋 Team markups today – ${r.total}\nShabash team, keep it up! 👏`;
-    openModal(`<h2>📣 Post to AGM Group</h2><p class="small muted">Everyone sees this in the AGM Group. You can change the text first.</p>
-      <textarea id="jpTxt" rows="5" maxlength="2000">${esc(def)}</textarea>
-      <div class="grid" style="margin-top:.6rem"><button id="jpGo">✅ Approve &amp; post</button><button class="secondary" id="jpX">Cancel</button></div>`, (m) => {
-      m.querySelector('#jpX').onclick = closeModal;
-      m.querySelector('#jpGo').onclick = (e) => withBtn(e.target, async () => { const x = await api('/api/owner/jobs-post', { method: 'POST', body: { groupId: gid, text: m.querySelector('#jpTxt').value } }); closeModal(); toast(`Posted in ${x.group} 📣`); });
-    });
+    const b = jobSum.querySelector('[data-jobs="post"]');
+    await withBtn(b, async () => { const x = await api('/api/owner/jobs-post', { method: 'POST', body: { groupId: gid } }); toast(`Posted in ${x.group}: ${x.text}`); });
   };
   const bubble = (x, i) => {
     const prev = shown[i - 1];
