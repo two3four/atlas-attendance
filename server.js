@@ -1505,14 +1505,16 @@ function achievementsAll(now = Date.now()) {
     // star of the month / team player: finished months only (the current one is shown as "leading")
     for (const [mo, per] of Object.entries(monthTotals)) {
       const list = Object.entries(per);
-      const total = list.reduce((x, [, t]) => x + t.done, 0);
-      const top = list.filter(([, t]) => t.done > 0).sort((a, b) => b[1].done - a[1].done)[0];
+      // 1 markup = 1 hour: both count the same for rank, share and star of the month
+      const score = (t) => t.done + (t.hours || 0);
+      const total = list.reduce((x, [, t]) => x + score(t), 0);
+      const top = list.filter(([, t]) => score(t) > 0).sort((a, b) => score(b[1]) - score(a[1]))[0];
       const topShared = list.filter(([, t]) => t.shared > 0).sort((a, b) => b[1].shared - a[1].shared)[0];
       if (mo < curMonth) {
         if (top) out[top[0]].earned.star = out[top[0]].earned.star || mo;
         if (topShared) out[topShared[0]].earned.teamplayer = out[topShared[0]].earned.teamplayer || mo;
       } else {
-        for (const [un, t] of list) out[un].monthShare = total ? Math.round((t.done / total) * 1000) / 10 : 0;
+        for (const [un, t] of list) out[un].monthShare = total ? Math.round((score(t) / total) * 1000) / 10 : 0;
         if (top) out[top[0]].leading = true;
       }
     }
@@ -1930,7 +1932,9 @@ async function api(req, res, url, body) {
   if (p === '/api/achievements' && m === 'GET') {
     const all = achievementsAll(now);
     // only people who have work targets (not e.g. staff without a project)
-    const board = Object.values(all).filter((x) => userAssignments(findUser(x.username)).length).sort((a, b) => b.monthDone - a.monthDone || b.streak - a.streak);
+    const board = Object.values(all).filter((x) => userAssignments(findUser(x.username)).length)
+      .map((x) => ({ ...x, monthScore: Math.round((x.monthDone + (x.monthHours || 0)) * 100) / 100 }))
+      .sort((a, b) => b.monthScore - a.monthScore || b.streak - a.streak);
     const strip = (o) => { if (!o) return o; const { earnedAll, waiting, ...rest } = o; void earnedAll; return me.role === 'owner' ? { ...rest, waitingCount: waiting.length } : rest; };
     return send(res, 200, { me: strip(all[me.username] || null), board: board.map(strip), catalog: BADGES });
   }

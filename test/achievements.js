@@ -153,6 +153,10 @@ const app = require('../server.js');
   const mg2 = app.migrate(st2);
   assert.equal(mg2.hours[`zubair|${disp.id}|2026-12-01`], 9, 'count -> hours'); assert.equal(mg2.hours[`zubair|${disp.id}|2026-12-02`], 8, 'typed hours kept (no double)');
   assert.equal(mg2.work[`zubair|${disp.id}|2026-12-01`], undefined); assert.equal(mg2.work['zubair|markups|2026-12-02'], 4, 'markups untouched');
+  // ranking: 1 markup = 1 hour
+  const bd = (await call('sidd', 'GET', '/api/achievements')).d.board;
+  for (let i = 1; i < bd.length; i++) assert.ok(bd[i - 1].monthScore >= bd[i].monthScore, 'sorted by markups + hours');
+  const hzb = bd.find((x) => x.username === 'hamza'); assert.ok(hzb.monthScore >= hzb.monthDone + 11, 'hours count in the score');
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };

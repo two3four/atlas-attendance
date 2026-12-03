@@ -2673,9 +2673,9 @@ function badgesRow(list, max = 8) {
 }
 function teamBoardHTML(r) {
   return `<div class="card"><div class="row between"><h2 style="margin:0">🏅 Team board</h2><span class="small muted">this month</span></div>
-    <div class="small muted" style="margin:.2rem 0 .4rem">🔥 = working days in a row on target (or with work done, for projects without a daily target) · tap a name for details</div>
+    <div class="small muted" style="margin:.2rem 0 .4rem">Ranked by work done: <b>1 markup (M) = 1 hour (H)</b> · 🔥 = working days in a row on target (or with work done) · tap a name for details</div>
     <ul class="board">${r.board.map((b) => `<li data-bperson="${esc(b.username)}">${userDp(b, 40)}
-      <div class="b-mid"><div class="row between"><b>${esc(b.name)}${b.leading ? ' 👑' : ''}</b><span class="b-num"><b>${num(b.monthDone)}</b> M${b.monthHours ? ` · <b>${fmtHM(b.monthHours)}</b> H` : ''}${b.monthShare ? ` <span class="small muted">${num(b.monthShare)}%</span>` : ''}</span></div>
+      <div class="b-mid"><div class="row between"><b>${esc(b.name)}${b.leading ? ' 👑' : ''}</b><span class="b-num">${b.monthDone || !b.monthHours ? `<b>${num(b.monthDone)}</b> M` : ''}${b.monthDone && b.monthHours ? ' · ' : ''}${b.monthHours ? `<b>${fmtHM(b.monthHours)}</b> H` : ''}${b.monthShare ? ` <span class="small muted">${num(b.monthShare)}%</span>` : ''}</span></div>
         <div class="row between"><span class="small">${b.streak ? `<span class="hot">🔥 ${b.streak}</span>` : '<span class="muted">🔥 0</span>'}${b.ontime ? ` · 🕘 ${b.ontime}` : ''}${b.includesAdminWork ? ' · <span class="muted">incl. admin work</span>' : ''}</span><span class="b-badges">${badgesRow(b.badges, 6)}</span></div></div></li>`).join('')}</ul></div>`;
 }
 async function appendTeamBoard(v, where = 'beforeend') {
