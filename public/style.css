@@ -697,3 +697,12 @@ button.pm-badge { color: var(--text); font-weight: 400; cursor: pointer; }
 .two-in.h-only { grid-template-columns: 1fr; }
 .two-in .cnt-hide { display: none !important; }
 input.bad-in { border-color: var(--bad) !important; background: #fdeeee; }
+
+.vboard { list-style: none; margin: 0; padding: 0; }
+.vboard li { padding: .7rem 0; border-bottom: 1px solid var(--line); }
+.vboard li:last-child { border-bottom: 0; }
+.vrank { display: inline-grid; place-items: center; width: 1.4rem; font-weight: 700; color: var(--muted); }
+.v-profit { font-weight: 700; font-variant-numeric: tabular-nums; }
+.bad-t { color: var(--bad); }
+.vbar { height: 6px; background: var(--line); border-radius: 999px; margin: .4rem 0 .3rem; overflow: hidden; }
+.vbar i { display: block; height: 100%; background: linear-gradient(90deg, #0f6b5c, #25d366); border-radius: 999px; }

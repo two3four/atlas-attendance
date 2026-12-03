@@ -157,6 +157,16 @@ const app = require('../server.js');
   const bd = (await call('sidd', 'GET', '/api/achievements')).d.board;
   for (let i = 1; i < bd.length; i++) assert.ok(bd[i - 1].monthScore >= bd[i].monthScore, 'sorted by markups + hours');
   const hzb = bd.find((x) => x.username === 'hamza'); assert.ok(hzb.monthScore >= hzb.monthDone + 11, 'hours count in the score');
+  // secret value board (owner only): work x project rate - salary
+  assert.equal((await call('admin', 'GET', '/api/owner/member-value')).status, 403);
+  assert.equal((await call('usman', 'GET', '/api/owner/member-value')).status, 403);
+  await call('sidd', 'PUT', '/api/owner/project-income', { projectId: 'markups', billing: 'unit', incomePerUnit: 50 });
+  const vb = (await call('sidd', 'GET', '/api/owner/member-value?month=' + today.slice(0, 7))).d;
+  const hzv = vb.rows.find((x) => x.username === 'hamza');
+  const dsp = hzv.projects.find((x) => x.id === disp.id);
+  assert.equal(dsp.value, Math.round((680 / 60) * 600 * 100) / 100, 'hours x Rs 600');
+  assert.equal(hzv.profit, Math.round((hzv.value - hzv.salary) * 100) / 100);
+  for (let i = 1; i < vb.rows.length; i++) assert.ok(vb.rows[i - 1].profit >= vb.rows[i].profit, 'sorted by profit');
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };

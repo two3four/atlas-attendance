@@ -2386,6 +2386,35 @@ async function api(req, res, url, body) {
       await saveDb();
       return send(res, 200, { ...publicUser(a), salary: a.salary });
     }
+    // secret value board: what each person earned the company this month (project rates) minus their salary
+    if (p === '/api/owner/member-value' && m === 'GET') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+      if (!isMonth(month)) bad('Bad month');
+      const adminAs = adminProfileUser();
+      const today = todayStr(now), dim = daysInMonth(month);
+      const daysSoFar = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : month < today.slice(0, 7) ? dim : 0;
+      const frac = daysSoFar / dim;
+      const rows = db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => {
+        const projects = [];
+        const add = (pr, units, hours, note) => {
+          const perHour = pr.billing === 'hour';
+          const qty = perHour ? hours : units; if (!qty) return;
+          const rate = perHour ? pr.incomePerHour || 0 : pr.incomePerUnit || 0;
+          projects.push({ id: pr.id, name: pr.name, perHour, qty: Math.round(qty * (perHour ? 60 : 100)) / (perHour ? 60 : 100), unit: perHour ? 'h' : pr.unit, rate, value: r2(qty * rate), note });
+        };
+        for (const w of workForMonth(u, month)) { const pr = projectById(w.projectId); if (pr) add(pr, w.done, w.hours); }
+        if (u.username === adminAs) for (const pr of db.projects) { const v = adminMonthDone(pr.id, month); if (v) add(pr, v, 0, 'admin work'); }
+        const value = r2(projects.reduce((x, p2) => x + p2.value, 0));
+        const fullSalary = r2(noRules(u) ? salaryFor(u, month) : computeMonth(u, month, now).totals.netSalary);
+        // current month: compare with the salary earned SO FAR (days passed), not the whole month
+        const salary = r2(fullSalary * frac);
+        return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary) };
+      }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
+      const fixed = db.projects.filter((pr) => pr.monthlyIncome).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
+      const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
+      return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+    }
     if (p === '/api/owner/costs' && m === 'GET') {
       const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
       for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: salaryFor(a, month), deduction: 0, net: salaryFor(a, month) });

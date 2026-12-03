@@ -460,7 +460,7 @@ async function radioPanel(pick) {
 const USER_TABS = [['today', '⏱', 'Today'], ['chat', '💬', 'Chat'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
 const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['chat', '💬', 'Chat'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
 // sections inside the owner's tab (one shown at a time)
-const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['notifs', '🔔 Notifications']];
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['notifs', '🔔 Notifications']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['chat', '💬', 'Chat'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
@@ -2032,6 +2032,7 @@ async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
   const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
+  if (S.ownerSub === 'value') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return valueBoard(v.querySelector('#osub')); }
   if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="oso"></div><div id="osub"></div>'; bindChips(); shoutoutsCard(v.querySelector('#oso')); return notifLogCard(v.querySelector('#osub'), null, null); }
   if (S.ownerSub === 'reports' || S.ownerSub === 'expenses') {
     v.innerHTML = chips + '<div id="osub"></div>'; bindChips();
@@ -2724,6 +2725,27 @@ async function shoutoutsCard(box, { onlyPending = false } = {}) {
   });
   box.querySelectorAll('[data-sogive]').forEach((b) => b.onclick = () => withBtn(b, async () => { const x = find(b.dataset.sogive); await send(x, 'give'); toast(`${x.badge.icon} Given to ${x.name}`); shoutoutsCard(box, { onlyPending }); }));
   box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await send(find(b.dataset.soskip), 'skip'); shoutoutsCard(box, { onlyPending }); }));
+}
+/* ---------- secret value board (owner only): value each person brings = work x project rate - salary ---------- */
+async function valueBoard(box) {
+  box.innerHTML = loaderHTML();
+  const r = await api('/api/owner/member-value?month=' + S.month);
+  const max = Math.max(1, ...r.rows.map((x) => Math.abs(x.value)));
+  const net = r.totalValue - r.totalSalary;
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>
+    <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Value = each person's work × the project's rate (markups × Rs per markup, hours × Rs per hour). Profit = value − their salary${r.daysSoFar < r.daysInMonth ? ` <b>earned so far (${r.daysSoFar} of ${r.daysInMonth} days)</b>` : ' for the month'}.</div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money">${money(r.totalValue)}</div><div class="l">Work value</div></div>
+      <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Salaries${r.daysSoFar < r.daysInMonth ? ' so far' : ''}</div></div>
+      <div class="stat ${net >= 0 ? 'ok' : 'bad'}"><div class="v money">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from staff</div></div></div>
+    ${r.noRate.length ? `<div class="notice warn small">No rate set for: <b>${esc(r.noRate.join(', '))}</b> — their work counts as Rs 0. Set rates in Owner → 🧮 Income &amp; calculator.</div>` : ''}
+    <ul class="vboard">${r.rows.map((x, i) => `<li>
+      <div class="row between"><span class="row" style="gap:.55rem;flex-wrap:nowrap;min-width:0">${['🥇', '🥈', '🥉'][i] || `<span class="vrank">${i + 1}</span>`}${userDp(x, 36)}<b>${esc(x.name)}</b></span>
+        <span class="v-profit ${x.profit >= 0 ? 'ok-t' : 'bad-t'}">${x.profit < 0 ? '−' : '+'}${money(Math.abs(x.profit))}</span></div>
+      <div class="vbar"><i style="width:${Math.max(0, (x.value / max) * 100)}%"></i></div>
+      <div class="small">${x.projects.length ? x.projects.map((p) => `${esc(p.name)}${p.note ? ` (${esc(p.note)})` : ''}: ${p.perHour ? fmtHM(p.qty) + ' h' : num(p.qty) + ' ' + esc(p.unit)} × ${money(p.rate)} = <b>${money(p.value)}</b>`).join('<br>') : '<span class="muted">No work this month</span>'}</div>
+      <div class="small muted">Value <b>${money(x.value)}</b> − salary ${money(x.salary)}${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div></li>`).join('')}</ul>
+    ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
+  bindMonthPicker(box, () => valueBoard(box));
 }
 /* ---------- notification log (owner only): who got what, and "post to AGM Group" ---------- */
 async function notifLogCard(box, username, name) {
