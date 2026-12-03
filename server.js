@@ -32,11 +32,16 @@ function checkPassword(password, user) {
 /* ------------------------------------------------------------------ */
 const pad = (n) => String(n).padStart(2, '0');
 
+const tzFormats = new Map(); // building a formatter is slow: make one per time zone and reuse it
 function localParts(ts, tz) {
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  });
+  let fmt = tzFormats.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    tzFormats.set(tz, fmt);
+  }
   const p = {};
   for (const { type, value } of fmt.formatToParts(new Date(ts))) p[type] = value;
   const hour = p.hour === '24' ? '00' : p.hour;
@@ -1376,6 +1381,22 @@ const chatStore = {
     }
     return chatFile().filter((x) => x.group_id === gid && x.created_at > since && x.author !== me).length;
   },
+  /** Unread + unread-@mentions for many groups in ONE query: list = [{ gid, since }] -> { gid: { n, m } } */
+  async unreadMany(list, me) {
+    const out = {}; if (!list.length) return out;
+    if (DATABASE_URL) {
+      const r = await chatQuery(`SELECT c.group_id, count(*)::int AS n, count(*) FILTER (WHERE (',' || c.mentions || ',') LIKE $2)::int AS m
+        FROM chat_messages c JOIN unnest($3::text[], $4::bigint[]) AS r(gid, since) ON c.group_id = r.gid AND c.created_at > r.since
+        WHERE c.author <> $1 GROUP BY c.group_id`, [me, `%,${me},%`, list.map((x) => x.gid), list.map((x) => x.since)]);
+      for (const x of r.rows) out[x.group_id] = { n: x.n, m: x.m };
+      return out;
+    }
+    for (const { gid, since } of list) {
+      const rows = chatFile().filter((x) => x.group_id === gid && x.created_at > since && x.author !== me);
+      out[gid] = { n: rows.length, m: rows.filter((x) => String(x.mentions || '').split(',').includes(me)).length };
+    }
+    return out;
+  },
   async unreadMentions(gid, since, me) {
     if (DATABASE_URL) {
       const r = await chatQuery("SELECT count(*)::int AS n FROM chat_messages WHERE group_id = $1 AND created_at > $2 AND author <> $3 AND (',' || mentions || ',') LIKE $4", [gid, since, me, `%,${me},%`]);
@@ -1764,21 +1785,43 @@ function appVersion() {
   }
   return (APP_VERSION = h.digest('hex').slice(0, 12));
 }
+/** Page files: prepared once (compressed + fingerprint) so phones download them small, and not again when unchanged. */
+const zlib = require('zlib');
+const staticCache = new Map();
+function prepared(name, buf) {
+  let x = staticCache.get(name);
+  if (!x) {
+    const text = /\.(js|css|html|svg|webmanifest)$/.test(name);
+    x = { buf, etag: '"' + crypto.createHash('sha1').update(buf).digest('base64').slice(0, 20) + '"',
+      br: text ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 } }) : null,
+      gz: text ? zlib.gzipSync(buf, { level: 9 }) : null };
+    staticCache.set(name, x);
+  }
+  return x;
+}
+function sendStatic(req, res, name, buf) {
+  const x = prepared(name, buf);
+  const h = { 'Content-Type': MIME[path.extname(name)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', ETag: x.etag, Vary: 'Accept-Encoding',
+    // pictures rarely change: keep a day; app files are re-checked every time (cheap thanks to the fingerprint)
+    'Cache-Control': /\.(png|ico|svg)$/.test(name) ? 'public, max-age=86400' : 'no-cache' };
+  if (req.headers['if-none-match'] === x.etag) { res.writeHead(304, h); return res.end(); }
+  const ae = String(req.headers['accept-encoding'] || '');
+  if (x.br && /\bbr\b/.test(ae)) { res.writeHead(200, { ...h, 'Content-Encoding': 'br' }); return res.end(x.br); }
+  if (x.gz && /\bgzip\b/.test(ae)) { res.writeHead(200, { ...h, 'Content-Encoding': 'gzip' }); return res.end(x.gz); }
+  res.writeHead(200, h); return res.end(x.buf);
+}
 function serveStatic(req, res, pathname) {
   const name = pathname === '/' ? '/index.html' : pathname;
-  const headers = (n) => ({ 'Content-Type': MIME[path.extname(n)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
   if (ASSETS) {
     const key = Object.prototype.hasOwnProperty.call(ASSETS, name) ? name : '/index.html';
-    res.writeHead(200, headers(key));
-    return res.end(Buffer.from(ASSETS[key], 'base64'));
+    const cached = staticCache.get(key);
+    return sendStatic(req, res, key, cached ? cached.buf : Buffer.from(ASSETS[key], 'base64'));
   }
   let file = path.normalize(path.join(PUBLIC_DIR, name));
   if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'Forbidden');
   try {
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html');
-    const data = fs.readFileSync(file);
-    res.writeHead(200, headers(file));
-    res.end(data);
+    sendStatic(req, res, '/' + path.relative(PUBLIC_DIR, file), fs.readFileSync(file));
   } catch (e) {
     console.error('Static file error:', e.message);
     send(res, 500, 'Page files are missing from this deployment.');
@@ -2008,13 +2051,15 @@ async function api(req, res, url, body) {
     await presence.deliverNew(me.username, db.chatGroups, now);
     const pr = await presence.all();
     const isOn = (u) => (pr[u]?.seenAt || 0) > now - ONLINE_MS;
-    for (const g of db.chatGroups.filter((x) => canSeeGroup(x, me))) {
+    const visible = db.chatGroups.filter((x) => canSeeGroup(x, me));
+    const um = await chatStore.unreadMany(visible.filter((g) => g.lastAt > (db.chatRead[`${me.username}|${g.id}`] || 0)).map((g) => ({ gid: g.id, since: db.chatRead[`${me.username}|${g.id}`] || 0 })), me.username);
+    for (const g of visible) {
       const read = db.chatRead[`${me.username}|${g.id}`] || 0;
-      const unread = g.lastAt > read ? await chatStore.unread(g.id, read, me.username) : 0;
+      const unread = um[g.id]?.n || 0; void read;
       if (g.direct && !g.lastAuthor && g.createdBy !== me.username) continue; // empty private chat: only its starter sees it yet
       const other = g.direct ? g.members.find((u) => u !== me.username) : null;
       out.push({ ...g, ...(g.direct ? { name: displayName(other), other, photo: null, otherPhotoAt: findUser(other)?.photoAt || null, otherOnline: isOn(other) } : {}), member: g.members.includes(me.username),
-        onlineCount: g.members.filter((u) => u !== me.username && isOn(u)).length, canManage: canManageGroup(g, me), unread, mentioned: unread ? await chatStore.unreadMentions(g.id, read, me.username) : 0,
+        onlineCount: g.members.filter((u) => u !== me.username && isOn(u)).length, canManage: canManageGroup(g, me), unread, mentioned: um[g.id]?.m || 0,
         memberNames: g.members.map((x) => ({ username: x, name: displayName(x) })), lastAuthorName: g.lastAuthor ? displayName(g.lastAuthor) : null });
     }
     out.sort((a, b) => (b.lastAt || b.at) - (a.lastAt || a.at));

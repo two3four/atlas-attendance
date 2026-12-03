@@ -707,3 +707,14 @@ input.bad-in { border-color: var(--bad) !important; background: #fdeeee; }
 .vbar { height: 6px; background: var(--line); border-radius: 999px; margin: .4rem 0 .3rem; overflow: hidden; }
 .vbar i { display: block; height: 100%; background: linear-gradient(90deg, #0f6b5c, #25d366); border-radius: 999px; }
 .fixed-rec { display: flex; gap: .4rem; margin-top: .3rem; color: var(--muted); }
+
+/* polish: tab bar always fits; chat bubble small and out of the way */
+.tabs button { min-width: 0; }
+.tabs button > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 759px) {
+  .tabs.many button { font-size: .64rem; padding: .5rem .05rem .55rem; letter-spacing: -.01em; }
+  .tabs.many button .ico { font-size: 1.15rem; }
+  .chat-head-bubble { width: 48px; height: 48px; opacity: .92; }
+  .chat-head-bubble .ch-ico { font-size: 1.35rem; }
+  main { padding-bottom: calc(8.5rem + env(safe-area-inset-bottom)); }
+}

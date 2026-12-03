@@ -394,9 +394,9 @@ function radioToggle() {
 // small "now playing" bar above the bottom tabs
 function radioBar() {
   let bar = document.getElementById('radioBar');
-  if (!RADIO.station || !S.me) { bar?.remove(); document.body.classList.remove('radio-on'); return; }
+  if (!RADIO.station || !S.me) { bar?.remove(); if (document.body.classList.contains('radio-on')) { document.body.classList.remove('radio-on'); const h = document.getElementById('chatHead'); if (h) chatHeadPlace(h); } return; }
   if (!bar) { bar = document.createElement('div'); bar.id = 'radioBar'; bar.className = 'radio-bar'; document.body.appendChild(bar); }
-  document.body.classList.add('radio-on');
+  if (!document.body.classList.contains('radio-on')) { document.body.classList.add('radio-on'); const h = document.getElementById('chatHead'); if (h) chatHeadPlace(h); }
   const st = RADIO.status, on = st === 'playing' || st === 'loading';
   const grp = RADIO.groupId === 'shared' ? { name: 'Company radio' } : null;
   const sub = st === 'loading' ? 'Connecting…' : st === 'blocked' ? 'Tap ▶️ to join' : st === 'playing' ? '● Live' : st === 'error' ? 'Not working right now' : 'Paused';
@@ -474,7 +474,7 @@ function renderShell() {
       ${S.me.role !== 'user' ? '<button class="sm radio-btn" id="radioBtn" aria-label="Radio" title="Radio">📻</button>' : ''}
       <button class="sm" id="logoutBtn">Log out</button>
     </header>
-    <nav class="tabs">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}${k === 'chat' ? '<span class="badge hidden" id="chatBadge"></span>' : ''}</button>`).join('')}</nav>
+    <nav class="tabs ${tabs.length > 6 ? 'many' : ''}">${tabs.map(([k, i, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}"><span class="ico">${i}</span><span>${l}</span>${k === 'leaves' ? '<span class="badge hidden" id="leaveBadge"></span>' : ''}${k === 'markups' ? '<span class="badge hidden" id="reportBadge"></span>' : ''}${k === 'chat' ? '<span class="badge hidden" id="chatBadge"></span>' : ''}</button>`).join('')}</nav>
     <main id="view"></main>`;
   document.getElementById('logoutBtn').onclick = logout;
   document.getElementById('radioBtn')?.addEventListener('click', radioModal);
@@ -2342,9 +2342,10 @@ function chatHeadUpdate(r) {
   if (document.getElementById('chatPanel')) chatPanelPaint();
 }
 function chatHeadPlace(el) {
-  const pos = lsGet('chatHeadPos', { side: 'right', y: 0.62 });
+  const pos = lsGet('chatHeadPos2', { side: 'right', y: 1 });
   const size = el.offsetWidth || 56, vh = window.innerHeight;
-  el.style.top = Math.round(Math.min(vh - size - 80, Math.max(70, pos.y * vh))) + 'px';
+  const floor = vh - size - 80 - (document.body.classList.contains('radio-on') ? 62 : 0); // stay above the tab bar (and radio bar)
+  el.style.top = Math.round(Math.min(floor, Math.max(70, pos.y * vh))) + 'px';
   el.style.left = pos.side === 'left' ? '8px' : `${window.innerWidth - size - 8}px`;
   el.dataset.side = pos.side;
 }
@@ -2374,7 +2375,7 @@ function chatHeadDrag(el) {
     const hot = zone?.classList.contains('hot'); zone?.remove(); zone = null;
     if (hot) { lsSet('chatHeadOff', true); el.remove(); toast('💬 Chat bubble hidden – turn it back on in ' + (S.me.role === 'user' ? 'Account' : 'Settings')); return; }
     const mid = el.offsetLeft + el.offsetWidth / 2;
-    lsSet('chatHeadPos', { side: mid < window.innerWidth / 2 ? 'left' : 'right', y: el.offsetTop / window.innerHeight });
+    lsSet('chatHeadPos2', { side: mid < window.innerWidth / 2 ? 'left' : 'right', y: el.offsetTop / window.innerHeight });
     chatHeadPlace(el);
   };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
@@ -2414,7 +2415,7 @@ function chatHeadCard() {
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-chathead]'); if (!b) return;
   lsSet('chatHeadOff', chatHeadOn());
-  if (chatHeadOn()) { lsSet('chatHeadPos', { side: 'right', y: 0.62 }); chatHeadUpdate(null); S.chatBadgeTick?.(); } else document.getElementById('chatHead')?.remove();
+  if (chatHeadOn()) { lsSet('chatHeadPos2', { side: 'right', y: 1 }); chatHeadUpdate(null); S.chatBadgeTick?.(); } else document.getElementById('chatHead')?.remove();
   b.closest('.card').outerHTML = chatHeadCard();
 });
 /** Bar that slides down from the top for a new chat message; tap to open the chat. */
