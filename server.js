@@ -288,6 +288,8 @@ function migrate(state) {
   }
   // job tracker: private (only the owner) until he approves going public
   if (!state.hookPrivate2026) { if (state.hook) state.hook.mode = 'private'; state.hookPrivate2026 = true; }
+  // owner: messages go straight to the AGM Group again (the private chat stays for history)
+  if (!state.hookPublic2026) { if (state.hook) state.hook.mode = 'public'; state.hookPublic2026 = true; }
   // Internet bill is Rs 6,700 a month (was 7,000)
   if (!state.internet6700 && process.env.SKIP_COMPANY_DATA !== '1') {
     for (const t of state.recurring || []) if (/internet/i.test(t.name || '') && t.amount === 7000) t.amount = 6700;
@@ -2152,7 +2154,7 @@ async function api(req, res, url, body) {
   if (p === '/api/owner/hook' && (m === 'GET' || m === 'POST')) {
     if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
     if (!db.hook) db.hook = { key: crypto.randomBytes(18).toString('base64url'), enabled: false, count: 0, lastAt: null };
-    if (!db.hook.mode) db.hook.mode = 'private';
+    if (!db.hook.mode) db.hook.mode = 'public';
     if (m === 'POST') {
       if (body.action === 'regen') db.hook.key = crypto.randomBytes(18).toString('base64url');
       if (body.action === 'on') db.hook.enabled = true;

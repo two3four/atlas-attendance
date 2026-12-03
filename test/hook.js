@@ -32,7 +32,8 @@ const app = require('../server.js');
   assert.equal(pre.status, 204); assert.equal(pre.headers.get('access-control-allow-origin'), ORIGIN); assert.match(pre.headers.get('access-control-allow-headers'), /X-Atlas-Key/);
   assert.equal((await fetch(base + '/api/hook/message', { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } })).status, 403);
   assert.equal((await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': h.key, Origin: 'https://evil.example' })).status, 403, 'other websites refused');
-  // private (testing) mode by default: only the owner's private chat, others see nothing
+  // private (testing) mode: only the owner's private chat, others see nothing
+  await call('sidd', 'POST', '/api/owner/hook', { action: 'private' });
   const pv = await call(null, 'POST', '/api/hook/message', { user: 'Raheel', job: 'Test Job', date: '03-Dec-2026' }, { 'X-Atlas-Key': h.key });
   assert.equal(pv.d.mode, 'private'); assert.equal(pv.d.group, 'Job tracker (only you)'); assert.equal(pv.d.notified, 1, 'only Sidd');
   assert.ok(!(await call('usman', 'GET', '/api/chat/groups')).d.groups.some((x) => x.jobsPrivate), 'staff cannot see it');
