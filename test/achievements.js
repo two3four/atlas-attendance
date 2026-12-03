@@ -101,6 +101,17 @@ const app = require('../server.js');
   so = (await call('sidd', 'GET', '/api/owner/shoutouts')).d;
   assert.ok(!so.pending.some((x) => x.username === 'usman' && ['fire20', 'pb'].includes(x.badge.id)), 'given / skipped leave the list');
   assert.equal((await call('sidd', 'POST', '/api/owner/shoutouts', { username: 'usman', badgeId: 'teamplayer', action: 'post' })).status, 400, 'only earned badges');
+  // the admin login is Raheel: the admin's own work counts for Raheel's performance (not in team totals twice)
+  const admU = db.users.find((u) => u.role === 'admin'); const oldName = admU.name; admU.name = 'Raheel';
+  assert.ok(db.users.find((u) => u.username === 'raheel'), 'raheel staff profile exists');
+  const before = (await call('sidd', 'GET', '/api/achievements')).d.board.find((x) => x.username === 'raheel');
+  db.users.find((u) => u.username === 'raheel').projects = [{ projectId: pr.id }];
+  db.work[`admin|markups|${addDays(today, -1)}`] = 25;
+  const rh = (await call('sidd', 'GET', '/api/achievements')).d.board.find((x) => x.username === 'raheel');
+  assert.ok(rh.includesAdminWork); assert.ok(rh.monthDone >= ((before && before.monthDone) || 0), 'still counted');
+  const so2 = (await call('sidd', 'GET', '/api/owner/shoutouts')).d.pending.filter((x) => x.username === 'raheel').map((x) => x.badge.id);
+  assert.ok(so2.includes('contributor'), 'raheel earns badges from his admin work');
+  admU.name = oldName; delete db.work[`admin|markups|${addDays(today, -1)}`];
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };

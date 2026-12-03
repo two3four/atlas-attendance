@@ -1354,12 +1354,20 @@ const BADGES = [
   { id: 'teamgold', icon: '🥇', name: 'Golden Team', how: 'Your team went far beyond its target' },
 ];
 const ACH_DAYS = 120; // look back this far
+/** The staff profile of the person who uses the admin login (same name, e.g. Raheel): the admin's own work
+ *  is credited to it for streaks / badges / team board only – team totals and reports stay as they are. */
+function adminProfileUser() {
+  const a = db.users.find((u) => u.role === 'admin'); if (!a) return null;
+  const n = String(a.name || '').trim().toLowerCase();
+  return db.users.find((u) => u.role === 'user' && u.active !== false && String(u.name || '').trim().toLowerCase() === n)?.username || null;
+}
 function achievementsAll(now = Date.now()) {
   planMemo = new Map();
   try {
     const today = todayStr(now), curMonth = today.slice(0, 7);
     let from = addDays(today, -ACH_DAYS); if (db.settings.startDate && from < db.settings.startDate) from = db.settings.startDate;
     const staff = db.users.filter((u) => u.role === 'user' && u.active !== false);
+    const adminAs = adminProfileUser();
     const out = {}, monthTotals = {}; // month -> { username: { done, shared } }
     for (const u of staff) {
       const earned = {}; const earn = (id, date) => { if (!earned[id]) earned[id] = date; };
@@ -1373,6 +1381,7 @@ function achievementsAll(now = Date.now()) {
           target += dailyTargetFor(u, a, d); const v = doneFor(u.username, a.projectId, d) || 0; done += v; shared += sharedShare(u.username, a.projectId, d);
           if (v > 0) mt.projects.add(a.projectId);
         }
+        if (u.username === adminAs) for (const pr of db.projects) { const v = adminDone(pr.id, d) || 0; done += v; if (v > 0) mt.projects.add(pr.id); }
         mt.done += done; mt.shared += shared;
         if (done > 0) earn('contributor', d);
         if (d === today) { todayDone = done; todayTarget = target; }
@@ -1424,6 +1433,7 @@ function achievementsAll(now = Date.now()) {
             const ma = m.projects.find((x) => x.projectId === pr.id); minT += monthlyTargetFor(m, ma, mo);
             for (let i = 1; i <= daysInMonth(mo); i++) { const v = doneFor(m.username, pr.id, `${mo}-${pad(i)}`) || 0; teamDone += v; if (m.username === u.username) mine += v; }
           }
+          if (u.username === adminAs) mine += adminMonthDone(pr.id, mo);
           if (pr.includeAdmin) teamDone += adminMonthDone(pr.id, mo);
           if (pr.teamMonthlyTarget != null) minT = pr.teamMonthlyTarget;
           if (!mine || !minT) continue;
@@ -1431,7 +1441,7 @@ function achievementsAll(now = Date.now()) {
           if (teamDone >= (pr.stretchMonthlyTarget || minT * 1.5)) earn('teamgold', mo);
         }
       }
-      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, freeTarget: todayTarget <= 0, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
+      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, includesAdminWork: u.username === adminAs || undefined, freeTarget: todayTarget <= 0, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
     }
     // star of the month / team player: finished months only (the current one is shown as "leading")
     for (const [mo, per] of Object.entries(monthTotals)) {
