@@ -2479,7 +2479,17 @@ async function api(req, res, url, body) {
       const parts = Object.entries(db.salaryPays).filter(([k]) => k.endsWith('|' + month)).flatMap(([, l]) => l);
       const partsPaid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
       const partsDue = r2(parts.filter((x) => x.status !== 'paid').reduce((a, x) => a + x.amount, 0));
+      // salaries of earlier months still not paid -> overdue (shown with the other dues)
+      const salaryOverdue = [];
+      for (const [k, l] of Object.entries(db.salaryPays)) {
+        const [un, mo] = k.split('|'); if (!(mo < month)) continue;
+        const amt = r2((l || []).filter((x) => x.status !== 'paid').reduce((a, x) => a + x.amount, 0));
+        if (amt > 0) salaryOverdue.push({ username: un, name: findUser(un)?.name || un, month: mo, amount: amt });
+      }
+      salaryOverdue.sort((a, b) => (a.month < b.month ? -1 : 1));
+      const salaryOverdueTotal = r2(salaryOverdue.reduce((a, x) => a + x.amount, 0));
       return send(res, 200, {
+        salaryOverdue, salaryOverdueTotal,
         month, staff, payroll, payrollCalc, figures: mfig, ...es, extraExpenses: extraExp, extraIncome,
         salariesEntered: Number(mfig.salaries) || 0, partsPaid, partsDue, profitEntered: mfig.profit ?? null,
         monthTotal: r2(es.monthTotal + extraExp),

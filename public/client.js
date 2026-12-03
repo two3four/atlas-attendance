@@ -2045,7 +2045,7 @@ async function ownerView(v) {
 }
 async function ownerMain(v) {
   const [pm, c, people, sp] = await Promise.all([api('/api/owner/perms'), api('/api/owner/costs?month=' + S.month), api('/api/owner/people'), api('/api/owner/salary-pays?month=' + S.month)]);
-  let f0 = { salEntered: true, partsPaid: true, partsDue: false, expPaid: true, expDue: true, dues: false };
+  let f0 = { salEntered: true, partsPaid: true, partsDue: false, expPaid: true, expDue: true, dues: false, salOver: false };
   try { f0 = { ...f0, ...JSON.parse(localStorage.getItem('ownerCostFilter3') || '{}') }; } catch {}
   let excl = { sal: [], cat: [] };
   try { excl = { ...excl, ...JSON.parse(localStorage.getItem('ownerCostExclude') || '{}') }; } catch {}
@@ -2061,13 +2061,18 @@ async function ownerMain(v) {
         <label class="cf"><input type="checkbox" data-f="partsDue" ${f0.partsDue ? 'checked' : ''}><span>Split salaries not paid yet</span><b>${money(c.partsDue)}</b></label>
         <label class="cf"><input type="checkbox" data-f="expPaid" ${f0.expPaid ? 'checked' : ''}><span>Office expenses paid</span><b>${money(c.expPaid)}</b></label>
         <label class="cf"><input type="checkbox" data-f="expDue" ${f0.expDue ? 'checked' : ''}><span>Office expenses due (this month)</span><b>${money(c.expDue)}</b></label>
-        <label class="cf"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}><span>Dues from earlier months</span><b>${money(c.olderDuesTotal)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}><span>Expense dues from earlier months</span><b>${money(c.olderDuesTotal)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="salOver" ${f0.salOver ? 'checked' : ''}><span>⚠️ Salaries overdue (earlier months, not paid)</span><b>${money(c.salaryOverdueTotal)}</b></label>
       </div>
       <div class="grid stats" style="margin-top:.7rem">
         <div class="stat"><div class="v money" id="costTotal"></div><div class="l">Total cost (ticked)</div></div>
         <div class="stat info"><div class="v money">${money(c.revenue)}</div><div class="l">Project income</div></div>
         <div class="stat" id="profitBox"><div class="v money" id="profit"></div><div class="l" id="profitLbl">Profit</div></div>
         <div class="stat ${c.duesTotal ? 'warn' : ''}"><div class="v money">${money(c.duesTotal)}</div><div class="l">All expense dues (${c.duesCount})</div></div>
+        ${c.salaryOverdueTotal ? `<div class="stat bad"><div class="v money">${money(c.salaryOverdueTotal)}</div><div class="l">Salaries overdue</div></div>` : ''}
+      </div>
+      ${c.salaryOverdueTotal ? `<div class="notice bad small" style="margin-top:.5rem"><b>⚠️ Salaries still unpaid from earlier months:</b><br>${c.salaryOverdue.map((x) => `${esc(x.name)} – ${esc(fmtMonth(x.month))}: <b>${money(x.amount)}</b>`).join('<br>')}<br><span class="muted">Mark them paid in 💵 Salary payments (that month).</span></div>` : ''}
+      <div>
       </div>
       ${!c.salariesEntered ? `<div class="small muted" style="margin-top:.5rem">Type the salaries you paid this month in <b>✏️ Figures</b> below.</div>` : ''}
       ${Object.keys(c.byCategory).length || c.extraExpenses ? `<h3 style="margin-top:1rem">Office expenses by type</h3>
@@ -2158,7 +2163,7 @@ async function ownerMain(v) {
     // office expenses: per ticked type (paid part and/or due part) + extra whole-month figure (paid)
     const exp = Object.entries(c.byCategory).filter(([k]) => !ex.cat.includes(k)).reduce((a, [, x]) => a + (f.expPaid ? x.paid : 0) + (f.expDue ? x.due : 0), 0)
       + (c.extraExpenses && !ex.cat.includes('__extra') && f.expPaid ? c.extraExpenses : 0);
-    const total = sal + exp + (f.dues ? c.olderDuesTotal : 0);
+    const total = sal + exp + (f.dues ? c.olderDuesTotal : 0) + (f.salOver ? c.salaryOverdueTotal || 0 : 0);
     const profit = c.profitEntered != null ? c.profitEntered : c.revenue - total;
     v.querySelector('#profitLbl').textContent = c.profitEntered != null ? 'Profit (typed in)' : 'Profit';
     v.querySelector('#costTotal').textContent = money(total);

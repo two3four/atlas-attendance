@@ -178,6 +178,14 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'PUT', '/api/owner/fixed-received', { projectId: disp.id, month: mon, received: false })).status, 403, 'owner only');
   const vb2 = (await call('sidd', 'GET', '/api/owner/member-value?month=' + today.slice(0, 7))).d;
   assert.equal(vb2.rows.find((x) => x.username === 'hamza').projects.find((x) => x.id === disp.id).value, Math.round((680 / 60) * 416 * 100) / 100, '11:20 x 416');
+  // salaries not paid in an earlier month show as overdue in the next month
+  const curM = today.slice(0, 7); const [cy2, cm2] = curM.split('-').map(Number); const prevM = cm2 === 1 ? `${cy2 - 1}-12` : `${cy2}-${String(cm2 - 1).padStart(2, '0')}`;
+  db.salaryPays[`gull|${prevM}`] = [{ id: 'x1', amount: 18000, payer: 'Owner', status: 'due' }];
+  db.salaryPays[`usman|${prevM}`] = [{ id: 'x2', amount: 12000, payer: 'Owner', status: 'paid' }];
+  const cc = (await call('sidd', 'GET', '/api/owner/costs?month=' + curM)).d;
+  assert.equal(cc.salaryOverdueTotal, 18000, 'only the unpaid one'); assert.equal(cc.salaryOverdue[0].name, 'Gull');
+  assert.equal((await call('sidd', 'GET', '/api/owner/costs?month=' + prevM)).d.salaryOverdueTotal, 0, 'not overdue in its own month');
+  delete db.salaryPays[`gull|${prevM}`]; delete db.salaryPays[`usman|${prevM}`];
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };
