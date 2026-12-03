@@ -44,6 +44,11 @@ const app = require('../server.js');
   assert.equal(ap.status, 200); assert.equal(ap.d.text, '📋 Team markups today – 1');
   assert.equal((await call('admin', 'POST', '/api/owner/jobs-post', { groupId: pg0.id })).status, 403);
   h = (await call('sidd', 'POST', '/api/owner/hook', { action: 'public' })).d; assert.equal(h.mode, 'public');
+  // the count includes BOTH chats (private + AGM Group), duplicates once
+  await call(null, 'POST', '/api/hook/message', { user: 'Raheel', job: 'Public Job', date: '03-Dec-2026' }, { 'X-Atlas-Key': h.key });
+  await call(null, 'POST', '/api/hook/message', { user: 'Raheel', job: 'Test Job', date: '03-Dec-2026' }, { 'X-Atlas-Key': h.key });
+  const both = (await call('sidd', 'GET', `/api/chat/groups/${pg0.id}/jobs`)).d;
+  assert.equal(both.people.find((x) => x.name === 'Raheel').count, 2, 'Test Job (private) + Public Job (AGM), duplicate Test Job once');
   // a real message from the allowed site
   const ok = await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': h.key, Origin: ORIGIN });
   assert.equal(ok.status, 200); assert.equal(ok.h.get('access-control-allow-origin'), ORIGIN);
@@ -53,10 +58,11 @@ const app = require('../server.js');
   const last = (await call('usman', 'GET', `/api/chat/groups/${g.id}/messages`)).d.messages.pop();
   assert.equal(last.authorName, '🤖 Job tracker'); assert.deepEqual(last.mentions, ['gull']); assert.equal(last.mine, false);
   // today's job summary: duplicates (same person + job) counted once
+  const before = ((await call('usman', 'GET', `/api/chat/groups/${g.id}/jobs`)).d.people.find((x) => x.name === 'Raheel') || { count: 0 }).count;
   for (const j of ['Fern Forest', 'Benson Village', 'fern forest', 'Benson  Village']) await call(null, 'POST', '/api/hook/message', { user: 'Raheel', job: j, date: '03-Dec-2026', text: 'Picked' }, { 'X-Atlas-Key': h.key });
   const js = (await call('usman', 'GET', `/api/chat/groups/${g.id}/jobs`)).d;
   const rh = js.people.find((x) => x.name === 'Raheel');
-  assert.equal(rh.count, 2, 'Fern Forest + Benson Village, duplicates ignored'); assert.equal(js.people.find((x) => x.name === 'Gull').count, 1);
+  assert.equal(rh.count - before, 2, 'Fern Forest + Benson Village, duplicates ignored'); assert.equal(js.people.find((x) => x.name === 'Gull').count, 1);
   await call(null, 'POST', '/api/hook/message', { user: 'Raymond Daive Cabasaa', job: 'Alur Apartments', date: '03-Dec-2026' }, { 'X-Atlas-Key': h.key });
   const js2 = (await call('usman', 'GET', `/api/chat/groups/${g.id}/jobs`)).d;
   assert.equal(js2.total, js.total, 'people outside our team are not counted'); assert.equal(js2.others[0].name, 'Raymond Daive Cabasaa');

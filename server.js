@@ -1772,7 +1772,10 @@ const HOOK_AUTHOR = 'jobbot';
 async function jobSummary(gid, date, now) {
   const day = isDate(date) ? date : todayStr(now - 12 * 3600000);
   const from = zonedToUtc(day, '12:00', db.settings.timezone), to = zonedToUtc(addDays(day, 1), '12:00', db.settings.timezone);
-  const list = (await chatStore.list(gid, from - 1, 2000)).filter((x) => x.author === HOOK_AUTHOR && x.at < to);
+  // every chat the tracker posts to (AGM Group + the private one) counts together
+  const gids = [...new Set([gid, agmGroup()?.id, db.chatGroups.find((x) => x.jobsPrivate)?.id].filter(Boolean))];
+  const list = (await Promise.all(gids.map((id) => chatStore.list(id, from - 1, 2000)))).flat()
+    .filter((x) => x.author === HOOK_AUTHOR && x.at < to).sort((a, b) => a.at - b.at);
   const per = new Map();
   for (const x of list) {
     const first = String(x.text || '').split('\n')[0].replace(/^📋\s*/, '');
