@@ -2865,6 +2865,51 @@ async function valueBoard(box) {
     ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
   bindMonthPicker(box, () => valueBoard(box));
 }
+/* ---------- messages from outside (job tracker userscript) – owner settings ---------- */
+async function hookCard(box, act) {
+  let h;
+  try { h = await api('/api/owner/hook', act ? { method: 'POST', body: { action: act } } : {}); } catch (e) { box.innerHTML = `<div class="card"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
+  const script = `// ==UserScript==
+// @name         Atlas Geo – send job update
+// @match        https://kensgs.azurewebsites.net/*
+// @grant        GM_xmlhttpRequest
+// @connect      ${new URL(h.url).host}
+// ==/UserScript==
+function sendToAtlas(user, job, date, text) {
+  GM_xmlhttpRequest({
+    method: 'POST',
+    url: '${h.url}',
+    headers: { 'Content-Type': 'application/json', 'X-Atlas-Key': '${h.key}' },
+    data: JSON.stringify({ user, job, date, text }),
+    onload: (r) => console.log('Atlas:', r.status, r.responseText),
+  });
+}
+// example: sendToAtlas('Raheel', 'Spring Run Apartments', '18-Nov-2026');`;
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🔗 Messages from outside</h2>
+      <span class="pill ${h.enabled ? 'present' : 'absent'}">${h.enabled ? 'On' : 'Off'}</span></div>
+    <p class="small muted">Lets your job tracker (Tampermonkey on <b>kensgs.azurewebsites.net</b>) post updates into <b>${esc(h.agm)}</b>. Everyone on Markups gets a notification; the named person gets an @mention. The key can only post messages – it cannot read or change anything else.</p>
+    <label>Address (POST)</label><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input readonly value="${esc(h.url)}" style="font-size:.8rem"><button class="secondary sm" data-hcopy="url">Copy</button></div>
+    <label style="margin-top:.5rem">Key (header X-Atlas-Key)</label><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input readonly value="${esc(h.key)}" style="font-size:.8rem;font-family:monospace"><button class="secondary sm" data-hcopy="key">Copy</button></div>
+    <label style="margin-top:.5rem">JSON it accepts</label><code class="small" style="display:block;background:var(--bg);padding:.5rem;border-radius:8px">{"user":"Raheel","job":"Spring Run Apartments","date":"18-Nov-2026","text":"optional"}</code>
+    <div class="small muted" style="margin-top:.4rem">${h.count ? `${h.count} message${h.count > 1 ? 's' : ''} received${h.lastAt ? ` · last ${esc(chatTime(h.lastAt))}` : ''}` : 'No messages received yet.'}</div>
+    <div class="grid" style="margin-top:.6rem">
+      <button data-hact="${h.enabled ? 'off' : 'on'}" class="${h.enabled ? 'secondary' : ''}">${h.enabled ? 'Turn off' : '✅ Turn on'}</button>
+      <button class="secondary" data-hcopy="script">📋 Copy userscript</button>
+      <button class="secondary" data-htest ${h.enabled ? '' : 'disabled'}>Send test message</button>
+      <button class="ghost" data-hact="regen">🔄 New key (old one stops)</button>
+    </div></div>`;
+  const vals = { url: h.url, key: h.key, script };
+  box.querySelectorAll('[data-hcopy]').forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(vals[b.dataset.hcopy]); toast('Copied'); } catch { toast('Could not copy – select and copy it by hand', true); } });
+  box.querySelectorAll('[data-hact]').forEach((b) => b.onclick = () => {
+    if (b.dataset.hact === 'regen' && !confirm('Make a new key? The userscript will need the new key.')) return;
+    withBtn(b, () => hookCard(box, b.dataset.hact));
+  });
+  box.querySelector('[data-htest]').onclick = (e) => withBtn(e.target, async () => {
+    const r = await fetch('/api/hook/message', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Atlas-Key': h.key }, body: JSON.stringify({ user: S.me.name, job: 'Test job', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-'), text: 'Test from settings' }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Failed');
+    toast(`Posted in ${j.group} · ${j.notified} notified`); hookCard(box);
+  });
+}
 /* ---------- notification log (owner only): who got what, and "post to AGM Group" ---------- */
 async function notifLogCard(box, username, name) {
   box.innerHTML = `<div class="card"><h2>🔔 Notifications ${username ? `sent to ${esc(name)}` : 'sent to everyone'}</h2><div class="small muted">Only you can see this.</div>${loaderHTML()}</div>`;
@@ -3024,7 +3069,7 @@ async function chatRoom(v) {
     const first = newDay || !prev || prev.author !== x.author || (prev.mine !== x.mine);
     const tw = 3.3 + (x.mine ? 1.3 : 0) + (x.editedAt ? 2.9 : 0);
     return `${newDay ? `<div class="day-sep"><span>${dayLabel(x.at)}</span></div>` : ''}<div class="msg ${x.mine ? 'me' : ''} ${first ? 'first' : ''} ${x.text ? '' : 'no-txt'} ${Object.keys(x.reactions || {}).length ? 'has-reacts' : ''} ${!x.mine && (x.mentions || []).includes(S.me.username) ? 'mentioned' : ''}" data-id="${x.id}" style="--tw:${tw}rem">
-      ${x.mine || g.direct || !first ? '' : `<div class="who" data-person="${esc(x.author)}" style="color:${nameColor(x.author)}">${esc((x.authorName || '').split(' (')[0])}</div>`}
+      ${x.mine || g.direct || !first ? '' : `<div class="who" ${x.author === 'jobbot' ? '' : `data-person="${esc(x.author)}"`} style="color:${nameColor(x.author)}">${esc((x.authorName || '').split(' (')[0])}</div>`}
       ${x.reply ? `<div class="quote" data-jump="${esc(x.reply.id)}"><b>${x.reply.author === S.me.username ? 'You' : esc((x.reply.authorName || x.reply.author).split(' (')[0])}</b><span>${x.reply.kind === 'voice' ? '🎤 Voice note' : x.reply.kind === 'photo' && !x.reply.text ? '📷 Photo' : (x.reply.kind === 'photo' ? '📷 ' : '') + esc(x.reply.text)}</span></div>` : ''}
       ${x.localSrc ? `<img class="msg-img" src="${x.localSrc}" alt="Picture">` : x.hasImage ? `<img class="msg-img" data-img="${x.id}" alt="Picture">` : ''}
       ${x.hasAudio ? `<div class="voice"><span>🎤</span><audio controls preload="none" data-aud="${x.id}"></audio></div>` : ''}
@@ -3457,6 +3502,7 @@ async function adminSettings(v) {
   const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
   v.innerHTML = `
     ${profileCard()}
+    ${isOwner() ? '<div id="hookBox"></div>' : ''}
     ${isOwner() ? '' : mine}
     ${textSizeCard()}
     ${chatHeadCard()}
@@ -3502,6 +3548,7 @@ async function adminSettings(v) {
     ${passwordCard()}`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
   bindProfileCard(v);
+  if (isOwner()) hookCard(v.querySelector('#hookBox'));
   v.querySelector('#copyCron').onclick = async () => { try { await navigator.clipboard.writeText(pi.cronUrl); toast('Link copied'); } catch { v.querySelector('#cronUrl').select(); } };
   v.querySelectorAll('[data-test]').forEach((b) => b.onclick = () => withBtn(b, async () => { const r = await api('/api/admin/push/test', { method: 'POST', body: { username: b.dataset.test } }); toast(r.sent ? `Test sent to ${r.sent} device(s)` : 'Could not reach that device'); }));
   const f = v.querySelector('#setForm');

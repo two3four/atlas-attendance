@@ -1713,7 +1713,9 @@ const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === '
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
   lockedByName: db.radioLocked && db.radioLockedBy ? displayName(db.radioLockedBy) : null });
 const canManageGroup = (g, me) => !g.direct && (me.role === 'owner' || g.createdBy === me.username);
-const displayName = (un) => { const u = findUser(un); return u ? u.name : un; }; // just the name (no "(Owner)" / "(Admin)")
+const HOOK_AUTHOR = 'jobbot';
+const HOOK_ORIGINS = ['https://kensgs.azurewebsites.net'];
+const displayName = (un) => { if (un === HOOK_AUTHOR) return '🤖 Job tracker'; const u = findUser(un); return u ? u.name : un; }; // just the name (no "(Owner)" / "(Admin)")
 function cleanPhoto(v) {
   if (v === null || v === '') return null;
   if (typeof v !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) bad('Bad picture');
@@ -1871,6 +1873,41 @@ async function api(req, res, url, body) {
     await saveDb();
     return send(res, 200, { ok: true, sent, at: new Date(now).toISOString() });
   }
+  // messages from the job tracker (Tampermonkey on another site): key-protected, can only post in the AGM Group
+  if (p === '/api/hook/message') {
+    if (m !== 'POST') throw new HttpError(405, 'Use POST');
+    const h = db.hook;
+    if (!h || !h.enabled || !h.key) throw new HttpError(403, 'Messages from outside are turned off');
+    const given = String(req.headers['x-atlas-key'] || body.key || '');
+    if (given.length !== h.key.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(h.key))) throw new HttpError(401, 'Wrong key');
+    const minute = Math.floor(now / 60000);
+    if (!db.hookRate || db.hookRate.minute !== minute) db.hookRate = { minute, n: 0 };
+    if (++db.hookRate.n > 30) throw new HttpError(429, 'Too many messages – max 30 a minute');
+    const clean = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max);
+    const userIn = clean(body.user, 60), job = clean(body.job, 150), date = clean(body.date, 40), extra = clean(body.text, 500);
+    if (!job && !extra) bad('Send at least "job" or "text"');
+    const who = userIn ? db.users.find((u) => u.active !== false && String(u.name).trim().toLowerCase() === userIn.toLowerCase())
+      || findUser(userIn) : null;
+    const owner = db.users.find((u) => u.role === 'owner');
+    let g = agmGroup();
+    if (!g) {
+      g = { id: crypto.randomBytes(6).toString('hex'), name: 'AGM Group', photo: null, members: db.users.filter((u) => u.active !== false).map((u) => u.username), createdBy: owner?.username || 'admin', at: now, lastAt: now, lastText: 'Group created', lastAuthor: owner?.username || 'admin' };
+      db.chatGroups.push(g);
+    }
+    const name = who ? who.name : userIn;
+    const text = [`📋 ${[name, job, date].filter(Boolean).join(' – ')}`, extra].filter(Boolean).join('\n');
+    const mentions = who && g.members.includes(who.username) ? [who.username] : [];
+    const msg = { id: crypto.randomBytes(8).toString('hex'), groupId: g.id, author: HOOK_AUTHOR, text, image: null, imageType: null, at: now, mentions };
+    await chatStore.insert(msg);
+    g.lastAt = now; g.lastText = text.slice(0, 200); g.lastAuthor = HOOK_AUTHOR;
+    // notify everyone on Markups (the named person gets the stronger @mention one)
+    const markupsPeople = [...new Set([...projectMembers('markups').map((u) => u.username), ...mentions])].filter((u) => g.members.includes(u));
+    if (mentions.length) pushLater(mentions, { title: `📋 Job update for you`, body: text.slice(0, 160), tag: `mention-${msg.id}`, url: `/#chat/${g.id}`, gid: g.id, important: true });
+    pushLater(markupsPeople.filter((u) => !mentions.includes(u)), { title: `📋 ${g.name}`, body: text.slice(0, 160), tag: `chat-${g.id}`, url: `/#chat/${g.id}`, gid: g.id });
+    h.lastAt = now; h.count = (h.count || 0) + 1;
+    await saveDb();
+    return send(res, 200, { ok: true, posted: text, group: g.name, matchedUser: who ? who.name : null, notified: markupsPeople.length });
+  }
   if (p === '/api/logout' && m === 'POST') {
     const token = parseCookies(req).sid;
     if (token && db.sessions[token]) { delete db.sessions[token]; await saveDb(); }
@@ -1941,6 +1978,20 @@ async function api(req, res, url, body) {
     Object.assign(me, hashPassword(body.next));
     await saveDb();
     return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- outside messages (job tracker) settings – owner only ---------------- */
+  if (p === '/api/owner/hook' && (m === 'GET' || m === 'POST')) {
+    if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+    if (!db.hook) db.hook = { key: crypto.randomBytes(18).toString('base64url'), enabled: false, count: 0, lastAt: null };
+    if (m === 'POST') {
+      if (body.action === 'regen') db.hook.key = crypto.randomBytes(18).toString('base64url');
+      if (body.action === 'on') db.hook.enabled = true;
+      if (body.action === 'off') db.hook.enabled = false;
+    }
+    if (m === 'POST' || !db.hook.at) { db.hook.at = now; await saveDb(); }
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    return send(res, 200, { ...db.hook, url: `https://${host}/api/hook/message`, origins: HOOK_ORIGINS, agm: agmGroup()?.name || 'AGM Group (made on first message)' });
   }
 
   /* ---------------- notification log + "post to AGM Group" (owner only) ---------------- */
@@ -3136,14 +3187,25 @@ async function handle(req, res) {
   const st = url.searchParams.get('__s'); // Vercel fallback for page files
   if (st !== null) { url.pathname = '/' + st.replace(/^\/+/, ''); url.searchParams.delete('__s'); }
   try {
+    const isHook = url.pathname === '/api/hook/message';
+    if (isHook) {
+      // the job tracker on another website may call this one address (only this, only from the allowed site)
+      const origin = req.headers.origin;
+      if (origin && HOOK_ORIGINS.includes(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Atlas-Key'); res.setHeader('Access-Control-Max-Age', '86400');
+      }
+      if (req.method === 'OPTIONS') { res.writeHead(origin && HOOK_ORIGINS.includes(origin) ? 204 : 403); return res.end(); }
+      if (origin && !HOOK_ORIGINS.includes(origin) && new URL(origin).host !== (req.headers['x-forwarded-host'] || req.headers.host)) throw new HttpError(403, 'This website may not send messages');
+    }
     if (url.pathname.startsWith('/api/')) {
-      if (req.method !== 'GET' && req.headers.origin) {
+      if (req.method !== 'GET' && req.headers.origin && !isHook) {
         const host = req.headers['x-forwarded-host'] || req.headers.host;
         if (new URL(req.headers.origin).host !== host) throw new HttpError(403, 'Bad origin');
       }
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
       // sending a chat message / marking read skips the big lock (see chatPatch) -> the ✓ comes back faster
-      const light = req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
+      const light = !isHook && req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
       if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body));
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);

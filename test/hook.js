@@ -1,0 +1,55 @@
+'use strict';
+// Messages from outside (job tracker): node test/hook.js
+const assert = require('assert'); const fs = require('fs'); const os = require('os'); const path = require('path');
+process.env.SKIP_COMPANY_DATA = '1';
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-'));
+const app = require('../server.js');
+(async () => {
+  await app.loadDb();
+  const srv = app.createServer().listen(0); const base = `http://127.0.0.1:${srv.address().port}`;
+  const jar = {};
+  const call = async (who, method, p, body, headers = {}) => {
+    const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', cookie: jar[who] || '', ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const sc = r.headers.get('set-cookie'); if (sc) jar[who] = sc.split(';')[0];
+    const t = await r.text(); let d; try { d = JSON.parse(t); } catch { d = t; }
+    return { status: r.status, d, h: r.headers };
+  };
+  for (const [u, pw] of [['sidd', '00920092'], ['admin', 'admin@0092'], ['gull', 'gull@0092'], ['usman', 'usman@0092']]) assert.equal((await call(u, 'POST', '/api/login', { username: u, password: pw })).status, 200);
+  const msg = { user: 'Gull', job: 'Spring Run Apartments', date: '18-Nov-2026' };
+  const ORIGIN = 'https://kensgs.azurewebsites.net';
+  // only the owner sees / changes the settings
+  assert.equal((await call('admin', 'GET', '/api/owner/hook')).status, 403);
+  let h = (await call('sidd', 'GET', '/api/owner/hook')).d;
+  assert.ok(h.key.length >= 20); assert.equal(h.enabled, false);
+  assert.equal((await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': h.key })).status, 403, 'off by default');
+  h = (await call('sidd', 'POST', '/api/owner/hook', { action: 'on' })).d; assert.equal(h.enabled, true);
+  assert.equal((await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': 'wrong' })).status, 401, 'wrong key');
+  assert.equal((await call(null, 'POST', '/api/hook/message', msg)).status, 401, 'no key');
+  assert.equal((await call(null, 'GET', '/api/hook/message')).status, 405);
+  assert.equal((await call(null, 'POST', '/api/hook/message', { user: 'Gull' }, { 'X-Atlas-Key': h.key })).status, 400, 'needs job or text');
+  // CORS: preflight from the allowed site ok; another site refused
+  const pre = await fetch(base + '/api/hook/message', { method: 'OPTIONS', headers: { Origin: ORIGIN, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type,x-atlas-key' } });
+  assert.equal(pre.status, 204); assert.equal(pre.headers.get('access-control-allow-origin'), ORIGIN); assert.match(pre.headers.get('access-control-allow-headers'), /X-Atlas-Key/);
+  assert.equal((await fetch(base + '/api/hook/message', { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': h.key, Origin: 'https://evil.example' })).status, 403, 'other websites refused');
+  // a real message from the allowed site
+  const ok = await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': h.key, Origin: ORIGIN });
+  assert.equal(ok.status, 200); assert.equal(ok.h.get('access-control-allow-origin'), ORIGIN);
+  assert.equal(ok.d.posted, '📋 Gull – Spring Run Apartments – 18-Nov-2026'); assert.equal(ok.d.matchedUser, 'Gull'); assert.equal(ok.d.group, 'AGM Group');
+  const g = (await call('usman', 'GET', '/api/chat/groups')).d.groups.find((x) => x.name === 'AGM Group');
+  assert.ok(g, 'everyone sees the AGM Group');
+  const last = (await call('usman', 'GET', `/api/chat/groups/${g.id}/messages`)).d.messages.pop();
+  assert.equal(last.authorName, '🤖 Job tracker'); assert.deepEqual(last.mentions, ['gull']); assert.equal(last.mine, false);
+  // the key cannot be used for anything else
+  assert.equal((await call(null, 'GET', '/api/admin/overview', null, { 'X-Atlas-Key': h.key })).status, 401);
+  // new key -> old one stops
+  const old = h.key; h = (await call('sidd', 'POST', '/api/owner/hook', { action: 'regen' })).d;
+  assert.notEqual(h.key, old);
+  assert.equal((await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': old })).status, 401);
+  // unknown user name still posts (no mention); turned off -> refused
+  assert.equal((await call(null, 'POST', '/api/hook/message', { user: 'Someone', job: 'X' }, { 'X-Atlas-Key': h.key })).d.matchedUser, null);
+  await call('sidd', 'POST', '/api/owner/hook', { action: 'off' });
+  assert.equal((await call(null, 'POST', '/api/hook/message', msg, { 'X-Atlas-Key': h.key })).status, 403);
+  srv.close();
+  console.log('Outside message tests passed ✔');
+})().catch((e) => { console.error(e); process.exit(1); });
