@@ -246,6 +246,12 @@ function migrate(state) {
     if (!p.targetMode) { p.targetMode = 'day'; p.ratePerHour = p.ratePerHour || 0; }
   }
   // One-time change requested by the company: Markups team target 350 -> 300
+  // Markups: team MONTHLY target 350 (was blank, so it came from the daily target: 5/day x 23 days x 3 = 345)
+  if (!state.markupsMonthly350 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const mk = state.projects.find((p) => p.id === 'markups');
+    if (mk && mk.teamMonthlyTarget == null) mk.teamMonthlyTarget = 350;
+    state.markupsMonthly350 = true;
+  }
   if (!state.markupsTarget300) {
     const mk = state.projects.find((p) => p.id === 'markups');
     if (mk && mk.teamDailyTarget === 350) mk.teamDailyTarget = 300;
