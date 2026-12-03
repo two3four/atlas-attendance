@@ -1783,8 +1783,12 @@ async function jobSummary(gid, date, now) {
     const jk = job.toLowerCase().replace(/\s+/g, ' ');
     if (!per.get(key).jobs.has(jk)) per.get(key).jobs.set(jk, { job, at: x.at });
   }
-  const people = [...per.values()].map((x) => ({ name: x.name, count: x.jobs.size, jobs: [...x.jobs.values()] })).sort((a, b) => b.count - a.count);
-  return { date: day, from, people, total: people.reduce((a, x) => a + x.count, 0), messages: list.length };
+  // only OUR team counts: names that match someone in the app (other companies' people on the tracker are left out)
+  const ours = new Set(db.users.filter((u) => u.active !== false && u.role !== 'owner').map((u) => String(u.name).trim().toLowerCase()));
+  const all = [...per.values()].map((x) => ({ name: x.name, count: x.jobs.size, jobs: [...x.jobs.values()], ours: ours.has(x.name.toLowerCase()) })).sort((a, b) => b.count - a.count);
+  const people = all.filter((x) => x.ours);
+  const others = all.filter((x) => !x.ours).map((x) => ({ name: x.name, count: x.count }));
+  return { date: day, from, people, others, total: people.reduce((a, x) => a + x.count, 0), messages: list.length };
 }
 /** Private job-tracker chat that only the owner sees (testing / before approving). */
 function jobsPrivateGroup(now) {

@@ -3300,7 +3300,7 @@ async function chatRoom(v) {
       jobSum.classList.remove('hidden');
       jobSum.innerHTML = `<button type="button" class="js-head" data-jobs="toggle" title="Tap for the list (duplicates are not counted)"><span>📋 <b>Team markups today: ${r.total}</b></span><span class="small muted">${jobOpen ? '▲' : '▼'}</span></button>
         ${isOwner() && g.jobsPrivate && r.people.length ? '<button type="button" class="sm" data-jobs="post" style="margin:.2rem 0 .3rem">📣 Approve &amp; post to AGM Group</button>' : ''}
-        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count}</b><ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No markups yet today.</div>'}</div>` : ''}
+        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count}</b><ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No markups yet today.</div>'}${r.others?.length ? `<div class="small muted">Not our team (not counted): ${r.others.map((o) => `${esc(o.name)} ${o.count}`).join(', ')}</div>` : ''}</div>` : ''}
         ${hidden ? `<button type="button" class="ghost sm" data-jobs="old" style="padding:0 .2rem">${showOldJobs ? 'Hide older job messages' : `Show older job messages (${hidden})`}</button>` : ''}`;
     } catch {}
   };

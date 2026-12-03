@@ -56,6 +56,9 @@ const app = require('../server.js');
   const js = (await call('usman', 'GET', `/api/chat/groups/${g.id}/jobs`)).d;
   const rh = js.people.find((x) => x.name === 'Raheel');
   assert.equal(rh.count, 2, 'Fern Forest + Benson Village, duplicates ignored'); assert.equal(js.people.find((x) => x.name === 'Gull').count, 1);
+  await call(null, 'POST', '/api/hook/message', { user: 'Raymond Daive Cabasaa', job: 'Alur Apartments', date: '03-Dec-2026' }, { 'X-Atlas-Key': h.key });
+  const js2 = (await call('usman', 'GET', `/api/chat/groups/${g.id}/jobs`)).d;
+  assert.equal(js2.total, js.total, 'people outside our team are not counted'); assert.equal(js2.others[0].name, 'Raymond Daive Cabasaa');
   // the key cannot be used for anything else
   assert.equal((await call(null, 'GET', '/api/admin/overview', null, { 'X-Atlas-Key': h.key })).status, 401);
   // new key -> old one stops
