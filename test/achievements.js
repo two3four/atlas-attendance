@@ -112,6 +112,25 @@ const app = require('../server.js');
   const so2 = (await call('sidd', 'GET', '/api/owner/shoutouts')).d.pending.filter((x) => x.username === 'raheel').map((x) => x.badge.id);
   assert.ok(so2.includes('contributor'), 'raheel earns badges from his admin work');
   admU.name = oldName; delete db.work[`admin|markups|${addDays(today, -1)}`];
+  // per-hour project: hours from a finished shift are filled in on punch-out (e.g. Hamza's Sat/Sun dispatch)
+  const disp = (await call('sidd', 'POST', '/api/admin/projects', { name: 'Truck Dispatch', unit: 'hours', teamDailyTarget: 0 })).d;
+  await call('sidd', 'PUT', '/api/admin/projects/' + disp.id, { billing: 'hour' });
+  db.projects.find((x) => x.id === disp.id).billing = 'hour';
+  const wd = new Date(today + 'T12:00:00Z').getUTCDay();
+  const pDays = [0, 1, 2, 3, 4, 5, 6].map((d) => d === wd);
+  await call('sidd', 'PUT', '/api/admin/users/hamza', { schedule: [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '00:00', end: '23:59' })), projects: [{ projectId: 'markups', days: pDays.map((x) => !x) }, { projectId: disp.id, days: pDays }] });
+  await call('hamza', 'POST', '/api/login', { username: 'hamza', password: 'hamza@0092' });
+  const hk = `hamza|${disp.id}|${today}`;
+  db.attendance[`hamza|${today}`] = { in: Date.now() - 6.5 * 3600000 };
+  const po = await call('hamza', 'POST', '/api/user/punch-out');
+  assert.equal(po.status, 200); assert.equal(po.d.autoHours.hours, 6.5, '6h30 shift -> 6.5 H'); assert.equal(db.hours[hk], 6.5);
+  // the admin's typed hours are not overwritten
+  await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'hamza', projectId: disp.id, done: null, hours: 7 }] });
+  db.attendance[`hamza|${today}`] = { in: Date.now() - 3 * 3600000 };
+  await call('hamza', 'POST', '/api/user/punch-out');
+  assert.equal(db.hours[hk], 7, 'typed hours kept');
+  const hz = (await call('sidd', 'GET', '/api/achievements')).d.board.find((x) => x.username === 'hamza');
+  assert.ok(hz.monthHours >= 7, 'hours show on the board');
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };

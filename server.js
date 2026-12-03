@@ -251,6 +251,11 @@ function migrate(state) {
     for (const [un, list] of Object.entries(state.awardedBadges || {})) if (Array.isArray(list)) state.awardedBadges[un] = list.filter((x) => x.by !== 'start');
     state.badgesZeroStart = true;
   }
+  // Zubair's / Raheel's projects and Hamza's weekend dispatch are paid and measured per HOUR
+  if (!state.hourProjects2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    for (const p of state.projects) if (['rosor', 'samih', 'baba-gutter'].includes(p.id) || /dispatch/i.test(p.name || '')) { p.billing = 'hour'; if (p.unit === 'tasks') p.unit = 'hours'; }
+    state.hourProjects2026 = true;
+  }
   if (!state.markupsStretch550 && process.env.SKIP_COMPANY_DATA !== '1') {
     const mk = state.projects.find((p) => p.id === 'markups');
     if (mk && mk.stretchMonthlyTarget == null) mk.stretchMonthlyTarget = 550; // 350 is the minimum; 550 is the hidden goal
@@ -1356,6 +1361,24 @@ const BADGES = [
 const ACH_DAYS = 120; // look back this far
 /** The staff profile of the person who uses the admin login (same name, e.g. Raheel): the admin's own work
  *  is credited to it for streaks / badges / team board only – team totals and reports stay as they are. */
+/** After a shift: if that day's only project is a per-hour project (e.g. Hamza's Sat/Sun dispatch),
+ *  put the worked hours in for it – unless someone already typed hours for that day. */
+function autoShiftHours(u, date) {
+  const rec = db.attendance[recKey(u.username, date)];
+  if (!rec?.in || !rec?.out || rec.out <= rec.in) return null;
+  const today = userAssignments(u).filter((a) => worksOnProject(u, a, date));
+  if (today.length !== 1) return null;
+  const pr = projectById(today[0].projectId);
+  if (pr?.billing !== 'hour') return null;
+  const k = workKey(u.username, pr.id, date);
+  if (db.hours[k] != null && !db.hoursAuto?.[k]) return null; // typed by the admin: leave it
+  const h = Math.min(24, Math.round(((rec.out - rec.in) / 3600000) * 4) / 4); // to the quarter hour
+  db.hours[k] = h;
+  if (!db.hoursAuto) db.hoursAuto = {};
+  db.hoursAuto[k] = true;
+  db.workUpdated[sharedKey(pr.id, date)] = Date.now();
+  return { project: pr.name, hours: h };
+}
 function adminProfileUser() {
   const a = db.users.find((u) => u.role === 'admin'); if (!a) return null;
   const n = String(a.name || '').trim().toLowerCase();
@@ -1372,23 +1395,26 @@ function achievementsAll(now = Date.now()) {
     for (const u of staff) {
       const earned = {}; const earn = (id, date) => { if (!earned[id]) earned[id] = date; };
       const as = userAssignments(u);
-      let streak = 0, bestStreak = 0, bestDay = 0, workDays = 0, todayDone = 0, todayTarget = 0;
+      let streak = 0, bestStreak = 0, bestDay = 0, workDays = 0, todayDone = 0, todayTarget = 0, workedHours = 0;
       const months = {};
       for (let d = from; d <= today; d = addDays(d, 1)) {
         let target = 0, done = 0, shared = 0;
         const mo = d.slice(0, 7); const mt = (months[mo] = months[mo] || { done: 0, shared: 0, projects: new Set() });
         for (const a of as) {
           target += dailyTargetFor(u, a, d); const v = doneFor(u.username, a.projectId, d) || 0; done += v; shared += sharedShare(u.username, a.projectId, d);
-          if (v > 0) mt.projects.add(a.projectId);
+          const hrs = projectById(a.projectId)?.billing === 'hour' ? db.hours[workKey(u.username, a.projectId, d)] || 0 : 0;
+          if (hrs > 0) { mt.hours = (mt.hours || 0) + hrs; workedHours += hrs; }
+          if (v > 0 || hrs > 0) mt.projects.add(a.projectId);
         }
         if (u.username === adminAs) for (const pr of db.projects) { const v = adminDone(pr.id, d) || 0; done += v; if (v > 0) mt.projects.add(pr.id); }
         mt.done += done; mt.shared += shared;
-        if (done > 0) earn('contributor', d);
+        const dayWork = done > 0 || workedHours > 0; workedHours = 0;
+        if (dayWork) earn('contributor', d);
         if (d === today) { todayDone = done; todayTarget = target; }
         // projects without a daily target (tasks, hours …): a day with work counts as "on target",
         // a normal working day with nothing done breaks the streak; off days / leave never do
         const free = target <= 0;
-        if (free && done <= 0) {
+        if (free && !dayWork) {
           const working = d < today && !onApprovedLeave(u, d) && as.some((a) => worksOnProject(u, a, d));
           if (working && workDays) { streak = 0; }
           continue;
@@ -1441,7 +1467,7 @@ function achievementsAll(now = Date.now()) {
           if (teamDone >= (pr.stretchMonthlyTarget || minT * 1.5)) earn('teamgold', mo);
         }
       }
-      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, includesAdminWork: u.username === adminAs || undefined, freeTarget: todayTarget <= 0, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
+      out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, includesAdminWork: u.username === adminAs || undefined, monthHours: Math.round((months[curMonth]?.hours || 0) * 100) / 100, freeTarget: todayTarget <= 0, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
     }
     // star of the month / team player: finished months only (the current one is shown as "leading")
     for (const [mo, per] of Object.entries(monthTotals)) {
@@ -2140,8 +2166,9 @@ async function api(req, res, url, body) {
       const open = openRecord(me, now);
       if (!open) bad('You are not punched in.');
       open.rec.out = now;
+      const auto = autoShiftHours(me, open.date);
       await saveDb();
-      return send(res, 200, { ok: true, date: open.date, out: now });
+      return send(res, 200, { ok: true, date: open.date, out: now, autoHours: auto });
     }
     if (p === '/api/user/month' && m === 'GET') {
       const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
@@ -2697,7 +2724,7 @@ async function api(req, res, url, body) {
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
           teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
-          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null,
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour',
         };
       });
       return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });
@@ -2734,6 +2761,7 @@ async function api(req, res, url, body) {
         if (e.hours !== undefined) {
           if (e.hours === null || e.hours === '') delete db.hours[k];
           else { const h = Number(e.hours); if (!Number.isFinite(h) || h < 0 || h > 24) bad(`Hours for ${u.name} must be 0–24`); db.hours[k] = Math.round(h * 100) / 100; }
+          if (db.hoursAuto && db.hours[k] !== db.hoursAuto[k]) delete db.hoursAuto[k];
         }
         if (e.done === null || e.done === '' || e.done === undefined) { delete db.work[k]; continue; }
         const v = Number(e.done);
@@ -2803,6 +2831,7 @@ async function api(req, res, url, body) {
       }
       if (body.note !== undefined) rec.note = String(body.note).slice(0, 300);
       if (!rec.in && !rec.override && !rec.note) delete db.attendance[k]; else db.attendance[k] = rec;
+      autoShiftHours(u, body.date); // admin corrected the times -> per-hour project hours follow
       await saveDb();
       return send(res, 200, { ok: true });
     }

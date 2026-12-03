@@ -1359,7 +1359,7 @@ async function adminMarkups(v) {
       ${r.projects.length > 1 ? `<label style="margin-top:.6rem">Project</label>
       <div class="chips proj-pick">${r.projects.map((p) => `<button type="button" class="chip-btn ${p.id === sel.id ? 'on' : ''}" data-pickproj="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${S.markDate < r.editableFrom ? `<div class="notice bad small" style="margin-top:.5rem">🔒 This day is locked. The admin can change this month only — ask the owner.</div>` : ''}
-      <details class="howto"><summary>How it works</summary>      <div class="small muted">1) Type each person's <b>own</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (without shared work). 2) Add shared work once below – each person's part is added to their count. 3) Check the totals and tap <b>Confirm &amp; save</b>.</div></details>
+      <details class="howto"><summary>How it works</summary>      <div class="small muted">1) Type each person's <b>own</b> count for <b>${esc(fmtDate(S.markDate, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> (without shared work). 2) Add shared work once below – each person's part is added to their count. 3) Check the totals and tap <b>Confirm &amp; save</b>.<br><b>M</b> = markups · <b>H</b> = hours worked. Per-hour projects only need <b>H</b>; weekend shift hours on them are filled in when the person punches out.</div></details>
       ${r.projects.length ? '<button class="block secondary" id="shareRep" style="margin-top:.7rem">📤 Share daily report (image / WhatsApp)</button>' : ''}
     </div>
     ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).length ? `<div class="notice warn small">📥 Other reports waiting: ${pend.filter((x) => !(x.date === S.markDate && sel && x.projectId === sel.id)).map((x) => `<button type="button" class="ghost sm" data-goreport="${esc(x.id)}">${esc(x.name)} ${num(x.count)} · ${esc(x.project)} · ${esc(fmtDate(x.date))}</button>`).join(' ')}</div>` : ''}
@@ -1373,20 +1373,21 @@ async function adminMarkups(v) {
           <button type="button" class="ok sm" data-repok>✓ Add</button><button type="button" class="ghost sm" data-repno style="color:var(--bad)">✕</button>
         </div>`).join('')}
         <div class="small muted">✓ Add puts the number into that person's count below (saved straight away).</div></div>` : ''}
-      <div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
-      ${progress(p.teamDone, p.teamTarget)}
-      <div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}${p.teamStretch ? ` · 🎯 goal ${num(p.teamStretch)}` : ''}</div>
+      ${p.perHour ? `<div class="row between"><h2 style="margin:0">${esc(p.name)} <span class="pill off">per hour</span></h2><span class="small">today <b>${num(p.members.reduce((x, m) => x + (m.hours || 0), 0))} H</b> · month <b>${num(p.members.reduce((x, m) => x + (m.monthHours || 0), 0))} H</b></span></div>`
+      : `<div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
+      ${progress(p.teamDone, p.teamTarget)}`}
+      ${p.perHour ? '<div class="small muted" style="margin:.3rem 0 .2rem">Type the <b>hours worked (H)</b> for each person. Shift hours are filled in when they punch out.</div>' : `<div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}${p.teamStretch ? ` · 🎯 goal ${num(p.teamStretch)}` : ''}</div>`}
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
           <div style="min-width:0"><b>${esc(m.name)}</b>
-            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : ''}`} · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})</div>
-            ${progress(m.done || 0, m.target)}
+            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : p.perHour ? `This month <b>${num(m.monthHours || 0)} H</b>` : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : ''}`}${p.perHour ? '' : ` · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})`}</div>
+            ${p.perHour ? '' : progress(m.done || 0, m.target)}
           </div>
-          <div class="two-in"><label><span>${esc(p.unit)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)}"></label>
-            <label><span>hours</span><input type="number" min="0" max="24" step="0.25" inputmode="decimal" data-hours="${esc(m.username)}" value="${m.hours ?? ''}" placeholder="0" aria-label="${esc(m.name)} hours"></label></div>
+          <div class="two-in ${p.perHour ? 'h-only' : ''}"><label class="${p.perHour ? 'cnt-hide' : ''}"><span title="${esc(p.unit)}">${p.unit === 'markups' ? 'M' : esc(p.unit)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)}"></label>
+            <label><span title="hours">H</span><input type="number" min="0" max="24" step="0.25" inputmode="decimal" data-hours="${esc(m.username)}" value="${m.hours ?? ''}" placeholder="0" aria-label="${esc(m.name)} hours"></label></div>
           <div class="small" data-detail="${esc(m.username)}" style="grid-column:1/-1;margin-top:-.3rem"></div>
         </div>`).join('') : '<p class="muted">Nobody is assigned. Assign people in Staff → Manage, or edit the project below.</p>'}
-      ${p.members.length >= 2 ? `<div class="shared-box">
+      ${p.members.length >= 2 && !p.perHour ? `<div class="shared-box">
         <div class="row between"><b>🤝 Shared work</b><button type="button" class="secondary sm" data-addsh>+ Add shared</button></div>
         <details class="howto"><summary class="small">What is shared work?</summary><div class="small muted">Markups done together by 2 or more people. Type each person's <b>own</b> markups above, and the shared ones only here — each person's part is <b>added</b> to their count. E.g. Usman 3, Gull 2, 12 shared equally → Usman 3 + 6 = <b>9</b>, Gull 2 + 6 = <b>8</b>, team <b>17</b>.</div></details>
         <div class="sh-list">${p.shared.map((e) => sharedEntryHtml(p, e)).join('')}</div>
@@ -2649,7 +2650,7 @@ function teamBoardHTML(r) {
   return `<div class="card"><div class="row between"><h2 style="margin:0">🏅 Team board</h2><span class="small muted">this month</span></div>
     <div class="small muted" style="margin:.2rem 0 .4rem">🔥 = working days in a row on target (or with work done, for projects without a daily target) · tap a name for details</div>
     <ul class="board">${r.board.map((b) => `<li data-bperson="${esc(b.username)}">${userDp(b, 40)}
-      <div class="b-mid"><div class="row between"><b>${esc(b.name)}${b.leading ? ' 👑' : ''}</b><span class="b-num"><b>${num(b.monthDone)}</b>${b.monthShare ? ` <span class="small muted">${num(b.monthShare)}%</span>` : ''}</span></div>
+      <div class="b-mid"><div class="row between"><b>${esc(b.name)}${b.leading ? ' 👑' : ''}</b><span class="b-num"><b>${num(b.monthDone)}</b> M${b.monthHours ? ` · <b>${num(b.monthHours)}</b> H` : ''}${b.monthShare ? ` <span class="small muted">${num(b.monthShare)}%</span>` : ''}</span></div>
         <div class="row between"><span class="small">${b.streak ? `<span class="hot">🔥 ${b.streak}</span>` : '<span class="muted">🔥 0</span>'}${b.ontime ? ` · 🕘 ${b.ontime}` : ''}${b.includesAdminWork ? ' · <span class="muted">incl. admin work</span>' : ''}</span><span class="b-badges">${badgesRow(b.badges, 6)}</span></div></div></li>`).join('')}</ul></div>`;
 }
 async function appendTeamBoard(v, where = 'beforeend') {

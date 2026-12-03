@@ -694,3 +694,5 @@ body.in-chat .composer { bottom: 0; background: transparent; border-top: 0; padd
 .so-mid { flex: 1; min-width: 0; }
 .so-btns { display: flex; flex-direction: column; gap: .25rem; }
 button.pm-badge { color: var(--text); font-weight: 400; cursor: pointer; }
+.two-in.h-only { grid-template-columns: 1fr; }
+.two-in .cnt-hide { display: none !important; }
