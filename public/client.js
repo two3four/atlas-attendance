@@ -2639,7 +2639,7 @@ async function chatList(v) {
   const b = document.getElementById('chatBadge'); if (b) { b.textContent = r.unreadTotal; b.classList.toggle('hidden', !r.unreadTotal); }
   S.radioState = r.radio || S.radioState;
   v.innerHTML = `
-    ${S.me.role !== 'user' || (S.me.projects || []).some((a) => a.projectId === 'markups') ? '<div class="card voice-card" id="voiceCard"></div>' : ''}
+    <div class="card voice-card" id="voiceCard"></div>
     <div class="card g-radio" data-radio-strip></div>
     <div class="wa-list">
       <div class="wa-list-head"><h2>Chats</h2></div>
@@ -2663,7 +2663,7 @@ async function chatList(v) {
 /* directly (WebRTC); our server only passes the hand-shake messages.   */
 /* Sound goes out only while you speak; noise/echo removed by the phone. */
 /* =================================================================== */
-const V = { joined: false, me: null, stream: null, pcs: new Map(), audios: new Map(), people: [], muted: false, deaf: false, forced: false, timer: null, ctx: null, speaking: new Set(), talking: false };
+const V = { room: null, rooms: [], joined: false, me: null, stream: null, pcs: new Map(), audios: new Map(), people: [], muted: false, deaf: false, forced: false, timer: null, ctx: null, speaking: new Set(), talking: false };
 let ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
 const vapi = (p, body) => api('/api/voice/' + p, body ? { method: 'POST', body } : {});
 function vSignal(to, kind, data) { vapi('signal', { to, kind, data }).catch(() => {}); }
@@ -2716,7 +2716,7 @@ async function vPoll() {
   if (!V.joined) return;
   try {
     const r = await vapi('poll', { muted: V.muted || V.forced });
-    V.people = r.people;
+    V.people = r.people; if (r.rooms) V.rooms = r.rooms;
     for (const s2 of r.signals) await vHandle(s2);
     const others = r.people.filter((x) => x.username !== V.me).map((x) => x.username);
     for (const un of [...V.pcs.keys()]) if (!others.includes(un)) vDrop(un);
@@ -2731,7 +2731,8 @@ async function vPoll() {
   } catch {}
   vPaint();
 }
-async function voiceJoin() {
+async function voiceJoin(room = 'markups') {
+  if (V.joined) { if (V.room === room) return; await voiceLeave(); } // switching rooms
   if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) return toast('This browser cannot do voice. Use Chrome or Edge.', true);
   try {
     V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
@@ -2748,11 +2749,11 @@ async function voiceJoin() {
     const talk = Date.now() - last < 450;
     if (talk !== V.talking) { V.talking = talk; vApplyMic(); talk ? V.speaking.add(V.me) : V.speaking.delete(V.me); vPaint(); }
   });
-  const r = await vapi('join', {});
+  const r = await vapi('join', { room });
   if (r.iceServers) ICE = r.iceServers;
-  V.me = r.me; V.people = r.people; V.joined = true; V.joinedAt = Date.now(); V.muted = false; V.deaf = false; V.forced = false; V.talking = false; vApplyMic();
+  V.room = r.room; V.me = r.me; V.people = r.people; V.joined = true; V.joinedAt = Date.now(); V.muted = false; V.deaf = false; V.forced = false; V.talking = false; vApplyMic();
   clearInterval(V.timer); V.timer = setInterval(vPoll, 1200); vPoll();
-  toast('🎧 You joined the voice room');
+  toast(`🎧 You joined the ${r.room === 'general' ? 'General' : 'Markups'} room`);
   vPaint();
 }
 async function voiceLeave(silent) {
@@ -2765,19 +2766,23 @@ async function voiceLeave(silent) {
 }
 window.addEventListener('pagehide', () => { if (V.joined) navigator.sendBeacon?.('/api/voice/leave', new Blob(['{}'], { type: 'application/json' })); });
 function voiceCardHTML() {
-  const ppl = V.people || [];
   const mgr = S.me.role === 'owner' || S.me.role === 'admin';
-  return `<div class="row between"><b>🎧 Markups voice room</b><span class="small muted">${ppl.length ? `${ppl.length} in room` : 'nobody yet'}</span></div>
-    <div class="v-people">${ppl.map((x) => { const pc = V.pcs.get(x.username); const cs = x.username === V.me || !V.joined ? '' : !pc ? 'waiting' : pc.connectionState;
+  const rooms = V.rooms.length ? V.rooms : [{ id: 'markups', name: 'Markups', people: [] }, { id: 'general', name: 'General', people: [] }];
+  const roomHTML = (rm) => {
+    const here = V.joined && V.room === rm.id;
+    const ppl = here ? V.people : rm.people;
+    return `<div class="v-room ${here ? 'here' : ''}"><div class="row between"><b>${rm.id === 'general' ? '🎙' : '🎧'} ${esc(rm.name)} room</b><span class="small muted">${ppl.length ? `${ppl.length} in room` : 'empty'}</span></div>
+    <div class="v-people">${ppl.map((x) => { const pc = V.pcs.get(x.username); const cs = x.username === V.me || !here ? '' : !pc ? 'waiting' : pc.connectionState;
       const badge = cs === 'connected' ? '<span class="v-st ok">🟢 connected</span>' : cs === 'failed' ? '<span class="v-st bad">⚠️ can\'t connect</span>' : cs ? '<span class="v-st">⏳ connecting…</span>' : '';
-      return `<div class="v-p ${V.speaking.has(x.username) ? 'talk' : ''}">${userDp(x, 44)}<span class="small">${esc(x.username === V.me ? 'You' : x.name.split(' ')[0])}${x.muted || x.forceMuted ? ' 🔇' : ''}</span>${badge}
-      ${mgr && V.joined && x.username !== V.me ? `<button class="ghost sm" data-vforce="${esc(x.username)}" data-on="${x.forceMuted ? '0' : '1'}">${x.forceMuted ? 'Unmute' : 'Mute'}</button>` : ''}</div>`; }).join('') || '<span class="small muted">Join and talk with your team while you work.</span>'}</div>
-    ${V.joined ? `<div class="v-ctrl"><button class="${V.muted || V.forced ? '' : 'secondary'} sm" data-v="mute" ${V.forced ? 'disabled' : ''}>${V.muted || V.forced ? '🔇 Unmute' : '🎤 Mute'}</button>
+      return `<div class="v-p ${here && V.speaking.has(x.username) ? 'talk' : ''}">${userDp(x, 44)}<span class="small">${esc(x.username === V.me ? 'You' : x.name.split(' ')[0])}${x.muted || x.forceMuted ? ' 🔇' : ''}</span>${badge}
+      ${mgr && here && x.username !== V.me ? `<button class="ghost sm" data-vforce="${esc(x.username)}" data-on="${x.forceMuted ? '0' : '1'}">${x.forceMuted ? 'Unmute' : 'Mute'}</button>` : ''}</div>`; }).join('')}</div>
+    ${here ? `<div class="v-ctrl"><button class="${V.muted || V.forced ? '' : 'secondary'} sm" data-v="mute" ${V.forced ? 'disabled' : ''}>${V.muted || V.forced ? '🔇 Unmute' : '🎤 Mute'}</button>
       <button class="${V.deaf ? '' : 'secondary'} sm" data-v="deaf">${V.deaf ? '🔈 Hear again' : '🎧 Deafen'}</button><button class="sm danger" data-v="leave">Leave</button></div>
       ${V.ctx && V.ctx.state !== 'running' ? '<button class="sm" data-v="sound" style="margin-top:.4rem">🔊 Tap to turn sound on</button>' : ''}
-      ${[...V.pcs.values()].some((pc) => pc.connectionState === 'failed') || (V.joinedAt && Date.now() - V.joinedAt > 15000 && [...V.pcs.values()].some((pc) => pc.connectionState !== 'connected')) ? `<div class="notice warn small" style="margin-top:.4rem">Some phones can't connect directly – usually because people are on different internet / mobile networks. ${isOwner() ? 'Add a free relay in <b>Settings → 🎧 Voice relay</b>.' : 'Ask Sidd to add the voice relay.'}</div>` : ''}
-      <div class="small muted" style="margin-top:.3rem">Your mic only sends sound while you speak. Keep the app open on screen.</div>`
-    : '<button class="sm" data-v="join" style="margin-top:.4rem">🎧 Join voice</button>'}`;
+      ${[...V.pcs.values()].some((pc) => pc.connectionState === 'failed') || (V.joinedAt && Date.now() - V.joinedAt > 15000 && [...V.pcs.values()].some((pc) => pc.connectionState !== 'connected')) ? `<div class="notice warn small" style="margin-top:.4rem">Some phones can't connect directly – usually different internet / mobile networks. ${isOwner() ? 'Check <b>Settings → 🎧 Voice relay</b>.' : 'Ask Sidd to check the voice relay.'}</div>` : ''}`
+      : `<button class="sm ${V.joined ? 'secondary' : ''}" data-v="join" data-room="${rm.id}" style="margin-top:.3rem">${V.joined ? '↪ Switch to this room' : '🎧 Join'}</button>`}</div>`;
+  };
+  return rooms.map(roomHTML).join('') + '<div class="small muted" style="margin-top:.4rem">Your mic only sends sound while you speak. Keep the app open on screen.</div>';
 }
 function vPaint() {
   document.querySelectorAll('[data-voice-card]').forEach((el) => { el.innerHTML = voiceCardHTML(); });
@@ -2788,14 +2793,14 @@ function vPaint() {
   setOn(true);
   if (!bar) { bar = document.createElement('div'); bar.id = 'voiceBar'; bar.className = 'voice-bar'; document.body.appendChild(bar); }
   const talkers = V.people.filter((x) => V.speaking.has(x.username)).map((x) => (x.username === V.me ? 'You' : x.name.split(' ')[0]));
-  bar.innerHTML = `<button class="vb-main" data-v="open"><span class="${talkers.length ? 'vb-live' : ''}">🎧</span><span class="rb-txt"><b>Voice · ${V.people.length} in room</b><small>${talkers.length ? '🗣 ' + esc(talkers.join(', ')) : 'quiet'}</small></span></button>
+  bar.innerHTML = `<button class="vb-main" data-v="open"><span class="${talkers.length ? 'vb-live' : ''}">🎧</span><span class="rb-txt"><b>${V.room === 'general' ? 'General' : 'Markups'} voice · ${V.people.length} in room</b><small>${talkers.length ? '🗣 ' + esc(talkers.join(', ')) : 'quiet'}</small></span></button>
     <button class="rb-btn" data-v="mute" ${V.forced ? 'disabled' : ''}>${V.muted || V.forced ? '🔇' : '🎤'}</button><button class="rb-btn" data-v="leave" aria-label="Leave">📴</button>`;
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-v], [data-vforce]'); if (!b || !S.me) return;
   if (b.dataset.vforce) return vapi('mute', { username: b.dataset.vforce, on: b.dataset.on === '1' }).then(vPoll).catch((err) => toast(err.message, true));
   const a = b.dataset.v;
-  if (a === 'join') return withBtn(b, voiceJoin);
+  if (a === 'join') return withBtn(b, () => voiceJoin(b.dataset.room || 'markups'));
   if (a === 'leave') return voiceLeave();
   if (a === 'mute') { V.muted = !V.muted; vApplyMic(); vapi('poll', { muted: V.muted }).catch(() => {}); return vPaint(); }
   if (a === 'deaf') { V.deaf = !V.deaf; V.audios.forEach((x) => { if (x.out) x.out.gain.gain.value = V.deaf ? 0 : 1; }); V.ctx?.resume(); return vPaint(); }
@@ -2804,7 +2809,7 @@ document.addEventListener('click', (e) => {
 });
 async function voiceCardInto(el) {
   el.setAttribute('data-voice-card', ''); el.innerHTML = voiceCardHTML();
-  const refresh = async () => { if (!document.body.contains(el)) return clearInterval(t); if (!V.joined) { try { V.people = (await vapi('room')).people; vPaint(); } catch {} } };
+  const refresh = async () => { if (!document.body.contains(el)) return clearInterval(t); if (!V.joined) { try { V.rooms = (await vapi('room')).rooms || []; vPaint(); } catch {} } };
   const t = setInterval(refresh, 6000); refresh();
 }
 async function relayCard(box) {

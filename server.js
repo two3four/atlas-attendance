@@ -388,6 +388,7 @@ function getPool() {
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS chat_receipts (username TEXT NOT NULL, group_id TEXT NOT NULL, kind CHAR(1) NOT NULL, at BIGINT NOT NULL)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_receipts_group ON chat_receipts (group_id, at)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_people (username TEXT PRIMARY KEY, joined_at BIGINT NOT NULL, seen_at BIGINT NOT NULL, muted BOOLEAN NOT NULL DEFAULT false, force_muted BOOLEAN NOT NULL DEFAULT false)'))
+      .then(() => pgPool.query("ALTER TABLE voice_people ADD COLUMN IF NOT EXISTS room TEXT NOT NULL DEFAULT 'markups'"))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_signals (id BIGSERIAL PRIMARY KEY, to_user TEXT NOT NULL, from_user TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at BIGINT NOT NULL)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS voice_signals_to ON voice_signals (to_user, id)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
@@ -1717,11 +1718,11 @@ const voiceMem = { people: {}, signals: [], nextId: 1 };
 const voice = {
   async upsert(un, at, muted) {
     if (DATABASE_URL) { await chatQuery('INSERT INTO voice_people (username, joined_at, seen_at, muted) VALUES ($1,$2,$2,$3) ON CONFLICT (username) DO UPDATE SET seen_at = $2, muted = $3', [un, at, !!muted]); return; }
-    const p0 = voiceMem.people[un]; voiceMem.people[un] = { joined_at: p0?.joined_at || at, seen_at: at, muted: !!muted, force_muted: p0?.force_muted || false };
+    const p0 = voiceMem.people[un]; voiceMem.people[un] = { joined_at: p0?.joined_at || at, seen_at: at, muted: !!muted, force_muted: p0?.force_muted || false, room: p0?.room || 'markups' };
   },
-  async rejoin(un, at) { // fresh join: reset the join time and any force-mute
-    if (DATABASE_URL) { await chatQuery('INSERT INTO voice_people (username, joined_at, seen_at) VALUES ($1,$2,$2) ON CONFLICT (username) DO UPDATE SET joined_at = $2, seen_at = $2, force_muted = false', [un, at]); await chatQuery('DELETE FROM voice_signals WHERE to_user = $1', [un]); return; }
-    voiceMem.people[un] = { joined_at: at, seen_at: at, muted: false, force_muted: false }; voiceMem.signals = voiceMem.signals.filter((x) => x.to_user !== un);
+  async rejoin(un, at, room) { // fresh join (or switch room): reset the join time and any force-mute
+    if (DATABASE_URL) { await chatQuery('INSERT INTO voice_people (username, joined_at, seen_at, room) VALUES ($1,$2,$2,$3) ON CONFLICT (username) DO UPDATE SET joined_at = $2, seen_at = $2, force_muted = false, room = $3', [un, at, room]); await chatQuery('DELETE FROM voice_signals WHERE to_user = $1', [un]); return; }
+    voiceMem.people[un] = { joined_at: at, seen_at: at, muted: false, force_muted: false, room }; voiceMem.signals = voiceMem.signals.filter((x) => x.to_user !== un);
   },
   async leave(un) {
     if (DATABASE_URL) { await chatQuery('DELETE FROM voice_people WHERE username = $1', [un]); await chatQuery('DELETE FROM voice_signals WHERE to_user = $1 OR from_user = $1', [un]); return; }
@@ -1730,10 +1731,10 @@ const voice = {
   async list(now) {
     if (DATABASE_URL) {
       await chatQuery('DELETE FROM voice_people WHERE seen_at < $1', [now - VOICE_ALIVE_MS]);
-      return (await chatQuery('SELECT username, joined_at, muted, force_muted FROM voice_people ORDER BY joined_at')).rows.map((x) => ({ username: x.username, joinedAt: Number(x.joined_at), muted: x.muted, forceMuted: x.force_muted }));
+      return (await chatQuery('SELECT username, joined_at, muted, force_muted, room FROM voice_people ORDER BY joined_at')).rows.map((x) => ({ username: x.username, joinedAt: Number(x.joined_at), muted: x.muted, forceMuted: x.force_muted, room: x.room }));
     }
     for (const [k, v] of Object.entries(voiceMem.people)) if (v.seen_at < now - VOICE_ALIVE_MS) delete voiceMem.people[k];
-    return Object.entries(voiceMem.people).sort((a, b) => a[1].joined_at - b[1].joined_at).map(([k, v]) => ({ username: k, joinedAt: v.joined_at, muted: v.muted, forceMuted: v.force_muted }));
+    return Object.entries(voiceMem.people).sort((a, b) => a[1].joined_at - b[1].joined_at).map(([k, v]) => ({ username: k, joinedAt: v.joined_at, muted: v.muted, forceMuted: v.force_muted, room: v.room || 'markups' }));
   },
   async forceMute(un, on) {
     if (DATABASE_URL) { await chatQuery('UPDATE voice_people SET force_muted = $2 WHERE username = $1', [un, !!on]); return; }
@@ -1753,8 +1754,10 @@ const voice = {
     return mine.map((x) => ({ from: x.from_user, kind: x.kind, data: x.data }));
   },
 };
-/** Who may use the Markups voice room: people on Markups + owner/admin. */
-const canVoice = (u) => isManager(u) || (u.projects || []).some((a) => a.projectId === 'markups');
+/** Voice rooms: Markups (people on Markups + owner/admin) and General (everyone). */
+const VOICE_ROOMS = { markups: 'Markups', general: 'General' };
+const canRoom = (u, room) => room === 'general' || isManager(u) || (u.projects || []).some((a) => a.projectId === 'markups');
+const canVoice = (u) => canRoom(u, 'general');
 const canSeeGroup = (g, me) => g.members.includes(me.username) || (me.role === 'owner' && !g.direct);
 /** One company radio for everyone: who set it, and whether owner/admin locked it. */
 const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: displayName(db.radio.by) } : null, locked: !!db.radioLocked,
@@ -2030,10 +2033,18 @@ async function api(req, res, url, body) {
   /* ---------------- Markups voice room ---------------- */
   if (p.startsWith('/api/voice/')) {
     if (!canVoice(me)) throw new HttpError(403, 'The voice room is for the Markups team');
-    const people = async () => (await voice.list(now)).map((x) => ({ ...x, name: displayName(x.username), photoAt: findUser(x.username)?.photoAt || null }));
+    const everyone = async () => (await voice.list(now)).map((x) => ({ ...x, name: displayName(x.username), photoAt: findUser(x.username)?.photoAt || null }));
+    const rooms = async () => { const all = await everyone(); return Object.keys(VOICE_ROOMS).filter((r2) => canRoom(me, r2)).map((r2) => ({ id: r2, name: VOICE_ROOMS[r2], people: all.filter((x) => x.room === r2) })); };
+    const myRoom = async () => (await everyone()).find((x) => x.username === me.username)?.room || null;
+    const people = async (room) => { const r2 = room || await myRoom(); return (await everyone()).filter((x) => x.room === r2); };
     const iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }, ...(Array.isArray(db.voiceRelay) ? db.voiceRelay : [])];
-    if (p === '/api/voice/room' && m === 'GET') return send(res, 200, { people: await people(), relay: Array.isArray(db.voiceRelay) && db.voiceRelay.length > 0 });
-    if (p === '/api/voice/join' && m === 'POST') { await voice.rejoin(me.username, now); return send(res, 200, { me: me.username, people: await people(), iceServers }); }
+    if (p === '/api/voice/room' && m === 'GET') return send(res, 200, { rooms: await rooms(), people: await people('markups'), relay: Array.isArray(db.voiceRelay) && db.voiceRelay.length > 0 });
+    if (p === '/api/voice/join' && m === 'POST') {
+      const room = VOICE_ROOMS[body.room] ? body.room : 'markups';
+      if (!canRoom(me, room)) throw new HttpError(403, 'This voice room is for the Markups team');
+      await voice.rejoin(me.username, now, room);
+      return send(res, 200, { me: me.username, room, people: await people(room), iceServers });
+    }
     if (p === '/api/voice/relay' && (m === 'GET' || m === 'PUT')) { // owner: relay (TURN) servers so phones on different networks can connect
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
       if (m === 'PUT') {
@@ -2050,8 +2061,9 @@ async function api(req, res, url, body) {
     if (p === '/api/voice/leave' && m === 'POST') { await voice.leave(me.username); return send(res, 200, { ok: true }); }
     if (p === '/api/voice/poll' && m === 'POST') {
       await voice.upsert(me.username, now, body.muted);
-      const [list, signals] = await Promise.all([people(), voice.take(me.username, now)]);
-      return send(res, 200, { people: list, signals });
+      const all = await everyone(); const mine = all.find((x) => x.username === me.username);
+      const signals = await voice.take(me.username, now);
+      return send(res, 200, { room: mine?.room || null, people: mine ? all.filter((x) => x.room === mine.room) : [], rooms: Object.keys(VOICE_ROOMS).filter((r2) => canRoom(me, r2)).map((r2) => ({ id: r2, name: VOICE_ROOMS[r2], people: all.filter((x) => x.room === r2) })), signals });
     }
     if (p === '/api/voice/signal' && m === 'POST') {
       const to = String(body.to || ''); const kind = String(body.kind || '');

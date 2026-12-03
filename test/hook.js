@@ -69,8 +69,18 @@ const app = require('../server.js');
   assert.equal((await call('sidd', 'PUT', '/api/voice/relay', { servers: paste })).d.servers.length, 2, 'pasted snippet understood');
   assert.ok((await call('gull', 'POST', '/api/voice/join', {})).d.iceServers.some((x) => String(x.urls).startsWith('turn:')), 'phones get the relay');
   assert.equal((await call('sidd', 'PUT', '/api/voice/relay', { servers: 'nonsense' })).status, 400);
+  // General room: everyone; Markups room: only the Markups team; rooms don't see each other
   app.db.users.find((u) => u.username === 'usman').projects = [];
-  assert.equal((await call('usman', 'GET', '/api/voice/room')).status, 403, 'not on Markups -> no voice room');
+  assert.equal((await call('usman', 'POST', '/api/voice/join', { room: 'markups' })).status, 403, 'not on Markups -> not the Markups room');
+  const gj = await call('usman', 'POST', '/api/voice/join', { room: 'general' });
+  assert.equal(gj.status, 200); assert.equal(gj.d.room, 'general');
+  assert.deepEqual((await call('usman', 'GET', '/api/voice/room')).d.rooms.map((r) => r.id), ['general'], 'only rooms you may join are listed');
+  await call('gull', 'POST', '/api/voice/join', { room: 'markups' });
+  const pg = (await call('gull', 'POST', '/api/voice/poll', {})).d;
+  assert.equal(pg.room, 'markups'); assert.deepEqual(pg.people.map((x) => x.username), ['gull'], 'markups room does not include general people');
+  assert.equal(pg.rooms.find((r) => r.id === 'general').people[0].username, 'usman', 'but you can see who is in General');
+  await call('gull', 'POST', '/api/voice/join', { room: 'general' }); // switch
+  assert.deepEqual((await call('usman', 'POST', '/api/voice/poll', {})).d.people.map((x) => x.username).sort(), ['gull', 'usman']);
   srv.close();
   console.log('Outside message tests passed ✔');
 })().catch((e) => { console.error(e); process.exit(1); });
