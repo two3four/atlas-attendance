@@ -145,6 +145,14 @@ const app = require('../server.js');
   const mo2 = today.slice(0, 7);
   const ip = (await call('sidd', 'GET', '/api/owner/costs?month=' + mo2)).d.projects.find((x) => x.id === disp.id);
   assert.equal(ip.revenue, Math.round((680 / 60) * 600 * 100) / 100, '11:20 x Rs 600 = Rs 6,800');
+  // counts typed in the old box of a per-hour project were hours: moved to H once, never counted as markups
+  const st2 = JSON.parse(JSON.stringify(db)); delete st2.hourCountsMoved;
+  st2.projects.find((x) => x.id === disp.id).billing = 'hour';
+  st2.work = { [`zubair|${disp.id}|2026-12-01`]: 9, [`zubair|${disp.id}|2026-12-02`]: 8, 'zubair|markups|2026-12-02': 4 };
+  st2.hours = { [`zubair|${disp.id}|2026-12-02`]: 8 };
+  const mg2 = app.migrate(st2);
+  assert.equal(mg2.hours[`zubair|${disp.id}|2026-12-01`], 9, 'count -> hours'); assert.equal(mg2.hours[`zubair|${disp.id}|2026-12-02`], 8, 'typed hours kept (no double)');
+  assert.equal(mg2.work[`zubair|${disp.id}|2026-12-01`], undefined); assert.equal(mg2.work['zubair|markups|2026-12-02'], 4, 'markups untouched');
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };

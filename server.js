@@ -256,6 +256,18 @@ function migrate(state) {
     for (const p of state.projects) if (['rosor', 'samih', 'baba-gutter'].includes(p.id) || /dispatch/i.test(p.name || '')) { p.billing = 'hour'; if (p.unit === 'tasks') p.unit = 'hours'; }
     state.hourProjects2026 = true;
   }
+  // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
+  if (!state.hourCountsMoved) {
+    const hourIds = new Set(state.projects.filter((p) => p.billing === 'hour').map((p) => p.id));
+    if (!state.hours) state.hours = {};
+    for (const [k, v] of Object.entries(state.work || {})) {
+      const [un, pid] = k.split('|');
+      if (!hourIds.has(pid) || un === 'admin') continue;
+      if (state.hours[k] == null && Number(v) > 0) state.hours[k] = Math.min(24, Number(v));
+      delete state.work[k];
+    }
+    state.hourCountsMoved = true;
+  }
   if (!state.markupsStretch550 && process.env.SKIP_COMPANY_DATA !== '1') {
     const mk = state.projects.find((p) => p.id === 'markups');
     if (mk && mk.stretchMonthlyTarget == null) mk.stretchMonthlyTarget = 550; // 350 is the minimum; 550 is the hidden goal
@@ -1419,12 +1431,15 @@ function achievementsAll(now = Date.now()) {
         let target = 0, done = 0, shared = 0;
         const mo = d.slice(0, 7); const mt = (months[mo] = months[mo] || { done: 0, shared: 0, projects: new Set() });
         for (const a of as) {
-          target += dailyTargetFor(u, a, d); const v = doneFor(u.username, a.projectId, d) || 0; done += v; shared += sharedShare(u.username, a.projectId, d);
-          const hrs = projectById(a.projectId)?.billing === 'hour' ? db.hours[workKey(u.username, a.projectId, d)] || 0 : 0;
+          const perHour = projectById(a.projectId)?.billing === 'hour';
+          // per-hour projects are measured in hours only (H); counts typed there are not markups (M)
+          target += perHour ? 0 : dailyTargetFor(u, a, d);
+          const v = perHour ? 0 : doneFor(u.username, a.projectId, d) || 0; done += v; shared += perHour ? 0 : sharedShare(u.username, a.projectId, d);
+          const hrs = perHour ? db.hours[workKey(u.username, a.projectId, d)] || 0 : 0;
           if (hrs > 0) { mt.hours = (mt.hours || 0) + hrs; workedHours += hrs; }
           if (v > 0 || hrs > 0) mt.projects.add(a.projectId);
         }
-        if (u.username === adminAs) for (const pr of db.projects) { const v = adminDone(pr.id, d) || 0; done += v; if (v > 0) mt.projects.add(pr.id); }
+        if (u.username === adminAs) for (const pr of db.projects) { if (pr.billing === 'hour') continue; const v = adminDone(pr.id, d) || 0; done += v; if (v > 0) mt.projects.add(pr.id); }
         mt.done += done; mt.shared += shared;
         const dayWork = done > 0 || workedHours > 0; workedHours = 0;
         if (dayWork) earn('contributor', d);
@@ -1470,7 +1485,7 @@ function achievementsAll(now = Date.now()) {
       }
       // team goals: the team reached its month target (and went far beyond it) in a month this person helped
       for (const a of as) {
-        const pr = projectById(a.projectId); if (!pr) continue;
+        const pr = projectById(a.projectId); if (!pr || pr.billing === 'hour') continue;
         for (let mo = from.slice(0, 7); mo <= curMonth; mo = nextMonth(mo)) {
           const members = projectMembers(pr.id); let teamDone = 0, mine = 0, minT = 0;
           for (const m of members) {
