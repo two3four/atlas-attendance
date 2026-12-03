@@ -40,6 +40,11 @@ const app = require('../server.js');
   assert.ok(g, 'everyone sees the AGM Group');
   const last = (await call('usman', 'GET', `/api/chat/groups/${g.id}/messages`)).d.messages.pop();
   assert.equal(last.authorName, '🤖 Job tracker'); assert.deepEqual(last.mentions, ['gull']); assert.equal(last.mine, false);
+  // today's job summary: duplicates (same person + job) counted once
+  for (const j of ['Fern Forest', 'Benson Village', 'fern forest', 'Benson  Village']) await call(null, 'POST', '/api/hook/message', { user: 'Raheel', job: j, date: '03-Dec-2026', text: 'Picked' }, { 'X-Atlas-Key': h.key });
+  const js = (await call('usman', 'GET', `/api/chat/groups/${g.id}/jobs`)).d;
+  const rh = js.people.find((x) => x.name === 'Raheel');
+  assert.equal(rh.count, 2, 'Fern Forest + Benson Village, duplicates ignored'); assert.equal(js.people.find((x) => x.name === 'Gull').count, 1);
   // the key cannot be used for anything else
   assert.equal((await call(null, 'GET', '/api/admin/overview', null, { 'X-Atlas-Key': h.key })).status, 401);
   // new key -> old one stops

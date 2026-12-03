@@ -2403,6 +2403,30 @@ async function api(req, res, url, body) {
       return send(res, 200, { ...msgOut({ id: msg.id, group_id: g.id, author: me.username, body: text, has_image: !!image, image_type: imageType, created_at: now, mentions: mentions.join(','), reply: reply ? JSON.stringify(reply) : null }), authorName: displayName(me.username), mine: true });
     }
   }
+  // job tracker summary for a day (AGM Group): unique jobs per person, duplicates ignored
+  const cj = p.match(/^\/api\/chat\/groups\/([a-f0-9]+)\/jobs$/);
+  if (cj && m === 'GET') {
+    const g = db.chatGroups.find((x) => x.id === cj[1]);
+    if (!g || !canSeeGroup(g, me)) throw new HttpError(404, 'Group not found');
+    // a work day runs from 12 pm to 12 pm (Pakistan time) so a night shift (e.g. 10 pm – 2 am) stays together
+    const day = isDate(url.searchParams.get('date')) ? url.searchParams.get('date') : todayStr(now - 12 * 3600000);
+    const from = zonedToUtc(day, '12:00', db.settings.timezone), to = zonedToUtc(addDays(day, 1), '12:00', db.settings.timezone);
+    const list = (await chatStore.list(g.id, from - 1, 2000)).filter((x) => x.author === HOOK_AUTHOR && x.at < to);
+    const per = new Map();
+    for (const x of list) {
+      const first = String(x.text || '').split('\n')[0].replace(/^📋\s*/, '');
+      const parts = first.split(' – ');
+      if (parts.length < 2) continue;
+      const user = parts[0].trim(); const job = (parts.length >= 3 ? parts.slice(1, -1) : parts.slice(1)).join(' – ').trim();
+      if (!user || !job) continue;
+      const key = user.toLowerCase();
+      if (!per.has(key)) per.set(key, { name: user, jobs: new Map() });
+      const jk = job.toLowerCase().replace(/\s+/g, ' ');
+      if (!per.get(key).jobs.has(jk)) per.get(key).jobs.set(jk, { job, at: x.at });
+    }
+    const people = [...per.values()].map((x) => ({ name: x.name, count: x.jobs.size, jobs: [...x.jobs.values()] })).sort((a, b) => b.count - a.count);
+    return send(res, 200, { date: day, from, people, total: people.reduce((a, x) => a + x.count, 0), messages: list.length });
+  }
   const ci = p.match(/^\/api\/chat\/img\/([a-f0-9]+)$/);
   if (ci && m === 'GET') {
     const im = await chatStore.image(ci[1]);

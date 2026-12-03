@@ -3244,6 +3244,7 @@ async function chatRoom(v) {
       ${g.canManage ? '<button class="wa-hbtn" id="gSet" aria-label="Group settings"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 7a2 2 0 1 0-.001-4.001A2 2 0 0 0 12 7zm0 2a2 2 0 1 0 .001 4.001A2 2 0 0 0 12 9zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 12 15z"/></svg></button>' : ''}
       <div class="g-radio" id="gRadio" data-radio-strip></div>
     </div>
+    <div class="job-sum hidden" id="jobSum"></div>
     <div class="chat-msgs" id="msgs"></div>
     <form class="composer" id="comp">
       <div class="comp-pill">
@@ -3278,8 +3279,34 @@ async function chatRoom(v) {
   const allNames = g.memberNames.map((x) => x.name.split(' (')[0]).sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const mentionRe = new RegExp(`@(everyone|${allNames.join('|')})(?![\\w])`, 'g');
   const withMentions = (t) => esc(t).replace(mentionRe, '<b class="mention">@$1</b>').replace(/\n/g, '<br>');
+  // AGM Group: job-tracker messages from earlier days are hidden (today's only), with a summary on top
+  const isAgm = !g.direct && /^\s*agm\b/i.test(g.name || '');
+  let showOldJobs = false;
+  // work day = 12 pm to 12 pm, so a night shift is one day
+  const workDay = (ts) => dayKey(ts - 12 * 3600000);
+  const todayK = () => workDay(Date.now() + (S.clockOffset || 0));
+  const visible = () => (isAgm && !showOldJobs ? msgs.filter((x) => x.author !== 'jobbot' || workDay(x.at) === todayK()) : msgs);
+  let shown = msgs;
+  const jobSum = v.querySelector('#jobSum');
+  let jobOpen = false;
+  const loadJobs = async () => {
+    if (!isAgm) return;
+    try {
+      const r = await api(`/api/chat/groups/${gid}/jobs`);
+      const hidden = msgs.filter((x) => x.author === 'jobbot' && workDay(x.at) !== todayK()).length;
+      jobSum.classList.remove('hidden');
+      jobSum.innerHTML = `<button type="button" class="js-head" data-jobs="toggle"><span>📋 <b>This shift:</b> ${r.people.length ? r.people.map((p) => `${esc(p.name)} <b>${p.count}</b> job${p.count === 1 ? '' : 's'}`).join(' · ') : 'no jobs yet'}</span><span class="small muted">${jobOpen ? '▲' : '▼'}</span></button>
+        ${jobOpen ? `<div class="js-body">${r.people.map((p) => `<div class="small"><b>${esc(p.name)} – ${p.count}</b> (duplicates not counted)<ol>${p.jobs.map((j) => `<li>${esc(j.job)} <span class="muted">${esc(waTime(j.at))}</span></li>`).join('')}</ol></div>`).join('') || '<div class="small muted">No job updates this shift.</div>'}</div>` : ''}
+        ${hidden ? `<button type="button" class="ghost sm" data-jobs="old" style="padding:0 .2rem">${showOldJobs ? 'Hide older job messages' : `Show older job messages (${hidden})`}</button>` : ''}`;
+    } catch {}
+  };
+  jobSum.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-jobs]'); if (!b) return;
+    if (b.dataset.jobs === 'toggle') jobOpen = !jobOpen; else { showOldJobs = !showOldJobs; box.dataset.painted = ''; paint(); }
+    loadJobs();
+  });
   const bubble = (x, i) => {
-    const prev = msgs[i - 1];
+    const prev = shown[i - 1];
     const newDay = !prev || dayKey(prev.at) !== dayKey(x.at);
     const first = newDay || !prev || prev.author !== x.author || (prev.mine !== x.mine);
     const tw = 3.3 + (x.mine ? 1.3 : 0) + (x.editedAt ? 2.9 : 0);
@@ -3321,7 +3348,8 @@ async function chatRoom(v) {
   const bindReactRow = (m, m0) => m.querySelectorAll('[data-react]').forEach((b) => b.onclick = () => { closeModal(); doReact(m0, b.dataset.react); });
   const paint = () => {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.painted;
-    box.innerHTML = msgs.length ? msgs.map(bubble).join('') : `<div class="wa-empty">🔒 ${g.direct ? 'Messages here are only between you two.' : 'Say hello to the group 👋'}</div>`;
+    shown = visible();
+    box.innerHTML = shown.length ? shown.map(bubble).join('') : `<div class="wa-empty">🔒 ${g.direct ? 'Messages here are only between you two.' : 'Say hello to the group 👋'}</div>`;
     box.dataset.painted = '1';
     box.querySelectorAll('[data-img]').forEach(loadChatImg);
     box.querySelectorAll('[data-aud]').forEach(loadChatAudio);
@@ -3420,12 +3448,14 @@ async function chatRoom(v) {
         const base = msgs.filter((x) => !x.pending && !x.failed);
         msgs = [...(full ? [...base, ...res.messages].sort((a, b) => a.at - b.at) : [...base, ...fresh]), ...local];
         chatDB.putMsgs(full ? res.messages : fresh);
+        if (isAgm && (full ? res.messages : fresh).some((x) => x.author === 'jobbot')) loadJobs();
         paint();
         api(`/api/chat/groups/${gid}/read`, { method: 'POST', body: {} }).catch(() => {});
       }
     } catch {}
   };
   await fetchNew(!msgs.length);
+  loadJobs();
   api(`/api/chat/groups/${gid}/read`, { method: 'POST', body: {} }).then(() => { const b = document.getElementById('chatBadge'); if (b) b.classList.add('hidden'); }).catch(() => {});
   S.chatPoll = setInterval(() => { if (!document.hidden) fetchNew(); }, 3000);
   // composer
