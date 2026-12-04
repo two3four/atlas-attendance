@@ -1269,9 +1269,31 @@ const noRules = (u) => !!u?.noAttendance;
 const quietDay = (u, date) => noRules(u) || date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
 
 /** Timed notifications. Called every few minutes by an outside timer (see Settings → Notifications). */
+/** Ongoing side deals ending soon: 15 days, 5 days and on the end date (owner only, from 9 am). */
+function dealsDue(now = Date.now()) {
+  const today = todayStr(now);
+  return (db.sideDeals || []).filter((d) => d.status === 'open' && d.end).map((d) => {
+    const left = Math.round((Date.parse(d.end) - Date.parse(today)) / 86400000);
+    return { d, left, step: left === 15 ? 15 : left === 5 ? 5 : left === 0 ? 0 : left < 0 ? -1 : null };
+  }).filter((x) => x.step !== null);
+}
+async function dealReminders(now) {
+  const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
+  if (!owners.length || localParts(now, db.settings.timezone).minutes < 9 * 60) return 0;
+  let sent = 0;
+  for (const { d, left, step } of dealsDue(now)) {
+    if (step < 0) continue;
+    const out = dealOut(d);
+    const what = d.type === 'investment' ? `Expected back ${Math.round(out.inAmount).toLocaleString('en-PK')}` : `Profit ${Math.round(out.profit).toLocaleString('en-PK')}`;
+    sent += await pushOnce(`deal|${d.id}|${d.end}|${step}`, owners, {
+      title: step === 0 ? `⏰ Today: ${d.title} ends` : `📅 ${d.title} ends in ${left} days`,
+      body: `${what} · end date ${d.end}. Mark it finished when the money is in.`, tag: `deal-${d.id}`, url: '/#owner/deals', important: step === 0 }, now);
+  }
+  return sent;
+}
 async function runNotifications(now = Date.now()) {
   const s = db.settings;
-  let sent = 0;
+  let sent = await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
     const date = shiftDateFor(u, now);
@@ -2800,7 +2822,8 @@ async function api(req, res, url, body) {
       const done = list.filter((x) => x.status !== 'open'), open = list.filter((x) => x.status === 'open');
       const sumOf = (l, f) => r2(l.reduce((a, x) => a + f(x), 0));
       return send(res, 200, { deals: list, totals: { profit: sumOf(done, (x) => x.profit), received: sumOf(done, (x) => x.inAmount), paid: sumOf(done, (x) => x.outAmount), count: list.length,
-        expectedProfit: sumOf(open, (x) => x.profit), expectedBack: sumOf(open, (x) => x.inAmount), tiedUp: sumOf(open, (x) => x.outAmount), openCount: open.length } });
+        expectedProfit: sumOf(open, (x) => x.profit), expectedBack: sumOf(open, (x) => x.inAmount), tiedUp: sumOf(open, (x) => x.outAmount), openCount: open.length },
+        due: (db.sideDeals || []).filter((d) => d.status === 'open' && d.end).map((d) => ({ id: d.id, title: d.title, end: d.end, left: Math.round((Date.parse(d.end) - Date.parse(todayStr(now))) / 86400000) })).filter((x) => x.left <= 15).sort((a, b) => a.left - b.left) });
     }
     const dm = p.match(/^\/api\/owner\/deals(?:\/([a-f0-9]+))?$/);
     if (dm && (m === 'POST' || m === 'PUT' || m === 'DELETE')) {
@@ -3491,7 +3514,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

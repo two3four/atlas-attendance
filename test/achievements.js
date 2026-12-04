@@ -183,7 +183,16 @@ const app = require('../server.js');
   assert.equal(all.totals.profit, 70000); assert.equal(all.totals.count, 2);
   await call('sidd', 'PUT', '/api/owner/deals/' + inv.id, { type: 'investment', title: 'Stock', invested: 200000, returned: 230000, days: 90, status: 'open' });
   const t2 = (await call('sidd', 'GET', '/api/owner/deals')).d.totals;
-  assert.equal(t2.profit, 40000, 'ongoing not counted as made'); assert.equal(t2.expectedProfit, 30000); assert.equal(t2.tiedUp, 200000);
+  assert.equal(t2.profit, 40000, 'ongoing not counted as made');
+  // end-date reminders: 15 days, 5 days, on the day (once each), only for ongoing deals
+  const tz = db.settings.timezone; const at9 = (d) => Date.parse(d + 'T10:00:00Z'); // 3 pm Karachi
+  await call('sidd', 'PUT', '/api/owner/deals/' + inv.id, { type: 'investment', title: 'Stock', invested: 200000, returned: 230000, start: '2026-11-01', end: '2027-02-28', status: 'open' });
+  const steps = (d) => app.dealsDue(at9(d)).filter((x) => x.d.id === inv.id).map((x) => x.step);
+  assert.deepEqual(steps('2027-02-13'), [15]); assert.deepEqual(steps('2027-02-23'), [5]); assert.deepEqual(steps('2027-02-28'), [0]); assert.deepEqual(steps('2027-02-20'), []);
+  db.pushLog = db.pushLog || {};
+  await app.dealReminders(at9('2027-02-23')); await app.dealReminders(at9('2027-02-23') + 3600000);
+  assert.equal(Object.keys(db.pushLog).filter((k) => k.startsWith('deal|' + inv.id)).length, 1, 'sent once');
+  void tz; assert.equal(t2.expectedProfit, 30000); assert.equal(t2.tiedUp, 200000);
   assert.equal((await call('sidd', 'PUT', '/api/owner/deals/' + inv.id, { type: 'investment', title: 'Stock', invested: 200000, returned: 190000, days: 90 })).d.profit, -10000, 'losses too');
   assert.equal((await call('sidd', 'POST', '/api/owner/deals', { type: 'deal', title: 'x', start: '2026-11-10', end: '2026-11-01' })).status, 400);
   assert.equal((await call('sidd', 'DELETE', '/api/owner/deals/' + dl.id)).status, 200);
