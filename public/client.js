@@ -2855,6 +2855,16 @@ async function voiceCardInto(el) {
   const refresh = async () => { if (!document.body.contains(el)) return clearInterval(t); if (!V.joined) { try { V.rooms = (await vapi('room')).rooms || []; vPaint(); } catch {} } };
   const t = setInterval(refresh, 6000); refresh();
 }
+async function storageCard(box) {
+  const r = await api('/api/owner/storage').catch(() => null); if (!r) return;
+  const mb = (b) => (b / 1048576 < 1 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
+  const pct = Math.min(100, (r.used / r.limit) * 100);
+  const label = { app_state: 'Attendance, work, money, settings', chat_messages: 'Chat (pictures & voice kept 30 days)', avatars: 'Profile photos', notif_log: 'Notification history (90 days)', chat_receipts: 'Delivered / seen ticks', presence: 'Online status', voice_people: 'Voice room', voice_signals: 'Voice room' };
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💾 Storage</h2><span class="small muted">${r.local ? 'this server' : 'database'}</span></div>
+    <div class="row between" style="margin-top:.4rem"><b>${mb(r.used)} used</b><span class="small muted">of ${mb(r.limit)} free plan · <b>${mb(Math.max(0, r.limit - r.used))} left</b></span></div>
+    <div class="vbar" style="height:10px"><i style="width:${Math.max(1, pct)}%;${pct > 80 ? 'background:var(--bad)' : ''}"></i></div>
+    ${r.parts.length ? `<details class="small"><summary>What uses the space</summary>${r.parts.filter((x) => x.bytes > 8192).map((x) => `<div class="row between"><span>${esc(label[x.name] || x.name)}</span><span>${mb(x.bytes)}</span></div>`).join('')}</details>` : ''}</div>`;
+}
 async function relayCard(box) {
   const r = await api('/api/voice/relay').catch(() => null); if (!r) return;
   const turn = r.servers.find((x) => [].concat(x.urls).some((u) => String(u).startsWith('turn'))) || {};
@@ -3954,7 +3964,7 @@ async function adminSettings(v) {
   const ranAgo = pi.lastCronRun ? Math.floor((Date.now() + S.clockOffset - pi.lastCronRun) / 60000) : null;
   v.innerHTML = `
     ${profileCard()}
-    ${isOwner() ? '<div id="hookBox"></div><div id="relayBox"></div>' : ''}
+    ${isOwner() ? '<div id="storeBox"></div><div id="hookBox"></div><div id="relayBox"></div>' : ''}
     ${isOwner() ? '' : mine}
     ${textSizeCard()}
     ${chatHeadCard()}
@@ -4000,7 +4010,7 @@ async function adminSettings(v) {
     ${passwordCard()}`;
   v.querySelector('[data-notif]')?.addEventListener('click', () => askForNotifications(true));
   bindProfileCard(v);
-  if (isOwner()) { hookCard(v.querySelector('#hookBox')); relayCard(v.querySelector('#relayBox')); }
+  if (isOwner()) { storageCard(v.querySelector('#storeBox')); hookCard(v.querySelector('#hookBox')); relayCard(v.querySelector('#relayBox')); }
   v.querySelector('#copyCron').onclick = async () => { try { await navigator.clipboard.writeText(pi.cronUrl); toast('Link copied'); } catch { v.querySelector('#cronUrl').select(); } };
   v.querySelectorAll('[data-test]').forEach((b) => b.onclick = () => withBtn(b, async () => { const r = await api('/api/admin/push/test', { method: 'POST', body: { username: b.dataset.test } }); toast(r.sent ? `Test sent to ${r.sent} device(s)` : 'Could not reach that device'); }));
   const f = v.querySelector('#setForm');

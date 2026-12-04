@@ -2868,6 +2868,15 @@ async function api(req, res, url, body) {
       l.askedAt = todayStr(now); l.lastAskNote = String(body.note || '').trim().slice(0, 200) || l.lastAskNote || '';
       await saveDb(); return send(res, 200, loanOut(l));
     }
+    // how much database space the app uses (Neon free plan: 0.5 GB)
+    if (p === '/api/owner/storage' && m === 'GET') {
+      const limit = 512 * 1024 * 1024;
+      if (!DATABASE_URL) return send(res, 200, { used: Buffer.byteLength(JSON.stringify(db)), limit, parts: [], local: true });
+      const total = Number((await chatQuery('SELECT pg_database_size(current_database()) AS n')).rows[0].n);
+      const parts = (await chatQuery(`SELECT relname AS name, pg_total_relation_size(c.oid) AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+        WHERE s.nspname = 'public' AND c.relkind = 'r' ORDER BY 2 DESC`)).rows.map((x) => ({ name: x.name, bytes: Number(x.n) }));
+      return send(res, 200, { used: total, limit, parts });
+    }
     if (p === '/api/owner/deals' && m === 'GET') {
       const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
       const sum = (f) => r2(list.reduce((a, x) => a + f(x), 0));
