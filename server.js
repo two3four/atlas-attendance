@@ -395,6 +395,7 @@ function getPool() {
       .then(() => pgPool.query("ALTER TABLE voice_people ADD COLUMN IF NOT EXISTS room TEXT NOT NULL DEFAULT 'markups'"))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_signals (id BIGSERIAL PRIMARY KEY, to_user TEXT NOT NULL, from_user TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at BIGINT NOT NULL)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS voice_signals_to ON voice_signals (to_user, id)'))
+      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS state_backups (day TEXT PRIMARY KEY, data JSONB NOT NULL, at BIGINT NOT NULL)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
       .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS notif_log_user_at ON notif_log (username, at)'))
       .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
@@ -1291,8 +1292,55 @@ async function dealReminders(now) {
   }
   return sent;
 }
+/* ---------- data protection: important data is backed up every day; low-priority data is trimmed only if space runs low ---------- */
+const BACKUP_DAYS = 60;
+const STORE_LIMIT = 512 * 1024 * 1024, STORE_GUARD = 0.8;
+/** The important part of the record (work, attendance, money, deals, loans, settings) – no login sessions. */
+const importantCopy = () => { const { sessions, pushLog, hookRate, ...rest } = cur(); void sessions; void pushLog; void hookRate; return rest; };
+async function dailyBackup(now) {
+  const day = todayStr(now);
+  if (DATABASE_URL) {
+    const pool = getPool(); await tableReady;
+    const has = await pool.query('SELECT 1 FROM state_backups WHERE day = $1', [day]);
+    if (has.rows.length) return false;
+    await pool.query('INSERT INTO state_backups (day, data, at) VALUES ($1, $2, $3) ON CONFLICT (day) DO NOTHING', [day, JSON.stringify(importantCopy()), now]);
+    await pool.query('DELETE FROM state_backups WHERE day < $1', [addDays(day, -BACKUP_DAYS)]);
+    return true;
+  }
+  const dir = path.join(DATA_DIR, 'backups'); fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, `atlas-${day}.json`); if (fs.existsSync(f)) return false;
+  fs.writeFileSync(f, JSON.stringify(importantCopy()));
+  for (const x of fs.readdirSync(dir)) if (x < `atlas-${addDays(day, -BACKUP_DAYS)}.json`) fs.unlinkSync(path.join(dir, x));
+  return true;
+}
+/** If the database is over 80% full, free space from LOW-priority data only (never work / money / backups). */
+async function spaceGuard(now) {
+  if (!DATABASE_URL) return null;
+  const pool = getPool(); await tableReady;
+  const size = async () => Number((await pool.query('SELECT pg_database_size(current_database()) AS n')).rows[0].n);
+  let used = await size();
+  if (used < STORE_LIMIT * STORE_GUARD) return { used, trimmed: [] };
+  const steps = [
+    ['chat pictures & voice older than 7 days', "UPDATE chat_messages SET image = NULL, image_purged = true WHERE image IS NOT NULL AND created_at < $1", now - 7 * 864e5],
+    ['notification history older than 14 days', 'DELETE FROM notif_log WHERE at < $1', now - 14 * 864e5],
+    ['seen / delivered ticks older than 14 days', 'DELETE FROM chat_receipts WHERE at < $1', now - 14 * 864e5],
+    ['voice room hand-shakes', 'DELETE FROM voice_signals WHERE at < $1', now - 3600e3],
+    ['backups older than 30 days', 'DELETE FROM state_backups WHERE at < $1', now - 30 * 864e5],
+    ['chat pictures & voice older than 1 day', "UPDATE chat_messages SET image = NULL, image_purged = true WHERE image IS NOT NULL AND created_at < $1", now - 864e5],
+  ];
+  const trimmed = [];
+  for (const [label, sql, arg] of steps) {
+    await pool.query(sql, [arg]); trimmed.push(label);
+    used = await size(); if (used < STORE_LIMIT * (STORE_GUARD - 0.05)) break;
+  }
+  db.lastSpaceGuard = { at: now, trimmed };
+  return { used, trimmed };
+}
 async function runNotifications(now = Date.now()) {
   const s = db.settings;
+  if (db.lastBackupDay !== todayStr(now)) {
+    try { await dailyBackup(now); db.lastBackupDay = todayStr(now); await spaceGuard(now); } catch (e) { console.error('backup / space guard:', e.message); }
+  }
   let sent = await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
   sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
   for (const u of db.users) {
@@ -2868,14 +2916,20 @@ async function api(req, res, url, body) {
       l.askedAt = todayStr(now); l.lastAskNote = String(body.note || '').trim().slice(0, 200) || l.lastAskNote || '';
       await saveDb(); return send(res, 200, loanOut(l));
     }
+    if (p === '/api/owner/backup' && m === 'GET') { // download all important data as one file
+      const day = todayStr(now);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="atlas-backup-${day}.json"`, 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ app: 'Atlas Geo Mapping', made: new Date(now).toISOString(), data: importantCopy() }));
+    }
     // how much database space the app uses (Neon free plan: 0.5 GB)
     if (p === '/api/owner/storage' && m === 'GET') {
       const limit = 512 * 1024 * 1024;
-      if (!DATABASE_URL) return send(res, 200, { used: Buffer.byteLength(JSON.stringify(db)), limit, parts: [], local: true });
+      if (!DATABASE_URL) { let bk = []; try { bk = fs.readdirSync(path.join(DATA_DIR, 'backups')).map((x) => x.slice(6, 16)).sort().reverse(); } catch {} return send(res, 200, { used: Buffer.byteLength(JSON.stringify(db)), limit, parts: [], local: true, backups: bk }); }
       const total = Number((await chatQuery('SELECT pg_database_size(current_database()) AS n')).rows[0].n);
       const parts = (await chatQuery(`SELECT relname AS name, pg_total_relation_size(c.oid) AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
         WHERE s.nspname = 'public' AND c.relkind = 'r' ORDER BY 2 DESC`)).rows.map((x) => ({ name: x.name, bytes: Number(x.n) }));
-      return send(res, 200, { used: total, limit, parts });
+      const bk = (await chatQuery('SELECT day FROM state_backups ORDER BY day DESC')).rows.map((x) => x.day);
+      return send(res, 200, { used: total, limit, parts, backups: bk, guard: db.lastSpaceGuard || null });
     }
     if (p === '/api/owner/deals' && m === 'GET') {
       const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
@@ -3576,7 +3630,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

@@ -2863,6 +2863,9 @@ async function storageCard(box) {
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💾 Storage</h2><span class="small muted">${r.local ? 'this server' : 'database'}</span></div>
     <div class="row between" style="margin-top:.4rem"><b>${mb(r.used)} used</b><span class="small muted">of ${mb(r.limit)} free plan · <b>${mb(Math.max(0, r.limit - r.used))} left</b></span></div>
     <div class="vbar" style="height:10px"><i style="width:${Math.max(1, pct)}%;${pct > 80 ? 'background:var(--bad)' : ''}"></i></div>
+    <div class="small" style="margin:.5rem 0">🛡 <b>Important data is protected:</b> work, attendance, salaries, profit, side deals and loans are backed up <b>every day</b> (${(r.backups || []).length} backup${(r.backups || []).length === 1 ? '' : 's'} kept${r.backups?.[0] ? `, latest ${esc(fmtDate(r.backups[0], { day: 'numeric', month: 'short' }))}` : ''}). If space ever gets low, only old chat pictures/voice, notifications and ticks are cleared – never your work or money.</div>
+    ${r.guard ? `<div class="small muted">Last space clean-up ${esc(chatTime(r.guard.at))}: ${esc(r.guard.trimmed.join(', '))}</div>` : ''}
+    <a class="btn secondary" href="/api/owner/backup" download style="margin:.3rem 0 .5rem;display:block;text-align:center">⬇ Download backup (keep a copy on your phone / PC)</a>
     ${r.parts.length ? `<details class="small"><summary>What uses the space</summary>${r.parts.filter((x) => x.bytes > 8192).map((x) => `<div class="row between"><span>${esc(label[x.name] || x.name)}</span><span>${mb(x.bytes)}</span></div>`).join('')}</details>` : ''}</div>`;
 }
 async function relayCard(box) {

@@ -228,6 +228,12 @@ const app = require('../server.js');
   assert.equal(cc.salaryOverdueTotal, 18000, 'only the unpaid one'); assert.equal(cc.salaryOverdue[0].name, 'Gull');
   assert.equal((await call('sidd', 'GET', '/api/owner/costs?month=' + prevM)).d.salaryOverdueTotal, 0, 'not overdue in its own month');
   delete db.salaryPays[`gull|${prevM}`]; delete db.salaryPays[`usman|${prevM}`];
+  // backups: one per day, no login sessions inside; download is owner only
+  assert.equal(await app.dailyBackup(Date.now()), true); assert.equal(await app.dailyBackup(Date.now()), false, 'once a day');
+  const stg = (await call('sidd', 'GET', '/api/owner/storage')).d; assert.ok(stg.backups.length >= 1);
+  const bkr = await fetch(base + '/api/owner/backup', { headers: { cookie: jar.sidd } }); const bkj = await bkr.json();
+  assert.ok(bkj.data.work && bkj.data.users && !bkj.data.sessions, 'important data, no sessions');
+  assert.equal((await call('admin', 'GET', '/api/owner/backup')).status, 403);
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };
