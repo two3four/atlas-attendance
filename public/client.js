@@ -460,7 +460,7 @@ async function radioPanel(pick) {
 const USER_TABS = [['today', '⏱', 'Today'], ['chat', '💬', 'Chat'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
 const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['chat', '💬', 'Chat'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
 // sections inside the owner's tab (one shown at a time)
-const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['notifs', '🔔 Notifications']];
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['deals', '🤝 Side deals'], ['notifs', '🔔 Notifications']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['chat', '💬', 'Chat'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
@@ -2138,6 +2138,7 @@ async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
   const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
+  if (S.ownerSub === 'deals') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return sideDeals(v.querySelector('#osub')); }
   if (S.ownerSub === 'value') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return valueBoard(v.querySelector('#osub')); }
   if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="oso"></div><div id="osub"></div>'; bindChips(); shoutoutsCard(v.querySelector('#oso')); return notifLogCard(v.querySelector('#osub'), null, null); }
   if (S.ownerSub === 'reports' || S.ownerSub === 'expenses') {
@@ -3058,6 +3059,89 @@ async function shoutoutsCard(box, { onlyPending = false } = {}) {
   });
   box.querySelectorAll('[data-sogive]').forEach((b) => b.onclick = () => withBtn(b, async () => { const x = find(b.dataset.sogive); await send(x, 'give'); toast(`${x.badge.icon} Given to ${x.name}`); shoutoutsCard(box, { onlyPending }); }));
   box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await send(find(b.dataset.soskip), 'skip'); shoutoutsCard(box, { onlyPending }); }));
+}
+/* ---------- owner's side deals: work with outside people, or money invested ---------- */
+async function sideDeals(box) {
+  const r = await api('/api/owner/deals');
+  const f = S.dealFilter || 'all';
+  const list = r.deals.filter((d) => f === 'all' || (f === 'open' ? d.status === 'open' : f === 'invest' ? d.type === 'investment' : d.type === 'deal'));
+  const pm = (n) => `${n < 0 ? '−' : ''}${money(Math.abs(n))}`;
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🤝 Side deals</h2><button class="sm" id="dlAdd">+ Add</button></div>
+    <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Your own side work and investments – kept separate from the company figures.</div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat ${r.totals.profit >= 0 ? 'ok' : 'bad'}"><div class="v money">${pm(r.totals.profit)}</div><div class="l">Total profit</div></div>
+      <div class="stat"><div class="v money">${money(r.totals.received)}</div><div class="l">Money in</div></div>
+      <div class="stat"><div class="v money">${money(r.totals.paid)}</div><div class="l">Paid out / invested</div></div></div>
+    <div class="chips" style="margin-bottom:.5rem">${[['all', 'All'], ['deal', '🧾 Deals'], ['invest', '📈 Investments'], ['open', '⏳ Ongoing']].map(([k, l]) => `<button type="button" class="chip-btn ${f === k ? 'on' : ''}" data-dlf="${k}">${l}</button>`).join('')}</div>
+    ${list.length ? list.map((d) => `<div class="pv-card dl-card" data-dl="${esc(d.id)}">
+      <div class="row between"><b>${d.type === 'investment' ? '📈' : '🧾'} ${esc(d.title)}</b><span class="v-profit ${d.profit >= 0 ? 'ok-t' : 'bad-t'}">${d.profit >= 0 ? '+' : ''}${pm(d.profit)}</span></div>
+      <div class="small muted">${d.start ? esc(fmtDate(d.start, { day: 'numeric', month: 'short', year: 'numeric' })) : ''}${d.end ? ' → ' + esc(fmtDate(d.end, { day: 'numeric', month: 'short', year: 'numeric' })) : ''}${d.daysUsed ? ` · ${d.daysUsed} day${d.daysUsed > 1 ? 's' : ''}` : ''}${d.status === 'open' ? ' · ⏳ ongoing' : ''}</div>
+      <div class="pv-nums">${d.type === 'investment'
+        ? `<span>Invested <b>${money(d.invested)}</b></span><span>Got back <b>${money(d.returned)}</b></span>${d.roi != null ? `<span>Return <b>${d.roi}%</b></span>` : ''}${d.yearly != null ? `<span class="muted">≈ ${d.yearly}% a year</span>` : ''}`
+        : `<span>Got <b>${money(d.received)}</b></span><span>Paid <b>${money(d.outAmount)}</b>${d.unpaid ? ` <span class="warn-t">(${money(d.unpaid)} still to pay)</span>` : ''}</span>${d.margin != null ? `<span>Kept <b>${d.margin}%</b></span>` : ''}`}
+        ${d.perDay != null ? `<span>${pm(d.perDay)}/day</span>` : ''}</div>
+      ${d.type === 'deal' && d.payments.length ? `<div class="small">${d.payments.map((x) => `${esc(x.to || '—')} ${money(x.amount)}${x.paid ? '' : ' ⏳'}`).join(' · ')}</div>` : ''}
+      ${d.note ? `<div class="small muted">${esc(d.note)}</div>` : ''}
+    </div>`).join('') : '<p class="muted">Nothing here yet. Tap <b>+ Add</b>.</p>'}</div>`;
+  box.querySelector('#dlAdd').onclick = () => dealModal(null, box);
+  box.querySelectorAll('[data-dlf]').forEach((b) => b.onclick = () => { S.dealFilter = b.dataset.dlf; sideDeals(box); });
+  box.querySelectorAll('[data-dl]').forEach((el) => el.onclick = () => dealModal(r.deals.find((d) => d.id === el.dataset.dl), box));
+}
+function dealModal(d, box) {
+  let type = d?.type || 'deal';
+  const pays = d?.payments?.length ? d.payments.map((x) => ({ ...x })) : [{ to: '', amount: '', paid: true }];
+  openModal(`<div class="row between"><h2 style="margin:0">${d ? 'Edit' : 'New'} side deal</h2><button class="ghost sm" id="dlX">Close</button></div>
+    <div class="chips" style="margin:.5rem 0"><button type="button" class="chip-btn" data-dtype="deal">🧾 Deal / job</button><button type="button" class="chip-btn" data-dtype="investment">📈 Investment</button></div>
+    <form id="dlF">
+      <label>Name</label><input name="title" maxlength="100" required placeholder="e.g. Website job for Ali, Plot investment" value="${esc(d?.title || '')}">
+      <div class="fields" style="margin-top:.4rem"><div><label>Start</label><input type="date" name="start" value="${esc(d?.start || '')}"></div><div><label>End</label><input type="date" name="end" value="${esc(d?.end || '')}"></div></div>
+      <label style="margin-top:.4rem">Or number of days <span class="small muted">(if no dates)</span></label><input name="days" type="number" min="0" inputmode="numeric" value="${d?.days ?? ''}">
+      <div class="dl-deal">
+        <label style="margin-top:.5rem">Total amount you got (Rs)</label><input name="received" inputmode="decimal" value="${d?.received || ''}" placeholder="0">
+        <label style="margin-top:.5rem">Who you paid from it</label><div id="dlPays"></div>
+        <button type="button" class="ghost sm" id="dlPayAdd" style="padding-left:0">+ Add person</button>
+      </div>
+      <div class="dl-inv">
+        <div class="fields" style="margin-top:.5rem"><div><label>Invested (Rs)</label><input name="invested" inputmode="decimal" value="${d?.invested || ''}" placeholder="0"></div><div><label>Got back (Rs)</label><input name="returned" inputmode="decimal" value="${d?.returned || ''}" placeholder="0"></div></div>
+      </div>
+      <label style="margin-top:.5rem">Status</label><select name="status"><option value="done" ${d?.status !== 'open' ? 'selected' : ''}>✅ Finished</option><option value="open" ${d?.status === 'open' ? 'selected' : ''}>⏳ Ongoing</option></select>
+      <label style="margin-top:.5rem">Note</label><input name="note" maxlength="500" value="${esc(d?.note || '')}">
+      <div class="dl-sum" id="dlSum"></div>
+      <div class="grid" style="margin-top:.6rem"><button>Save</button>${d ? '<button type="button" class="ghost" id="dlDel" style="color:var(--bad)">Delete</button>' : ''}</div>
+    </form>`, (m) => {
+    const F = m.querySelector('#dlF');
+    const num0 = (v) => Number(String(v || '').replace(/[, ]/g, '')) || 0;
+    const paint = () => {
+      m.querySelectorAll('[data-dtype]').forEach((b) => b.classList.toggle('on', b.dataset.dtype === type));
+      m.querySelector('.dl-deal').hidden = type !== 'deal'; m.querySelector('.dl-inv').hidden = type !== 'investment';
+      m.querySelector('#dlPays').innerHTML = pays.map((x, i) => `<div class="dl-pay"><input placeholder="Name" value="${esc(x.to || '')}" data-pi="${i}" data-pk="to"><input placeholder="Rs" inputmode="decimal" value="${x.amount ?? ''}" data-pi="${i}" data-pk="amount"><label class="inline-check small"><input type="checkbox" data-pi="${i}" data-pk="paid" ${x.paid !== false ? 'checked' : ''}>paid</label><button type="button" class="ghost sm" data-prm="${i}">✕</button></div>`).join('');
+      sum();
+    };
+    const sum = () => {
+      const x = formData(F);
+      let days = x.days ? Number(x.days) : null;
+      if (!days && x.start && x.end) days = Math.max(1, Math.round((Date.parse(x.end) - Date.parse(x.start)) / 86400000) + 1);
+      const inA = type === 'investment' ? num0(x.returned) : num0(x.received);
+      const outA = type === 'investment' ? num0(x.invested) : pays.reduce((a, p0) => a + num0(p0.amount), 0);
+      const pr = inA - outA;
+      m.querySelector('#dlSum').innerHTML = `<div class="row between"><span>${type === 'investment' ? 'Got back − invested' : 'Got − paid out'}</span><b class="${pr >= 0 ? 'ok-t' : 'bad-t'}">${pr < 0 ? '−' : ''}${money(Math.abs(pr))} profit</b></div>
+        <div class="small muted">${outA ? `${Math.round((pr / outA) * 1000) / 10}% return` : ''}${days ? ` · ${days} day${days > 1 ? 's' : ''} · ${money(Math.round(pr / days))}/day` : ''}${type === 'investment' && outA && days ? ` · ≈ ${Math.round((pr / outA) * 36500 / days) / 10}% a year` : ''}</div>`;
+    };
+    m.querySelector('#dlX').onclick = closeModal;
+    m.querySelectorAll('[data-dtype]').forEach((b) => b.onclick = () => { type = b.dataset.dtype; paint(); });
+    m.querySelector('#dlPayAdd').onclick = () => { pays.push({ to: '', amount: '', paid: true }); paint(); };
+    m.querySelector('#dlPays').addEventListener('input', (e) => { const el = e.target; if (el.dataset.pi == null) return; pays[el.dataset.pi][el.dataset.pk] = el.type === 'checkbox' ? el.checked : el.value; sum(); });
+    m.querySelector('#dlPays').addEventListener('change', (e) => { const el = e.target; if (el.type === 'checkbox') { pays[el.dataset.pi].paid = el.checked; sum(); } });
+    m.querySelector('#dlPays').addEventListener('click', (e) => { const b = e.target.closest('[data-prm]'); if (b) { pays.splice(Number(b.dataset.prm), 1); if (!pays.length) pays.push({ to: '', amount: '', paid: true }); paint(); } });
+    F.addEventListener('input', sum);
+    F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button:not([type])'), async () => {
+      const x = formData(F);
+      const body = { ...x, type, payments: pays.map((p0) => ({ to: p0.to, amount: num0(p0.amount), paid: p0.paid !== false })) };
+      await api('/api/owner/deals' + (d ? '/' + d.id : ''), { method: d ? 'PUT' : 'POST', body });
+      closeModal(); toast('Saved'); sideDeals(box);
+    }); };
+    m.querySelector('#dlDel')?.addEventListener('click', (e) => { if (!confirm('Delete this side deal?')) return; withBtn(e.target, async () => { await api('/api/owner/deals/' + d.id, { method: 'DELETE' }); closeModal(); toast('Deleted'); sideDeals(box); }); });
+    paint();
+  }, 'deal');
 }
 /* ---------- secret value board (owner only): value each person brings = work x project rate - salary ---------- */
 async function valueBoard(box) {

@@ -1818,6 +1818,31 @@ function projectValues(month, now) {
   }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
   return { month, daysSoFar, daysInMonth: dim, projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
 }
+/* ---------- owner side deals ---------- */
+function validDeal(b) {
+  const type = b.type === 'investment' ? 'investment' : 'deal';
+  const title = String(b.title || '').trim().slice(0, 100); if (!title) bad('Give it a name');
+  const money0 = (v, label) => { if (v === '' || v == null) return 0; const n = Number(String(v).replace(/[, ]/g, '')); if (!Number.isFinite(n) || n < 0 || n > 1e11) bad(`Bad ${label}`); return r2(n); };
+  const start = isDate(b.start) ? b.start : null, end = isDate(b.end) ? b.end : null;
+  if (start && end && end < start) bad('End date is before the start date');
+  let days = b.days === '' || b.days == null ? null : Number(b.days);
+  if (days != null && (!Number.isFinite(days) || days < 0 || days > 36500)) bad('Bad number of days');
+  const payments = (Array.isArray(b.payments) ? b.payments : []).slice(0, 50).map((x) => ({ to: String(x.to || '').trim().slice(0, 60), amount: money0(x.amount, 'payment'), note: String(x.note || '').trim().slice(0, 120), paid: x.paid !== false }))
+    .filter((x) => x.to || x.amount);
+  return { type, title, start, end, days, received: money0(b.received, 'amount received'), payments, invested: money0(b.invested, 'amount invested'), returned: money0(b.returned, 'amount back'),
+    status: b.status === 'open' ? 'open' : 'done', note: String(b.note || '').trim().slice(0, 500) };
+}
+/** Profit, days and rates for a side deal. */
+function dealOut(d) {
+  const days = d.days != null ? d.days : d.start && d.end ? Math.max(1, Math.round((Date.parse(d.end) - Date.parse(d.start)) / 86400000) + 1) : null;
+  const inAmount = d.type === 'investment' ? d.returned : d.received;
+  const outAmount = d.type === 'investment' ? d.invested : r2(d.payments.reduce((a, x) => a + x.amount, 0));
+  const unpaid = d.type === 'deal' ? r2(d.payments.filter((x) => !x.paid).reduce((a, x) => a + x.amount, 0)) : 0;
+  const profit = r2(inAmount - outAmount);
+  const roi = outAmount ? Math.round((profit / outAmount) * 1000) / 10 : null;
+  return { ...d, daysUsed: days, inAmount, outAmount, unpaid, profit, perDay: days ? r2(profit / days) : null,
+    roi, yearly: d.type === 'investment' && roi != null && days ? Math.round((roi * 365 / days) * 10) / 10 : null, margin: inAmount ? Math.round((profit / inAmount) * 1000) / 10 : null };
+}
 const HOOK_AUTHOR = 'jobbot';
 /** Unique jobs per person for one work day (12 pm – 12 pm company time) in a chat group. */
 async function jobSummary(gid, date, now) {
@@ -2766,6 +2791,22 @@ async function api(req, res, url, body) {
       const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
       if (!isMonth(month)) bad('Bad month');
       return send(res, 200, projectValues(month, now));
+    }
+    /* ----- owner's side deals (his own work with outside people / investments) – separate from company money ----- */
+    if (p === '/api/owner/deals' && m === 'GET') {
+      const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
+      const sum = (f) => r2(list.reduce((a, x) => a + f(x), 0));
+      return send(res, 200, { deals: list, totals: { profit: sum((x) => x.profit), received: sum((x) => x.inAmount), paid: sum((x) => x.outAmount), count: list.length } });
+    }
+    const dm = p.match(/^\/api\/owner\/deals(?:\/([a-f0-9]+))?$/);
+    if (dm && (m === 'POST' || m === 'PUT' || m === 'DELETE')) {
+      if (!Array.isArray(db.sideDeals)) db.sideDeals = [];
+      if (m === 'DELETE') { const i = db.sideDeals.findIndex((x) => x.id === dm[1]); if (i < 0) throw new HttpError(404, 'Not found'); db.sideDeals.splice(i, 1); await saveDb(); return send(res, 200, { ok: true }); }
+      const d = validDeal(body);
+      if (m === 'POST') { d.id = crypto.randomBytes(6).toString('hex'); d.at = now; db.sideDeals.push(d); }
+      else { const i = db.sideDeals.findIndex((x) => x.id === dm[1]); if (i < 0) throw new HttpError(404, 'Not found'); d.id = dm[1]; d.at = db.sideDeals[i].at; db.sideDeals[i] = d; }
+      await saveDb();
+      return send(res, 200, dealOut(d));
     }
     if (p === '/api/owner/fixed-received' && m === 'PUT') {
       const pr = projectById(body.projectId); if (!pr) bad('Unknown project');

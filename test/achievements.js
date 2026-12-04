@@ -173,6 +173,17 @@ const app = require('../server.js');
   const mvb = (await call('sidd', 'GET', '/api/owner/member-value?month=' + today.slice(0, 7))).d;
   const hzShare = pvb.projects.flatMap((x) => x.people).filter((x) => x.username === 'hamza').reduce((a, x) => a + x.salary, 0);
   assert.ok(Math.abs(hzShare - mvb.rows.find((x) => x.username === 'hamza').salary) < 0.05, 'salary split across projects adds up');
+  // owner side deals: deal (got X, paid people) and investment (put in, got back) with days
+  assert.equal((await call('admin', 'GET', '/api/owner/deals')).status, 403, 'owner only');
+  const dl = (await call('sidd', 'POST', '/api/owner/deals', { type: 'deal', title: 'Website job', start: '2026-11-01', end: '2026-11-10', received: '100,000', payments: [{ to: 'Ali', amount: 40000 }, { to: 'Bilal', amount: 20000, paid: false }] })).d;
+  assert.equal(dl.profit, 40000); assert.equal(dl.daysUsed, 10); assert.equal(dl.perDay, 4000); assert.equal(dl.unpaid, 20000); assert.equal(dl.margin, 40);
+  const inv = (await call('sidd', 'POST', '/api/owner/deals', { type: 'investment', title: 'Stock', invested: 200000, returned: 230000, days: 90 })).d;
+  assert.equal(inv.profit, 30000); assert.equal(inv.roi, 15); assert.equal(inv.yearly, 60.8);
+  const all = (await call('sidd', 'GET', '/api/owner/deals')).d;
+  assert.equal(all.totals.profit, 70000); assert.equal(all.totals.count, 2);
+  assert.equal((await call('sidd', 'PUT', '/api/owner/deals/' + inv.id, { type: 'investment', title: 'Stock', invested: 200000, returned: 190000, days: 90 })).d.profit, -10000, 'losses too');
+  assert.equal((await call('sidd', 'POST', '/api/owner/deals', { type: 'deal', title: 'x', start: '2026-11-10', end: '2026-11-01' })).status, 400);
+  assert.equal((await call('sidd', 'DELETE', '/api/owner/deals/' + dl.id)).status, 200);
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);

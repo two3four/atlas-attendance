@@ -754,3 +754,8 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .pv-tab th { text-align: left; color: var(--muted); font-weight: 600; font-size: .75rem; padding: .2rem .3rem; border-bottom: 1px solid var(--line); }
 .pv-tab td { padding: .3rem; border-bottom: 1px solid var(--line); }
 .pv-tab td:last-child, .pv-tab th:last-child { text-align: right; white-space: nowrap; }
+
+.dl-card { cursor: pointer; }
+.dl-pay { display: grid; grid-template-columns: 1fr 6.5rem auto auto; gap: .3rem; align-items: center; margin-bottom: .3rem; }
+.dl-pay .inline-check { margin: 0; }
+.dl-sum { margin-top: .7rem; padding: .6rem .7rem; border-radius: 10px; background: var(--brand-soft); }
