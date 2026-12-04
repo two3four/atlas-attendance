@@ -3068,15 +3068,16 @@ async function sideDeals(box) {
   const pm = (n) => `${n < 0 ? '−' : ''}${money(Math.abs(n))}`;
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🤝 Side deals</h2><button class="sm" id="dlAdd">+ Add</button></div>
     <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Your own side work and investments – kept separate from the company figures.</div>
-    <div class="stats" style="margin-bottom:.6rem"><div class="stat ${r.totals.profit >= 0 ? 'ok' : 'bad'}"><div class="v money">${pm(r.totals.profit)}</div><div class="l">Total profit</div></div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat ${r.totals.profit >= 0 ? 'ok' : 'bad'}"><div class="v money">${pm(r.totals.profit)}</div><div class="l">✅ Profit made (finished)</div></div>
       <div class="stat"><div class="v money">${money(r.totals.received)}</div><div class="l">Money in</div></div>
-      <div class="stat"><div class="v money">${money(r.totals.paid)}</div><div class="l">Paid out / invested</div></div></div>
+      <div class="stat"><div class="v money">${money(r.totals.paid)}</div><div class="l">Paid out</div></div></div>
+    ${r.totals.openCount ? `<div class="notice small" style="margin-bottom:.6rem">⏳ <b>Ongoing (${r.totals.openCount}) – not received yet:</b><br>Money out now <b>${money(r.totals.tiedUp)}</b> · expected back <b>${money(r.totals.expectedBack)}</b> · expected profit <b>${pm(r.totals.expectedProfit)}</b><br><span class="muted">When the money comes in, open the deal and set it to ✅ Finished – then it counts as profit made.</span></div>` : ''}
     <div class="chips" style="margin-bottom:.5rem">${[['all', 'All'], ['deal', '🧾 Deals'], ['invest', '📈 Investments'], ['open', '⏳ Ongoing']].map(([k, l]) => `<button type="button" class="chip-btn ${f === k ? 'on' : ''}" data-dlf="${k}">${l}</button>`).join('')}</div>
     ${list.length ? list.map((d) => `<div class="pv-card dl-card" data-dl="${esc(d.id)}">
-      <div class="row between"><b>${d.type === 'investment' ? '📈' : '🧾'} ${esc(d.title)}</b><span class="v-profit ${d.profit >= 0 ? 'ok-t' : 'bad-t'}">${d.profit >= 0 ? '+' : ''}${pm(d.profit)}</span></div>
+      <div class="row between"><b>${d.type === 'investment' ? '📈' : '🧾'} ${esc(d.title)}</b><span class="v-profit ${d.status === 'open' ? 'muted' : d.profit >= 0 ? 'ok-t' : 'bad-t'}">${d.profit >= 0 ? '+' : ''}${pm(d.profit)}${d.status === 'open' ? ' <span class="small">expected</span>' : ''}</span></div>
       <div class="small muted">${d.start ? esc(fmtDate(d.start, { day: 'numeric', month: 'short', year: 'numeric' })) : ''}${d.end ? ' → ' + esc(fmtDate(d.end, { day: 'numeric', month: 'short', year: 'numeric' })) : ''}${d.daysUsed ? ` · ${d.daysUsed} day${d.daysUsed > 1 ? 's' : ''}` : ''}${d.status === 'open' ? ' · ⏳ ongoing' : ''}</div>
       <div class="pv-nums">${d.type === 'investment'
-        ? `<span>Invested <b>${money(d.invested)}</b></span><span>Got back <b>${money(d.returned)}</b></span>${d.roi != null ? `<span>Return <b>${d.roi}%</b></span>` : ''}${d.yearly != null ? `<span class="muted">≈ ${d.yearly}% a year</span>` : ''}`
+        ? `<span>Invested <b>${money(d.invested)}</b></span><span>${d.status === 'open' ? 'Will get back' : 'Got back'} <b>${money(d.returned)}</b></span>${d.roi != null ? `<span>Return <b>${d.roi}%</b></span>` : ''}${d.yearly != null ? `<span class="muted">≈ ${d.yearly}% a year</span>` : ''}`
         : `<span>Got <b>${money(d.received)}</b></span><span>Paid <b>${money(d.outAmount)}</b>${d.unpaid ? ` <span class="warn-t">(${money(d.unpaid)} still to pay)</span>` : ''}</span>${d.margin != null ? `<span>Kept <b>${d.margin}%</b></span>` : ''}`}
         ${d.perDay != null ? `<span>${pm(d.perDay)}/day</span>` : ''}</div>
       ${d.type === 'deal' && d.payments.length ? `<div class="small">${d.payments.map((x) => `${esc(x.to || '—')} ${money(x.amount)}${x.paid ? '' : ' ⏳'}`).join(' · ')}</div>` : ''}

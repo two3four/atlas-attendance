@@ -2796,7 +2796,11 @@ async function api(req, res, url, body) {
     if (p === '/api/owner/deals' && m === 'GET') {
       const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
       const sum = (f) => r2(list.reduce((a, x) => a + f(x), 0));
-      return send(res, 200, { deals: list, totals: { profit: sum((x) => x.profit), received: sum((x) => x.inAmount), paid: sum((x) => x.outAmount), count: list.length } });
+      // finished deals = money really made; ongoing = still to come (not counted as profit yet)
+      const done = list.filter((x) => x.status !== 'open'), open = list.filter((x) => x.status === 'open');
+      const sumOf = (l, f) => r2(l.reduce((a, x) => a + f(x), 0));
+      return send(res, 200, { deals: list, totals: { profit: sumOf(done, (x) => x.profit), received: sumOf(done, (x) => x.inAmount), paid: sumOf(done, (x) => x.outAmount), count: list.length,
+        expectedProfit: sumOf(open, (x) => x.profit), expectedBack: sumOf(open, (x) => x.inAmount), tiedUp: sumOf(open, (x) => x.outAmount), openCount: open.length } });
     }
     const dm = p.match(/^\/api\/owner\/deals(?:\/([a-f0-9]+))?$/);
     if (dm && (m === 'POST' || m === 'PUT' || m === 'DELETE')) {
