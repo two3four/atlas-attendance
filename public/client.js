@@ -52,6 +52,12 @@ function toast(msg, err = false) {
 }
 const tz = () => S.settings?.timezone || 'Asia/Karachi';
 const now = () => Date.now() + S.clockOffset;
+/** WhatsApp link that opens NORMAL WhatsApp (not Business) on Android; other phones use wa.me. */
+function waLink(digits, text) {
+  const q = `phone=${encodeURIComponent(digits)}${text ? `&text=${encodeURIComponent(text)}` : ''}`;
+  if (/android/i.test(navigator.userAgent)) return `intent://send?${q}#Intent;scheme=whatsapp;package=com.whatsapp;S.browser_fallback_url=${encodeURIComponent(`https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ''}`)};end`;
+  return `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
+}
 /** Hours: 11.3333 -> "11:20" (11 h 20 min). */
 function fmtHM(h) {
   if (h === null || h === undefined || h === '') return '';
@@ -2890,7 +2896,7 @@ async function personModal(username) {
     </div>
     ${p.phone && !me ? `<div class="grid" style="margin-top:.8rem">
       <a class="btn" href="tel:${esc(p.phone.replace(/[^\d+]/g, ''))}">📞 Call</a>
-      <a class="btn wa" href="https://wa.me/${esc(p.wa)}" target="_blank" rel="noopener">🟢 WhatsApp</a></div>
+      <a class="btn wa" href="${esc(waLink(p.wa))}" rel="noopener">🟢 WhatsApp</a></div>
       <p class="small muted" style="margin:.4rem 0 0">WhatsApp opens your chat with ${esc(p.name)} – tap the 📞 call button at the top there.</p>` : ''}
     <div id="pmAch"></div>
     ${!me ? '<button class="secondary block" id="pmDm" style="margin-top:.6rem">💬 Private chat</button>' : ''}
@@ -3074,7 +3080,7 @@ async function loansView(box) {
     ${l.lastAskNote || l.askedAt ? `<div class="small muted">Last asked: ${l.askedAt ? esc(fmtDate(l.askedAt, { day: 'numeric', month: 'short' })) : ''}${l.lastAskNote ? ` – “${esc(l.lastAskNote)}”` : ''}</div>` : ''}
     ${l.settled ? '' : `<div class="row" style="gap:.35rem;margin-top:.4rem;flex-wrap:wrap" data-noopen>
       ${l.askedAt === today ? '<span class="pill present">✓ asked today</span>' : `<button class="sm" data-asked="${esc(l.id)}">✓ I asked today</button>`}
-      ${l.wa ? `<a class="btn sm wa" style="padding:.3rem .7rem" href="https://wa.me/${esc(l.wa)}?text=${encodeURIComponent(`Assalam o Alaikum ${l.name}, please send back the Rs ${Math.round(l.owed).toLocaleString('en-PK')} when you can. Thank you.`)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+      ${l.wa ? `<a class="btn sm wa" style="padding:.3rem .7rem" href="${esc(waLink(l.wa, `Assalam o Alaikum ${l.name}, please send back the Rs ${Math.round(l.owed).toLocaleString('en-PK')} when you can. Thank you.`))}" rel="noopener">WhatsApp</a>` : ''}
       <button class="secondary sm" data-gotback="${esc(l.id)}">+ Got money back</button>${l.remind ? '' : '<span class="small muted">🔕 no reminder</span>'}</div>`}
   </div>`;
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💸 Loans given</h2><button class="sm" id="lnAdd">+ Add</button></div>
