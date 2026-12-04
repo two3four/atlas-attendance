@@ -155,6 +155,7 @@ const app = require('../server.js');
   let rr = (await call('hamza', 'GET', `/api/chat/groups/${tg.id}/messages`)).d.reads;
   assert.equal(rr.find((x) => x.username === 'gull').typing, true, 'hamza sees gull typing');
   assert.equal(rr.find((x) => x.username === 'gull').online, true, 'gull is online');
+  await new Promise((r) => setTimeout(r, 15)); // the earlier receipt must be strictly before this message
   const sentM = (await call('gull', 'POST', `/api/chat/groups/${tg.id}/messages`, { text: 'receipt test' })).d;
   rr = (await call('gull', 'GET', `/api/chat/groups/${tg.id}/messages`)).d.reads;
   assert.equal(rr.find((x) => x.username === 'gull').typing, false, 'sending stops typing');
