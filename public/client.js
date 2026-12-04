@@ -460,7 +460,7 @@ async function radioPanel(pick) {
 const USER_TABS = [['today', '⏱', 'Today'], ['chat', '💬', 'Chat'], ['team', '📈', 'Team'], ['leave', '📝', 'Leave'], ['history', '📅', 'My log'], ['account', '👤', 'Account']];
 const OWNER_TABS = [['dashboard', '📊', 'Home'], ['owner', '👑', 'Owner'], ['chat', '💬', 'Chat'], ['markups', '🎯', 'Work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['leaves', '📝', 'Leaves'], ['settings', '⚙️', 'Settings']];
 // sections inside the owner's tab (one shown at a time)
-const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['deals', '🤝 Side deals'], ['notifs', '🔔 Notifications']];
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['deals', '🤝 Side deals'], ['loans', '💸 Loans given'], ['notifs', '🔔 Notifications']];
 const ADMIN_TABS = [['dashboard', '📊', 'Dashboard'], ['chat', '💬', 'Chat'], ['leaves', '📝', 'Leaves'], ['markups', '🎯', 'Daily work'], ['projects', '📁', 'Projects'], ['staff', '👥', 'Staff'], ['settings', '⚙️', 'Settings']];
 
 function renderShell() {
@@ -2138,6 +2138,7 @@ async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
   const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
+  if (S.ownerSub === 'loans') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return loansView(v.querySelector('#osub')); }
   if (S.ownerSub === 'deals') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return sideDeals(v.querySelector('#osub')); }
   if (S.ownerSub === 'value') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return valueBoard(v.querySelector('#osub')); }
   if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="oso"></div><div id="osub"></div>'; bindChips(); shoutoutsCard(v.querySelector('#oso')); return notifLogCard(v.querySelector('#osub'), null, null); }
@@ -3059,6 +3060,87 @@ async function shoutoutsCard(box, { onlyPending = false } = {}) {
   });
   box.querySelectorAll('[data-sogive]').forEach((b) => b.onclick = () => withBtn(b, async () => { const x = find(b.dataset.sogive); await send(x, 'give'); toast(`${x.badge.icon} Given to ${x.name}`); shoutoutsCard(box, { onlyPending }); }));
   box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await send(find(b.dataset.soskip), 'skip'); shoutoutsCard(box, { onlyPending }); }));
+}
+/* ---------- loans given (owner): who owes him, approx or exact, daily reminder ---------- */
+const monthTxt = (w) => (!w ? '' : w.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' }).format(new Date(w + '-15')) : fmtDate(w, { day: 'numeric', month: 'short', year: 'numeric' }));
+async function loansView(box) {
+  const r = await api('/api/owner/loans');
+  const today = dayKey(Date.now() + (S.clockOffset || 0));
+  const open = r.loans.filter((x) => !x.settled), done = r.loans.filter((x) => x.settled);
+  const card = (l) => `<div class="pv-card dl-card ${l.settled ? 'muted' : ''}" data-ln="${esc(l.id)}">
+    <div class="row between"><b>👤 ${esc(l.name)}</b><span class="v-profit ${l.settled ? 'ok-t' : 'warn-t'}">${l.settled ? '✅ settled' : `${l.hasApprox ? '~' : ''}${money(l.owed)}`}</span></div>
+    <div class="small muted">${l.since ? `since ${esc(monthTxt(l.since))} · ` : ''}gave ${l.hasApprox ? '~' : ''}${money(l.total)}${l.paid ? ` · got back ${money(l.paid)}` : ''}${l.hasApprox ? ' · <i>some amounts are a guess</i>' : ''}</div>
+    <div class="small">${l.given.map((g) => `${g.approx ? '≈ ' : ''}${money(g.amount)}${g.when ? ` (${esc(monthTxt(g.when))})` : ''}${g.note ? ` – ${esc(g.note)}` : ''}`).join(' · ')}</div>
+    ${l.lastAskNote || l.askedAt ? `<div class="small muted">Last asked: ${l.askedAt ? esc(fmtDate(l.askedAt, { day: 'numeric', month: 'short' })) : ''}${l.lastAskNote ? ` – “${esc(l.lastAskNote)}”` : ''}</div>` : ''}
+    ${l.settled ? '' : `<div class="row" style="gap:.35rem;margin-top:.4rem;flex-wrap:wrap" data-noopen>
+      ${l.askedAt === today ? '<span class="pill present">✓ asked today</span>' : `<button class="sm" data-asked="${esc(l.id)}">✓ I asked today</button>`}
+      ${l.wa ? `<a class="btn sm wa" style="padding:.3rem .7rem" href="https://wa.me/${esc(l.wa)}?text=${encodeURIComponent(`Assalam o Alaikum ${l.name}, please send back the Rs ${Math.round(l.owed).toLocaleString('en-PK')} when you can. Thank you.`)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+      <button class="secondary sm" data-gotback="${esc(l.id)}">+ Got money back</button>${l.remind ? '' : '<span class="small muted">🔕 no reminder</span>'}</div>`}
+  </div>`;
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💸 Loans given</h2><button class="sm" id="lnAdd">+ Add</button></div>
+    <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Money you lent to people – exact or a guess – and a daily reminder to ask for it back.</div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat warn"><div class="v money">${r.totals.approx ? '~' : ''}${money(r.totals.owed)}</div><div class="l">Still owed to you</div></div><div class="stat"><div class="v">${r.totals.people}</div><div class="l">People</div></div></div>
+    <label class="inline-check small" style="margin-bottom:.5rem"><input type="checkbox" id="lnRem" ${r.reminder.on ? 'checked' : ''}> Remind me every day at <select id="lnHour" style="width:auto;padding:.2rem .4rem;margin-left:.3rem">${[8, 9, 10, 11, 12, 14, 16, 18, 20].map((h) => `<option value="${h}" ${r.reminder.hour === h ? 'selected' : ''}>${h > 12 ? h - 12 : h}:00 ${h >= 12 ? 'pm' : 'am'}</option>`).join('')}</select></label>
+    ${open.length ? open.map(card).join('') : '<p class="muted">No open loans. Tap <b>+ Add</b>.</p>'}
+    ${done.length ? `<details style="margin-top:.5rem"><summary class="small">Settled (${done.length})</summary>${done.map(card).join('')}</details>` : ''}</div>`;
+  const setRem = () => api('/api/owner/loans/settings', { method: 'PUT', body: { on: box.querySelector('#lnRem').checked, hour: Number(box.querySelector('#lnHour').value) } }).then(() => toast('Reminder saved')).catch((e) => toast(e.message, true));
+  box.querySelector('#lnRem').onchange = setRem; box.querySelector('#lnHour').onchange = setRem;
+  box.querySelector('#lnAdd').onclick = () => loanModal(null, box);
+  box.querySelectorAll('[data-ln]').forEach((el) => el.onclick = (e) => { if (e.target.closest('[data-noopen]')) return; loanModal(r.loans.find((x) => x.id === el.dataset.ln), box); });
+  box.querySelectorAll('[data-asked]').forEach((b) => b.onclick = () => {
+    const note = prompt('What did they say? (optional)', '') ?? null; if (note === null) return;
+    withBtn(b, async () => { await api(`/api/owner/loans/${b.dataset.asked}/asked`, { method: 'POST', body: { note } }); toast('Noted – no reminder for them today'); loansView(box); });
+  });
+  box.querySelectorAll('[data-gotback]').forEach((b) => b.onclick = () => {
+    const l = r.loans.find((x) => x.id === b.dataset.gotback);
+    const a = prompt(`How much did ${l.name} give back? (Rs)`, ''); if (!a) return;
+    const n = Number(String(a).replace(/[, ]/g, '')); if (!(n > 0)) return toast('Type an amount', true);
+    withBtn(b, async () => {
+      const body = { ...l, back: [...l.back, { amount: n, when: today }] };
+      if (n >= l.owed && confirm(`That covers everything ${l.name} owes. Mark as settled?`)) body.settled = true;
+      await api('/api/owner/loans/' + l.id, { method: 'PUT', body }); toast('Saved'); loansView(box);
+    });
+  });
+}
+function loanModal(l, box) {
+  const given = l?.given?.length ? l.given.map((x) => ({ ...x })) : [{ amount: '', approx: true, when: '' }];
+  const back = l?.back?.map((x) => ({ ...x })) || [];
+  openModal(`<div class="row between"><h2 style="margin:0">${l ? 'Edit loan' : 'New loan'}</h2><button class="ghost sm" id="lnX">Close</button></div>
+    <form id="lnF">
+      <label>Person</label><input name="name" maxlength="80" required value="${esc(l?.name || '')}" placeholder="Name">
+      <label style="margin-top:.4rem">Phone (for WhatsApp, optional)</label><input name="phone" type="tel" value="${esc(l?.phone || '')}" placeholder="0300 1234567">
+      <label style="margin-top:.6rem">Money you gave</label><div id="lnGiven"></div>
+      <button type="button" class="ghost sm" id="lnGAdd" style="padding-left:0">+ Another amount</button>
+      ${back.length ? `<label style="margin-top:.5rem">Got back</label><div class="small">${back.map((x) => `${money(x.amount)}${x.when ? ` (${esc(fmtDate(x.when, { day: 'numeric', month: 'short', year: 'numeric' }))})` : ''}`).join(' · ')}</div>` : ''}
+      <label style="margin-top:.5rem">Note</label><input name="note" maxlength="500" value="${esc(l?.note || '')}">
+      <label class="inline-check" style="margin-top:.5rem"><input type="checkbox" name="remind" ${l?.remind === false ? '' : 'checked'}> Remind me every day to ask</label>
+      ${l ? `<label class="inline-check"><input type="checkbox" name="settled" ${l.settled ? 'checked' : ''}> ✅ Settled (all paid back)</label>` : ''}
+      <div class="dl-sum" id="lnSum"></div>
+      <div class="grid" style="margin-top:.6rem"><button>Save</button>${l ? '<button type="button" class="ghost" id="lnDel" style="color:var(--bad)">Delete</button>' : ''}</div>
+    </form>`, (m) => {
+    const F = m.querySelector('#lnF'); const n0 = (v) => Number(String(v || '').replace(/[, ]/g, '')) || 0;
+    const paint = () => {
+      m.querySelector('#lnGiven').innerHTML = given.map((g, i) => `<div class="ln-g"><input placeholder="Rs" inputmode="decimal" value="${g.amount ?? ''}" data-gi="${i}" data-gk="amount">
+        <input type="month" value="${esc((g.when || '').slice(0, 7))}" data-gi="${i}" data-gk="when" title="Month & year (guess is fine)">
+        <label class="inline-check small"><input type="checkbox" data-gi="${i}" data-gk="approx" ${g.approx ? 'checked' : ''}>about</label><button type="button" class="ghost sm" data-grm="${i}">✕</button></div>`).join('');
+      sum();
+    };
+    const sum = () => { const t = given.reduce((a, g) => a + n0(g.amount), 0), b = back.reduce((a, x) => a + x.amount, 0); m.querySelector('#lnSum').innerHTML = `<div class="row between"><span>Still owed</span><b>${given.some((g) => g.approx) ? '~' : ''}${money(Math.max(0, t - b))}</b></div><div class="small muted">Tick <b>about</b> when you're not sure of the exact amount.</div>`; };
+    const G = m.querySelector('#lnGiven');
+    G.addEventListener('input', (e) => { const el = e.target; if (el.dataset.gi == null) return; given[el.dataset.gi][el.dataset.gk] = el.type === 'checkbox' ? el.checked : el.value; sum(); });
+    G.addEventListener('change', (e) => { const el = e.target; if (el.type === 'checkbox') { given[el.dataset.gi].approx = el.checked; sum(); } });
+    G.addEventListener('click', (e) => { const b = e.target.closest('[data-grm]'); if (b) { given.splice(Number(b.dataset.grm), 1); if (!given.length) given.push({ amount: '', approx: true, when: '' }); paint(); } });
+    m.querySelector('#lnGAdd').onclick = () => { given.push({ amount: '', approx: true, when: '' }); paint(); };
+    m.querySelector('#lnX').onclick = closeModal;
+    F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button:not([type])'), async () => {
+      const x = formData(F);
+      const body = { name: x.name, phone: x.phone, note: x.note, remind: !!F.querySelector('[name=remind]').checked, settled: !!F.querySelector('[name=settled]')?.checked,
+        given: given.map((g) => ({ amount: n0(g.amount), approx: !!g.approx, when: g.when || null })), back };
+      await api('/api/owner/loans' + (l ? '/' + l.id : ''), { method: l ? 'PUT' : 'POST', body }); closeModal(); toast('Saved'); loansView(box);
+    }); };
+    m.querySelector('#lnDel')?.addEventListener('click', (e) => { if (!confirm('Delete this loan?')) return; withBtn(e.target, async () => { await api('/api/owner/loans/' + l.id, { method: 'DELETE' }); closeModal(); loansView(box); }); });
+    paint();
+  }, 'loan');
 }
 /* ---------- owner's side deals: work with outside people, or money invested ---------- */
 async function sideDeals(box) {

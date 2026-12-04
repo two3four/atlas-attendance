@@ -196,6 +196,19 @@ const app = require('../server.js');
   assert.equal((await call('sidd', 'PUT', '/api/owner/deals/' + inv.id, { type: 'investment', title: 'Stock', invested: 200000, returned: 190000, days: 90 })).d.profit, -10000, 'losses too');
   assert.equal((await call('sidd', 'POST', '/api/owner/deals', { type: 'deal', title: 'x', start: '2026-11-10', end: '2026-11-01' })).status, 400);
   assert.equal((await call('sidd', 'DELETE', '/api/owner/deals/' + dl.id)).status, 200);
+  // loans given: approx amounts, part payments, daily reminder once, skipped after "asked today"
+  assert.equal((await call('admin', 'GET', '/api/owner/loans')).status, 403);
+  const ln = (await call('sidd', 'POST', '/api/owner/loans', { name: 'Kashif', phone: '0300 1112223', given: [{ amount: '50,000', approx: true, when: '2025-03' }, { amount: 20000, when: '2025-08' }], back: [{ amount: 10000 }] })).d;
+  assert.equal(ln.total, 70000); assert.equal(ln.owed, 60000); assert.equal(ln.hasApprox, true); assert.equal(ln.since, '2025-03'); assert.equal(ln.wa, '923001112223');
+  assert.equal((await call('sidd', 'POST', '/api/owner/loans', { name: 'X', given: [] })).status, 400);
+  db.loanReminderHour = 11; db.pushLog = db.pushLog || {};
+  const at = (h) => Date.parse(today + 'T00:00:00Z') + (h - 5) * 3600000; // h o'clock Karachi
+  await app.loanReminders(at(9)); assert.ok(!db.pushLog['loans|' + today], 'not before the chosen hour');
+  await app.loanReminders(at(12)); await app.loanReminders(at(13));
+  assert.ok(db.pushLog['loans|' + today], 'reminded'); assert.equal(Object.keys(db.pushLog).filter((k) => k.startsWith('loans|')).length, 1, 'once a day');
+  await call('sidd', 'POST', `/api/owner/loans/${ln.id}/asked`, { note: 'next week' });
+  assert.equal((await call('sidd', 'GET', '/api/owner/loans')).d.loans[0].lastAskNote, 'next week');
+  await call('sidd', 'DELETE', '/api/owner/loans/' + ln.id);
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);

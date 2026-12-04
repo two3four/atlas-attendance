@@ -1294,6 +1294,7 @@ async function dealReminders(now) {
 async function runNotifications(now = Date.now()) {
   const s = db.settings;
   let sent = await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
+  sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
     const date = shiftDateFor(u, now);
@@ -1839,6 +1840,32 @@ function projectValues(month, now) {
     return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), people: p0.people.sort((a, b) => b.value - a.value) };
   }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
   return { month, daysSoFar, daysInMonth: dim, projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
+}
+/* ---------- loans given by the owner ---------- */
+function validLoan(b) {
+  const name = String(b.name || '').trim().slice(0, 80); if (!name) bad('Who did you give it to?');
+  const amt = (v) => { const n = Number(String(v ?? '').replace(/[, ]/g, '')); if (!Number.isFinite(n) || n < 0 || n > 1e11) bad('Bad amount'); return r2(n); };
+  const given = (Array.isArray(b.given) ? b.given : []).slice(0, 50).map((x) => ({ amount: amt(x.amount), approx: !!x.approx,
+    when: /^\d{4}-\d{2}(-\d{2})?$/.test(String(x.when || '')) ? String(x.when) : null, note: String(x.note || '').trim().slice(0, 120) })).filter((x) => x.amount > 0);
+  if (!given.length) bad('Add at least one amount you gave');
+  const back = (Array.isArray(b.back) ? b.back : []).slice(0, 100).map((x) => ({ amount: amt(x.amount), when: isDate(x.when) ? x.when : null, note: String(x.note || '').trim().slice(0, 120) })).filter((x) => x.amount > 0);
+  return { name, phone: String(b.phone || '').trim().slice(0, 20), given, back, remind: b.remind !== false, settled: !!b.settled, note: String(b.note || '').trim().slice(0, 500) };
+}
+function loanOut(l) {
+  const total = r2(l.given.reduce((a, x) => a + x.amount, 0)), paid = r2(l.back.reduce((a, x) => a + x.amount, 0));
+  const first = l.given.map((x) => x.when).filter(Boolean).sort()[0] || null;
+  return { ...l, total, paid, owed: r2(Math.max(0, total - paid)), hasApprox: l.given.some((x) => x.approx), since: first, wa: waDigits(l.phone) };
+}
+/** Once a day (owner's chosen hour): who still owes money – ask them. */
+async function loanReminders(now) {
+  if (db.loanReminder === false) return 0;
+  const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
+  const today = todayStr(now);
+  if (!owners.length || localParts(now, db.settings.timezone).minutes < (db.loanReminderHour ?? 11) * 60) return 0;
+  const due = (db.loans || []).map(loanOut).filter((x) => !x.settled && x.remind && x.owed > 0 && x.askedAt !== today).sort((a, b) => b.owed - a.owed);
+  if (!due.length) return 0;
+  const fmt = (x) => `${x.name} ${x.hasApprox ? '~' : ''}Rs ${Math.round(x.owed).toLocaleString('en-PK')}`;
+  return pushOnce(`loans|${today}`, owners, { title: `💸 Ask for your money (${due.length})`, body: due.slice(0, 4).map(fmt).join(' · ') + (due.length > 4 ? ` · +${due.length - 4} more` : ''), tag: 'loans', url: '/#owner/loans' }, now);
 }
 /* ---------- owner side deals ---------- */
 function validDeal(b) {
@@ -2815,6 +2842,32 @@ async function api(req, res, url, body) {
       return send(res, 200, projectValues(month, now));
     }
     /* ----- owner's side deals (his own work with outside people / investments) – separate from company money ----- */
+    /* ----- loans given by the owner: who owes him, roughly how much and since when ----- */
+    if (p === '/api/owner/loans' && m === 'GET') {
+      const list = (db.loans || []).map(loanOut).sort((a, b) => (a.settled - b.settled) || b.owed - a.owed);
+      return send(res, 200, { loans: list, totals: { owed: r2(list.filter((x) => !x.settled).reduce((a, x) => a + x.owed, 0)), approx: list.some((x) => !x.settled && x.hasApprox), people: list.filter((x) => !x.settled).length },
+        reminder: { on: db.loanReminder !== false, hour: db.loanReminderHour ?? 11 } });
+    }
+    if (p === '/api/owner/loans/settings' && m === 'PUT') {
+      if (body.on !== undefined) db.loanReminder = !!body.on;
+      if (body.hour !== undefined) { const h = Number(body.hour); if (!(h >= 6 && h <= 22)) bad('Pick an hour between 6 and 22'); db.loanReminderHour = h; }
+      await saveDb(); return send(res, 200, { on: db.loanReminder !== false, hour: db.loanReminderHour ?? 11 });
+    }
+    const lm = p.match(/^\/api\/owner\/loans(?:\/([a-f0-9]+))?$/);
+    if (lm && (m === 'POST' || m === 'PUT' || m === 'DELETE')) {
+      if (!Array.isArray(db.loans)) db.loans = [];
+      if (m === 'DELETE') { const i = db.loans.findIndex((x) => x.id === lm[1]); if (i < 0) throw new HttpError(404, 'Not found'); db.loans.splice(i, 1); await saveDb(); return send(res, 200, { ok: true }); }
+      const l = validLoan(body);
+      if (m === 'POST') { l.id = crypto.randomBytes(6).toString('hex'); l.at = now; db.loans.push(l); }
+      else { const i = db.loans.findIndex((x) => x.id === lm[1]); if (i < 0) throw new HttpError(404, 'Not found'); l.id = lm[1]; l.at = db.loans[i].at; l.askedAt = db.loans[i].askedAt || null; db.loans[i] = l; }
+      await saveDb(); return send(res, 200, loanOut(l));
+    }
+    const la = p.match(/^\/api\/owner\/loans\/([a-f0-9]+)\/asked$/);
+    if (la && m === 'POST') { // "I asked today" -> no reminder for this person today
+      const l = (db.loans || []).find((x) => x.id === la[1]); if (!l) throw new HttpError(404, 'Not found');
+      l.askedAt = todayStr(now); l.lastAskNote = String(body.note || '').trim().slice(0, 200) || l.lastAskNote || '';
+      await saveDb(); return send(res, 200, loanOut(l));
+    }
     if (p === '/api/owner/deals' && m === 'GET') {
       const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
       const sum = (f) => r2(list.reduce((a, x) => a + f(x), 0));
@@ -3514,7 +3567,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

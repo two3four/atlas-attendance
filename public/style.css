@@ -759,3 +759,4 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .dl-pay { display: grid; grid-template-columns: 1fr 6.5rem auto auto; gap: .3rem; align-items: center; margin-bottom: .3rem; }
 .dl-pay .inline-check { margin: 0; }
 .dl-sum { margin-top: .7rem; padding: .6rem .7rem; border-radius: 10px; background: var(--brand-soft); }
+.ln-g { display: grid; grid-template-columns: 1fr 9rem auto auto; gap: .3rem; align-items: center; margin-bottom: .3rem; } .ln-g .inline-check { margin: 0; }
