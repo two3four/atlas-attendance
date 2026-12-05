@@ -3008,7 +3008,7 @@ async function api(req, res, url, body) {
       const { rows, daysSoFar, dim } = memberValues(month, now);
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
-      return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+      return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, caps: db.profitGoal?.caps || { rosor: 140 }, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
     }
     if (p === '/api/owner/profit-goal/daily' && m === 'PUT') {
       if (!projectById(body.projectId)) bad('Unknown project');

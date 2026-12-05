@@ -773,3 +773,11 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .capbar { height: 6px; border-radius: 999px; background: #e3ebe8; margin: .25rem 0; overflow: hidden; }
 .capbar i { display: block; height: 100%; border-radius: 999px; background: #25d366; }
 .cap-full .capbar i { background: #0f6b5c; } .cap-over .capbar i { background: var(--bad); }
+
+/* value board day slider */
+.day-slider { position: sticky; top: 60px; z-index: 4; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: .55rem .7rem .4rem; margin-bottom: .6rem; box-shadow: 0 4px 12px #0000000f; }
+.day-slider input[type=range] { width: 100%; margin: .45rem 0 .1rem; accent-color: var(--brand); height: 28px; }
+.ds-ticks { position: relative; display: flex; justify-content: space-between; font-size: .7rem; color: var(--muted); height: 1rem; }
+.ds-ticks .ds-today { position: absolute; transform: translateX(-50%); color: var(--brand); font-weight: 700; white-space: nowrap; }
+.predicting .stat .v, .predicting .v-profit, .predicting [data-sli], .predicting [data-sls], .predicting [data-slv] { font-style: italic; }
+.predicting .day-slider { border-color: #e0b84a; background: #fffaf0; }

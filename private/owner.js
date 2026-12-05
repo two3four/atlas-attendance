@@ -522,20 +522,73 @@ async function valueBoard(box) {
   const net = r.totalValue - r.totalSalary;
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
     <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Value = each person's work × the project's rate (markups × Rs per markup, hours × Rs per hour). Profit = value − their salary${r.daysSoFar < r.daysInMonth ? ` <b>earned so far (${r.daysSoFar} of ${r.daysInMonth} days)</b>` : ' for the month'}.</div>
-    <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money">${money(r.totalValue)}</div><div class="l">Work value</div></div>
-      <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Salaries${r.daysSoFar < r.daysInMonth ? ' so far' : ''}</div></div>
-      <div class="stat ${net >= 0 ? 'ok' : 'bad'}"><div class="v money">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from staff</div></div></div>
+    ${daySliderHTML(r)}
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money" data-sl="tv">${money(r.totalValue)}</div><div class="l">Work value</div></div>
+      <div class="stat"><div class="v money" data-sl="ts">${money(r.totalSalary)}</div><div class="l">Salaries${r.daysSoFar < r.daysInMonth ? ' so far' : ''}</div></div>
+      <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v money" data-sl="tn">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from staff</div></div></div>
     ${r.noRate.length ? `<div class="notice warn small">No rate set for: <b>${esc(r.noRate.join(', '))}</b> — their work counts as Rs 0. Set rates in Owner → 🧮 Income &amp; calculator.</div>` : ''}
     ${teamCapHTML(r.rows)}
     <ul class="vboard">${r.rows.map((x, i) => `<li>
       <div class="row between"><span class="row" style="gap:.55rem;flex-wrap:nowrap;min-width:0">${['🥇', '🥈', '🥉'][i] || `<span class="vrank">${i + 1}</span>`}${userDp(x, 36)}<b>${esc(x.name)}</b></span>
-        <span class="v-profit ${x.profit >= 0 ? 'ok-t' : 'bad-t'}">${x.profit < 0 ? '−' : '+'}${money(Math.abs(x.profit))}</span></div>
+        <span class="v-profit ${x.profit >= 0 ? 'ok-t' : 'bad-t'}" data-slp="${esc(x.username)}">${x.profit < 0 ? '−' : '+'}${money(Math.abs(x.profit))}</span></div>
       <div class="vbar"><i style="width:${Math.max(0, (x.value / max) * 100)}%"></i></div>
       <div class="small">${x.projects.length ? x.projects.map((p) => `${esc(p.name)}${p.note ? ` (${esc(p.note)})` : ''}: ${p.perHour ? fmtHM(p.qty) + ' h' : num(p.qty) + ' ' + esc(p.unit)} × ${money(p.rate)} = <b>${money(p.value)}</b>`).join('<br>') : '<span class="muted">No work this month</span>'}</div>
-      <div class="small muted">Value <b>${money(x.value)}</b> − salary ${money(x.salary)}${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div>
+      <div class="small muted">Value <b data-slv="${esc(x.username)}">${money(x.value)}</b> − salary <span data-sls="${esc(x.username)}">${money(x.salary)}</span>${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div>
       ${capLine(x.capacity)}</li>`).join('')}</ul>
     ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+  bindDaySlider(box, r, (d) => {
+    const k = scaleK(r, d); let tv = 0, ts = 0;
+    // a project can't go past the work available (e.g. Rosor 140 h): everyone on it is scaled down together
+    const units = {}; for (const x of r.rows) for (const w of x.projects) units[w.id] = (units[w.id] || 0) + w.qty;
+    const fac = (id) => (r.caps?.[id] && units[id] ? Math.min(k.work, r.caps[id] / units[id]) : k.work);
+    for (const x of r.rows) {
+      const v = x.projects.reduce((a2, w) => a2 + w.value * fac(w.id), 0), sl = x.fullSalary * k.sal; tv += v; ts += sl;
+      setTxt(box, `[data-slv="${CSS.escape(x.username)}"]`, money(v)); setTxt(box, `[data-sls="${CSS.escape(x.username)}"]`, money(sl));
+      setProfit(box.querySelector(`[data-slp="${CSS.escape(x.username)}"]`), v - sl, true);
+    }
+    setTxt(box, '[data-sl="tv"]', money(tv)); setTxt(box, '[data-sl="ts"]', money(ts)); setProfit(box.querySelector('[data-sl="tn"]'), tv - ts, false, box.querySelector('[data-slbox="tn"]'));
+  });
+}
+/* ---------- day slider: move to any day of the month to see where things will be at the current pace ---------- */
+function daySliderHTML(r) {
+  const dim = r.daysInMonth, today = r.daysSoFar || 0;
+  if (!today || today > dim) return '';
+  const d0 = Math.min(dim, Math.max(1, S.vbDay && S.vbDayMonth === r.month ? S.vbDay : today));
+  return `<div class="day-slider"><div class="row between"><b data-sldate></b><button type="button" class="ghost sm" data-sltoday ${d0 === today ? 'hidden' : ''}>Back to today</button></div>
+    <input type="range" min="1" max="${dim}" value="${d0}" data-slider aria-label="Day of the month">
+    <div class="ds-ticks"><span>1</span><span class="ds-today" style="left:${((today - 1) / (dim - 1)) * 100}%">▲ today</span><span>${dim}</span></div>
+    <div class="small muted" data-slnote></div></div>`;
+}
+/** How much to scale: work grows with the days worked at today's pace; salary with the days of the month. */
+function scaleK(r, d) {
+  const cur = r.daysSoFar || 1;
+  return { work: d / cur, sal: d / r.daysInMonth };
+}
+const setTxt = (box, sel, t) => { const el = box.querySelector(sel); if (el) el.textContent = t; };
+function setProfit(el, v, signed, boxEl) {
+  if (!el) return;
+  el.textContent = `${v < 0 ? '−' : signed ? '+' : ''}${money(Math.abs(v))}`;
+  if (signed) el.className = `v-profit ${v >= 0 ? 'ok-t' : 'bad-t'}`;
+  if (boxEl) boxEl.className = `stat ${v >= 0 ? 'ok' : 'bad'}`;
+}
+function bindDaySlider(box, r, apply) {
+  const sl = box.querySelector('[data-slider]'); if (!sl) return;
+  const today = r.daysSoFar, dim = r.daysInMonth;
+  const paint = () => {
+    const d = Number(sl.value); S.vbDay = d; S.vbDayMonth = r.month;
+    const date = new Date(`${r.month}-${String(d).padStart(2, '0')}T12:00:00`);
+    box.querySelector('[data-sldate]').textContent = `📅 ${date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} – day ${d} of ${dim}`;
+    box.querySelector('[data-slnote]').innerHTML = d === today ? 'Today – real numbers so far.' : d > today ? `<b>Prediction</b> for ${d - today} day${d - today === 1 ? '' : 's'} ahead at the current pace (work available limits included).` : '<b>Estimate</b> for an earlier day at the average pace.';
+    box.querySelector('[data-sltoday]').hidden = d === today;
+    sl.style.setProperty('--fill', `${((d - 1) / (dim - 1)) * 100}%`);
+    box.classList.toggle('predicting', d !== today);
+    if (d === today) { apply(today); return; }
+    apply(d);
+  };
+  sl.addEventListener('input', paint);
+  box.querySelector('[data-sltoday]').onclick = () => { sl.value = today; paint(); };
+  paint();
 }
 const vbTabs = () => `<div class="chips" style="margin:.5rem 0"><button type="button" class="chip-btn ${S.vbTab === 'projects' ? 'on' : ''}" data-vbtab="projects">📁 Projects</button><button type="button" class="chip-btn ${S.vbTab === 'people' ? 'on' : ''}" data-vbtab="people">👤 People</button></div>`;
 const bindVbTabs = (box) => box.querySelectorAll('[data-vbtab]').forEach((b) => b.onclick = () => { S.vbTab = b.dataset.vbtab; valueBoard(box); });
@@ -546,18 +599,33 @@ async function projectValueBoard(box) {
   const qtyTxt = (w) => w.map((x) => `${x.perHour ? fmtHM(x.qty) + ' h' : num(x.qty) + ' ' + esc(x.unit)}${x.note ? ` (${esc(x.note)})` : ''}`).join(' + ');
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
     <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = salaries of the people on it${r.daysSoFar < r.daysInMonth ? ` earned so far (${r.daysSoFar} of ${r.daysInMonth} days)` : ''}, each person's salary shared between their projects by the work they did. Admin markups count as Raheel's.</div>
+    ${daySliderHTML(r)}
     ${goalCardHTML(r)}
-    <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money">${money(r.totalIncome)}</div><div class="l">Project income</div></div>
-      <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Staff cost</div></div>
-      <div class="stat ${net >= 0 ? 'ok' : 'bad'}"><div class="v money">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from projects</div></div></div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money" data-sl="ti">${money(r.totalIncome)}</div><div class="l">Project income</div></div>
+      <div class="stat"><div class="v money" data-sl="ts">${money(r.totalSalary)}</div><div class="l">Staff cost</div></div>
+      <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v money" data-sl="tn">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from projects</div></div></div>
     ${r.projects.map((p) => `<div class="pv-card">
-      <div class="row between"><b style="font-size:1.05rem">${esc(p.name)} <span class="pill off">${p.billing === 'hour' ? 'per hour' : 'per markup'}</span></b><span class="v-profit ${p.profit >= 0 ? 'ok-t' : 'bad-t'}">${p.profit < 0 ? '−' : '+'}${money(Math.abs(p.profit))}</span></div>
-      <div class="pv-nums"><span>Income <b>${money(p.income)}</b></span><span>Staff cost <b>${money(p.salary)}</b></span></div>
+      <div class="row between"><b style="font-size:1.05rem">${esc(p.name)} <span class="pill off">${p.billing === 'hour' ? 'per hour' : 'per markup'}</span></b><span class="v-profit ${p.profit >= 0 ? 'ok-t' : 'bad-t'}" data-slp="${esc(p.id)}">${p.profit < 0 ? '−' : '+'}${money(Math.abs(p.profit))}</span></div>
+      <div class="pv-nums"><span>Income <b data-sli="${esc(p.id)}">${money(p.income)}</b></span><span>Staff cost <b data-sls="${esc(p.id)}">${money(p.salary)}</b></span></div>
       ${p.fixed ? `<div class="small ${p.fixedReceived ? 'ok-t' : 'warn-t'}">Fixed ${money(p.fixed)} ${p.fixedReceived ? 'received ✓ (in income)' : 'not received yet (not in income)'}</div>` : ''}
       <div class="vbar"><i style="width:${p.income + p.salary ? Math.max(0, Math.min(100, (p.income / Math.max(p.income, p.salary)) * 100)) : 0}%"></i></div>
       ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salary)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
     </div>`).join('') || '<p class="muted">No project income or work this month.</p>'}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+  bindDaySlider(box, r, (d) => {
+    const k = scaleK(r, d); let ti = 0, ts = 0;
+    for (const p of r.projects) {
+      const fixedIn = p.fixedReceived ? p.fixed || 0 : 0;
+      let work = (p.income - fixedIn) * k.work;
+      const gp = r.goal?.projects?.find((y) => y.id === p.id);
+      if (gp?.cap != null && gp.rate) work = Math.min(work, gp.cap * gp.rate); // can't go past the work available (e.g. Rosor 140 h)
+      const inc = work + fixedIn, sal = (r.daysSoFar ? p.salary * r.daysInMonth / r.daysSoFar : p.salary) * k.sal;
+      ti += inc; ts += sal;
+      setTxt(box, `[data-sli="${CSS.escape(p.id)}"]`, money(inc)); setTxt(box, `[data-sls="${CSS.escape(p.id)}"]`, money(sal));
+      setProfit(box.querySelector(`[data-slp="${CSS.escape(p.id)}"]`), inc - sal, true);
+    }
+    setTxt(box, '[data-sl="ti"]', money(ti)); setTxt(box, '[data-sl="ts"]', money(ts)); setProfit(box.querySelector('[data-sl="tn"]'), ti - ts, false, box.querySelector('[data-slbox="tn"]'));
+  });
   box.querySelectorAll('[data-setmax]').forEach((b) => b.onclick = () => {
     const v = prompt(`${b.dataset.name}: realistic most per day (${b.dataset.u})?\nLeave empty for no limit.`, b.dataset.cur);
     if (v === null) return;
