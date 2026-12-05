@@ -540,14 +540,17 @@ async function projectValueBoard(box) {
     openModal(`<h2>🎯 Profit goal</h2><form id="pgF"><label>Every month (Rs)</label><input name="monthly" inputmode="numeric" value="${g.monthly}">
       <label style="margin-top:.5rem">Whole year (Rs)</label><input name="yearly" inputmode="numeric" value="${g.yearly}"><div class="small muted">1 crore a year = 8.33 lakh a month; a higher monthly goal gives a buffer.</div>
       <label style="margin-top:.5rem">Goal year starts</label><input type="month" name="startMonth" value="${esc(g.startMonth)}"><div class="small muted">12 months from here (now ${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}).</div>
-      <label style="margin-top:.5rem">Max hours a month (safe limit)</label>
-      ${r.projects.filter((x) => x.billing === 'hour').map((x) => `<div class="row between" style="gap:.5rem;margin-bottom:.3rem"><span>${esc(x.name)}</span><input data-cap="${esc(x.id)}" inputmode="numeric" placeholder="no limit" value="${g.caps?.[x.id] ?? ''}" style="width:7rem"></div>`).join('')}
+      <label style="margin-top:.6rem">Work available each month</label>
+      <div class="small muted" style="margin-bottom:.3rem">How much work the client gives (empty = no limit). Tick <b>can push extra</b> where the team can grab more work – the missing part of the goal goes there first.</div>
+      ${r.projects.map((x) => `<div class="cap-row"><span><b>${esc(x.name)}</b></span><span class="row" style="gap:.3rem;flex-wrap:nowrap"><input data-cap="${esc(x.id)}" inputmode="numeric" placeholder="no limit" value="${g.caps?.[x.id] ?? ''}" style="width:5.5rem"><span class="small muted">${x.billing === 'hour' ? 'h' : 'markups'}</span></span>
+        <label class="inline-check small"><input type="checkbox" data-flex="${esc(x.id)}" ${g.flex?.[x.id] ? 'checked' : ''}>can push extra</label></div>`).join('')}
       <div class="grid" style="margin-top:.6rem"><button>Save</button><button type="button" class="secondary" id="pgX">Cancel</button></div></form>`, (m) => {
       m.querySelector('#pgX').onclick = closeModal;
       const F = m.querySelector('#pgF');
       F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button'), async () => {
         const caps = {}; F.querySelectorAll('[data-cap]').forEach((i) => { if (i.value.trim()) caps[i.dataset.cap] = i.value.trim(); });
-        await api('/api/owner/profit-goal', { method: 'PUT', body: { ...formData(F), caps } }); closeModal(); valueBoard(box);
+        const flex = {}; F.querySelectorAll('[data-flex]').forEach((i) => { if (i.checked) flex[i.dataset.flex] = true; });
+        await api('/api/owner/profit-goal', { method: 'PUT', body: { ...formData(F), caps, flex } }); closeModal(); valueBoard(box);
       }); };
     });
   });
@@ -572,15 +575,19 @@ function goalCardHTML(r) {
     <div class="bar goal y"><i style="width:${pctY}%"></i><span class="pace" style="left:${g.yearly ? Math.max(0, Math.min(100, (g.projection / g.yearly) * 100)) : 0}%"></span></div>
     ${g.projection != null ? `<div class="small">Full year at this pace: <b class="${g.projection >= g.yearly ? 'ok-t' : 'bad-t'}">${esc(big(g.projection))}</b>${g.projection >= g.yearly ? ' ✅' : ` – short by ${esc(big(g.yearly - g.projection))}`} · ${g.monthsLeft} month${g.monthsLeft === 1 ? '' : 's'} left after this one</div>` : ''}`
       : `<div class="small muted" style="margin-top:.5rem">This month is outside the goal year (${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}).</div>`}
-    ${isCur && g.projects.length ? `<details class="small" style="margin-top:.5rem" open><summary><b>Push per project</b> (goal shared by what each earns)</summary>
-      ${g.projects.map((x) => `<div class="push-row">
-        <div class="row between"><b>${esc(x.name)}</b><span class="muted">${x.share}% of goal · ${short(x.target)}</span></div>
-        <div class="row between"><span>Pace <b class="${x.pace >= x.target ? 'ok-t' : 'bad-t'}">${short(x.pace)}</b></span>
-          <span>${x.needPerDay <= 0 ? (x.capped ? '🔒 at its limit' : '✅ on track') : x.unitsPerDay != null ? `Need <b>${num(x.unitsPerDay)} ${esc(x.unit === 'hours' ? 'h' : x.unit)}/day</b>${x.nowUnitsPerDay ? ` <span class="muted">(now ${num(x.nowUnitsPerDay)})</span>` : ''}` : `Need <b>${rs(x.needPerDay)}/day</b>`}</span></div>
-        ${x.cap ? `<div class="small ${x.capped ? 'warn-t' : 'muted'}">Limit ${num(x.cap)} h/month · ${fmtHM(x.hoursSoFar || 0)} h done · ${num(x.capLeft)} h left${x.capped ? ' – the rest of its share moved to other projects' : ''}</div>` : ''}
-        ${x.fromCapped ? `<div class="small muted">incl. ${rs(x.fromCapped)} moved here from capped projects</div>` : ''}</div>`).join('')}
-      ${g.projects.some((x) => x.overflow) ? '<div class="small bad-t">⚠️ The goal can\'t be reached within the hour limits – raise a limit or lower the goal.</div>' : ''}
-      <div class="muted" style="margin-top:.3rem">Profit here = project income − staff salaries (office expenses not included). "Push / day" = what the team must do each remaining day on that project to hit its share.</div></details>` : ''}
+    ${isCur && g.projects.length ? `<details class="small" style="margin-top:.5rem" open><summary><b>Plan per project</b> – updates with every work entry</summary>
+      ${g.projects.filter((x) => x.rate || x.soFar).map((x) => {
+        const u = x.unit === 'hours' ? 'h' : x.unit;
+        const plan = !x.rate ? '<span class="muted">fixed income</span>'
+          : x.atLimit ? `🔒 <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b> – all the work available`
+          : x.extraPerDay > 0 ? `Do <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b> <span class="ok-t">(+${num(x.extraPerDay)} extra)</span>`
+          : `Keep <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b>`;
+        return `<div class="push-row">
+        <div class="row between"><b>${esc(x.name)}${x.flex ? ' <span class="pill present">can push</span>' : ''}</b><span>expected <b class="${x.expected >= 0 ? 'ok-t' : 'bad-t'}">${short(x.expected)}</b></span></div>
+        <div class="row between"><span class="muted">now ${num(x.nowUnitsPerDay)} ${esc(u)}/day</span><span>${plan}</span></div>
+        ${x.cap != null ? `<div class="small muted">Work available ${num(x.cap)} ${esc(u)}/month · ${x.perHour ? fmtHM(x.hoursSoFar || 0) : num(x.unitsSoFar)} done · ${num(x.capLeft)} left</div>` : ''}</div>`; }).join('')}
+      ${g.shortfall > 0 ? `<div class="small bad-t" style="margin-top:.3rem">⚠️ Even with all the work available, about <b>${rs(g.shortfall)}</b> is still missing – more work is needed from clients, or tick “can push extra” on more projects.</div>` : ''}
+      <div class="muted" style="margin-top:.3rem">Each project is planned at its real pace (within the work available); the missing part of the goal goes first to “can push extra” projects. Profit = project income − staff salaries.</div></details>` : ''}
   </div>`;
 }
 /* ---------- messages from outside (job tracker userscript) – owner settings ---------- */

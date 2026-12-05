@@ -214,14 +214,15 @@ const app = require('../server.js');
   await call('sidd', 'PUT', '/api/owner/profit-goal', { monthly: '10,00,000', yearly: 10000000 });
   const pg = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
   assert.equal(pg.monthly, 1000000); assert.equal(pg.yearly, 10000000);
-  assert.ok(Math.abs(pg.projects.reduce((a, x) => a + x.target, 0) - 1000000) < 5, 'goal shared across projects adds up');
+  if (pg.shortfall === 0 && pg.daysLeft > 0) assert.ok(Math.abs(pg.projects.reduce((a, x) => a + x.expected, 0) - 1000000) < 5, 'plan adds up to the goal');
+  assert.ok(pg.projects.filter((x) => !x.flex).every((x) => !x.extraPerDay) || pg.projects.some((x) => x.flex && x.atLimit === false && x.cap != null), 'extra goes to "can push extra" projects first');
   assert.equal(pg.startMonth, today.slice(0, 7), 'goal year starts this month by default');
   assert.equal((await call('usman', 'GET', '/api/owner/project-value')).status, 403, 'nobody but the owner');
   await call('sidd', 'PUT', '/api/owner/profit-goal', { monthly: 1000000, yearly: 10000000, startMonth: '2026-10', caps: { [disp.id]: 1 } });
   const pg2 = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
   assert.equal(pg2.startMonth, '2026-10'); assert.equal(pg2.yearEnd, '2027-09');
   const dp = pg2.projects.find((x) => x.id === disp.id);
-  if (dp && dp.rate) assert.ok(dp.capped || dp.needPerDay <= 0 || dp.capLeft >= 0, 'cap applied');
+  if (dp && dp.rate) assert.ok(dp.capLeft != null && dp.capLeft >= 0, 'work limit applied');
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);

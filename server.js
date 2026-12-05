@@ -1900,41 +1900,51 @@ function profitGoal(pv, now) {
   const left = Math.max(1, dim - daysSoFar);
   const pace = daysSoFar ? r2((profit / daysSoFar) * dim) : 0;
   const totalInc = pv.projects.reduce((a, x) => a + Math.max(0, x.income), 0);
-  const caps = db.profitGoal?.caps || { rosor: 140 }; // safe max hours a month per project (Rosor: 140, hard limit 160)
+  // Smart split, recalculated on every new work entry:
+  // 1) each project continues at its real pace so far, but never above the work available (caps, e.g. Rosor 140 h);
+  // 2) whatever is still missing goes FIRST to projects that can push extra (Markups), then to others with work left.
+  const caps = db.profitGoal?.caps || { rosor: 140 };
+  const flex = db.profitGoal?.flex || { markups: true };
   const projects = pv.projects.map((x) => {
     const pr = projectById(x.id);
-    const share = totalInc ? Math.max(0, x.income) / totalInc : 1 / (pv.projects.length || 1);
-    const target = r2(monthly * share);
-    const fullSalary = frac ? x.salary / frac : x.salary;
-    const soFar = r2(x.income - x.salary);
-    // more income still needed this month = goal share - profit so far + salary still to be earned this month
-    const needIncome = Math.max(0, target - soFar + (fullSalary - x.salary));
-    const perDay = r2(needIncome / left);
     const perHour = pr?.billing === 'hour';
     const rate = perHour ? pr.incomePerHour || 0 : pr?.incomePerUnit || 0;
-    const nowPerDay = daysSoFar ? (perHour ? x.people.reduce((a, y) => a + y.work.filter((w) => w.perHour).reduce((b, w) => b + w.qty, 0), 0) : x.people.reduce((a, y) => a + y.work.filter((w) => !w.perHour).reduce((b, w) => b + w.qty, 0), 0)) / daysSoFar : 0;
-    const cap = perHour && caps[x.id] ? Number(caps[x.id]) : null;
-    const hoursSoFar = perHour ? Math.round(nowPerDay * daysSoFar * 60) / 60 : null;
-    return { id: x.id, name: x.name, share: Math.round(share * 1000) / 10, target, soFar, pace: daysSoFar ? r2((soFar / daysSoFar) * dim) : 0, needIncome, rate, perHour, cap, hoursSoFar,
-      unit: perHour ? 'hours' : pr?.unit || 'markups', nowUnitsPerDay: Math.round(nowPerDay * 10) / 10, fixed: !rate && !!pr?.monthlyIncome };
+    const unitsSoFar = x.people.reduce((a, y) => a + y.work.filter((w) => !!w.perHour === perHour).reduce((b, w) => b + w.qty, 0), 0);
+    const nowPerDay = daysSoFar ? unitsSoFar / daysSoFar : 0;
+    const cap = caps[x.id] ? Number(caps[x.id]) : null;
+    const room0 = cap != null ? Math.max(0, cap - unitsSoFar) : Infinity; // work still available this month
+    const baseUnits = Math.min(nowPerDay * left, room0);                  // what the current pace brings, within the work available
+    const fullSalary = frac ? x.salary / frac : x.salary;
+    const salaryLeft = Math.max(0, fullSalary - x.salary);
+    return { id: x.id, name: x.name, perHour, rate, cap, unitsSoFar, nowPerDay, baseUnits, room: room0 - baseUnits, flex: !!flex[x.id], fixed: !rate && !!pr?.monthlyIncome,
+      soFar: r2(x.income - x.salary), projected: r2(x.income - x.salary + baseUnits * rate - salaryLeft), extraUnits: 0, unit: perHour ? 'hours' : pr?.unit || 'markups' };
   });
-  // a capped project (e.g. Rosor max 140 h) can only do so much – the rest of its push moves to the other projects
-  let extra = 0;
+  let gap = monthly - projects.reduce((a, x) => a + x.projected, 0);
+  const give = (list) => { // share the gap between these projects (by their pace, or equally), each up to the work it has left
+    for (let round = 0; round < 5 && gap > 1; round++) {
+      const open = list.filter((x) => x.rate && x.room > 0.01);
+      if (!open.length) return;
+      const w = open.reduce((a, x) => a + (x.nowPerDay * x.rate || 1), 0);
+      let used = 0;
+      for (const x of open) {
+        const want = (gap * (x.nowPerDay * x.rate || 1)) / w / x.rate;
+        const take = Math.min(want, x.room);
+        x.extraUnits += take; x.room -= take; used += take * x.rate;
+      }
+      gap -= used; if (used < 1) return;
+    }
+  };
+  if (gap > 0) { give(projects.filter((x) => x.flex)); give(projects.filter((x) => !x.flex)); }
   for (const x of projects) {
-    if (x.cap == null || !x.rate) continue;
-    const roomIncome = Math.max(0, x.cap - x.hoursSoFar) * x.rate;
-    if (x.needIncome > roomIncome) { extra += x.needIncome - roomIncome; x.needIncome = roomIncome; x.capped = true; }
-    x.capLeft = Math.max(0, Math.round((x.cap - x.hoursSoFar) * 10) / 10);
+    x.needUnitsPerDay = x.rate ? Math.round(((x.baseUnits + x.extraUnits) / left) * 10) / 10 : null;
+    x.extraPerDay = x.rate ? Math.round((x.extraUnits / left) * 10) / 10 : 0;
+    x.expected = r2(x.projected + x.extraUnits * x.rate);
+    x.capLeft = x.cap != null ? Math.max(0, Math.round((x.cap - x.unitsSoFar) * 10) / 10) : null;
+    x.atLimit = x.cap != null && x.room <= 0.01 && (x.extraUnits > 0 || x.nowPerDay * left >= x.cap - x.unitsSoFar);
+    x.nowUnitsPerDay = Math.round(x.nowPerDay * 10) / 10; x.hoursSoFar = x.perHour ? Math.round(x.unitsSoFar * 60) / 60 : null;
+    delete x.baseUnits; delete x.room; delete x.nowPerDay;
   }
-  const takers = projects.filter((x) => !x.capped && x.rate);
-  const takeShare = takers.reduce((a, x) => a + x.share, 0);
-  for (const x of takers) { const add = takeShare ? (extra * x.share) / takeShare : extra / takers.length; x.needIncome += add; if (add > 0) x.fromCapped = r2(add); }
-  for (const x of projects) {
-    x.needPerDay = r2(x.needIncome / left);
-    x.unitsPerDay = x.rate ? Math.round((x.needPerDay / x.rate) * 10) / 10 : null;
-    x.overflow = takers.length ? 0 : r2(extra); // nowhere to move it
-    delete x.needIncome;
-  }
+  const shortfall = r2(Math.max(0, gap));
   // goal year: 12 months from the owner's start month (default: the month it was first used)
   const start = db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
   const addM = (mo, n) => { const [yy, mm] = mo.split('-').map(Number); const t = yy * 12 + (mm - 1) + n; return `${Math.floor(t / 12)}-${pad((t % 12) + 1)}`; };
@@ -1952,7 +1962,7 @@ function profitGoal(pv, now) {
   // full-year projection: months done + this month at its pace + the remaining months at this pace
   const projection = inWindow ? r2(yearSoFar - profit + (daysSoFar ? pace : profit) + monthsLeft * (daysSoFar ? pace : profit)) : null;
   return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects,
-    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps };
+    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, shortfall };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {
@@ -2951,9 +2961,10 @@ async function api(req, res, url, body) {
     if (p === '/api/owner/profit-goal' && m === 'PUT') {
       const n = (v, label) => { const x = Number(String(v ?? '').replace(/[, ]/g, '')); if (!(x >= 0) || x > 1e11) bad(`Bad ${label}`); return Math.round(x); };
       const caps = {};
-      for (const [k, v] of Object.entries(body.caps || {})) { if (v === '' || v == null) continue; const c = Number(v); if (!projectById(k) || !(c > 0) || c > 744) bad('Bad hour limit'); caps[k] = c; }
+      for (const [k, v] of Object.entries(body.caps || {})) { if (v === '' || v == null) continue; const c = Number(v); if (!projectById(k) || !(c > 0) || c > 1e6) bad('Bad work limit'); caps[k] = c; }
       const startMonth = /^\d{4}-\d{2}$/.test(String(body.startMonth || '')) ? body.startMonth : db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
-      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal'), startMonth, caps };
+      const flex = {}; for (const [k, v] of Object.entries(body.flex || {})) if (v && projectById(k)) flex[k] = true;
+      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal'), startMonth, caps, flex };
       await saveDb(); return send(res, 200, db.profitGoal);
     }
     if (p === '/api/owner/project-value' && m === 'GET' && !db.profitGoal?.startMonth) {

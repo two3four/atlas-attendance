@@ -767,3 +767,4 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .bar.goal.y i { background: linear-gradient(90deg, #c99400, #f2a600); }
 .bar.goal .pace { position: absolute; top: -4px; width: 3px; height: 20px; background: #111b21; border-radius: 2px; }
 .push-row { padding: .45rem 0; border-bottom: 1px solid #0000000d; } .push-row:last-of-type { border-bottom: 0; }
+.cap-row { display: grid; grid-template-columns: 1fr auto; gap: .2rem .5rem; align-items: center; padding: .35rem 0; border-bottom: 1px solid var(--line); } .cap-row .inline-check { grid-column: 1 / -1; margin: 0; }
