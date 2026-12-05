@@ -825,7 +825,7 @@ async function renderView() {
     const views = {
       today: userToday, team: userTeam, leave: userLeave, history: userHistory, account: accountView,
       chat: S.chatGroup ? chatRoom : chatList,
-      dashboard: adminDashboard, owner: ownerView, reports: ownerReports, expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
+      dashboard: adminDashboard, owner: (v) => window.ownerView(v), reports: (v) => window.ownerReports(v), expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
     };
     await views[S.tab](v);
   } catch (e) { v.innerHTML = `<div class="card notice bad">${esc(e.message)}</div>`; }
