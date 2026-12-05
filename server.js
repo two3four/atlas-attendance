@@ -684,18 +684,27 @@ function teamPlan(pid, ref) {
 function teamPlanCalc(pid, ref) {
   const p = projectById(pid);
   const month = ref.slice(0, 7), refDay = Number(ref.slice(8, 10)), days = daysInMonth(month);
-  let total = 0, doneBefore = 0, weight = 0;
+  let total = 0, doneBefore = 0, weight = 0, weightF = 0;
+  const factor = {};
   for (const u of projectMembers(pid)) {
     const a = u.projects.find((x) => x.projectId === pid);
     total += monthlyTargetFor(u, a, month);
+    let myDone = 0, myBase = 0, myDays = 0, myLeft = 0;
     for (let i = 1; i <= days; i++) {
       const date = `${month}-${pad(i)}`;
-      if (i < refDay) doneBefore += doneFor(u.username, pid, date) || 0;
-      else if (worksOnProject(u, a, date) && !onApprovedLeave(u, date)) weight += baseTargetOn(u, a, date);
+      const works = worksOnProject(u, a, date) && !onApprovedLeave(u, date);
+      if (i < refDay) {
+        const v = doneFor(u.username, pid, date) || 0; doneBefore += v;
+        if (works) { myDone += v; myBase += baseTargetOn(u, a, date); myDays++; }
+      } else if (works) myLeft += baseTargetOn(u, a, date);
     }
+    // how this person is doing so far this month (done ÷ normal target), from 2 working days on: 0.5 – 2
+    const f = myDays >= 2 && myBase > 0 ? Math.min(2, Math.max(0.5, myDone / myBase)) : 1;
+    factor[u.username] = Math.round(f * 100) / 100;
+    weight += myLeft; weightF += myLeft * f;
   }
   if (p?.includeAdmin) for (let i = 1; i < refDay; i++) doneBefore += adminDone(pid, `${month}-${pad(i)}`) || 0;
-  return { remaining: Math.max(0, total - doneBefore), weight };
+  return { remaining: Math.max(0, total - doneBefore), weight, weightF, factor };
 }
 /** Target for one day. Off days, holidays, non-project days and approved leave are 0.
  *  The team's monthly target is shared out over the days that are left: if the team ends a day under target
@@ -709,8 +718,13 @@ function dailyTargetFor(u, a, date) {
   const plan = teamPlan(a.projectId, ref);
   if (!plan.weight) return 0;
   const base = baseTargetOn(u, a, date);
-  // catch up when behind; when the team is ahead, keep the normal target (the monthly target is a minimum)
-  return Math.max(ceilUp(base), ceilUp((plan.remaining * base) / plan.weight));
+  // Everyone keeps at least their normal target. When the team is behind, the extra needed is shared by how
+  // each person is actually doing this month: someone ahead of target takes a bigger part, someone behind
+  // (e.g. less work done) a smaller one – recalculated with every new entry.
+  const extra = plan.remaining - plan.weight;
+  if (extra <= 0) return ceilUp(base);
+  const f = plan.factor?.[u.username] ?? 1;
+  return ceilUp(base + (extra * base * f) / (plan.weightF || plan.weight));
 }
 /** Share of the project's fixed monthly target for people without a custom monthly target. */
 function autoMonthlyShare(pid) {
@@ -3468,7 +3482,7 @@ async function api(req, res, url, body) {
           const a = u.projects.find((x) => x.projectId === pr.id);
           const mw = workForMonth(u, mo).find((w) => w.projectId === pr.id);
           return {
-            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), custom: a.dailyTarget != null,
+            username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), pace: teamPlan(pr.id, date <= todayStr(now) ? date : todayStr(now)).factor?.[u.username] ?? 1, custom: a.dailyTarget != null,
             leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
             done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, hours: db.hours[workKey(u.username, pr.id, date)] ?? null, monthHours: mw.hours, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,

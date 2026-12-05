@@ -267,6 +267,18 @@ const app = require('../server.js');
   const bkr = await fetch(base + '/api/owner/backup', { headers: { cookie: jar.sidd } }); const bkj = await bkr.json();
   assert.ok(bkj.data.work && bkj.data.users && !bkj.data.sessions, 'important data, no sessions');
   assert.equal((await call('admin', 'GET', '/api/owner/backup')).status, 403);
+  // markups targets follow how each person is doing: the stronger one takes more of the catch-up
+  if (Number(today.slice(8, 10)) >= 4) {
+    const pf = (await call('sidd', 'POST', '/api/admin/projects', { name: 'Perf test', unit: 'markups', teamDailyTarget: 20, teamMonthlyTarget: 2000 })).d;
+    await call('sidd', 'PUT', '/api/admin/users/usman', { schedule: every, projects: [{ projectId: pf.id }] });
+    await call('sidd', 'PUT', '/api/admin/users/hamza', { schedule: every, projects: [{ projectId: pf.id }] });
+    for (let n = 1; n < Number(today.slice(8, 10)); n++) { const d = addDays(today, -n); db.work[`usman|${pf.id}|${d}`] = 15; db.work[`hamza|${pf.id}|${d}`] = 4; }
+    const prod = (await call('sidd', 'GET', '/api/admin/production?date=' + today)).d.projects.find((x) => x.id === pf.id);
+    const tu = prod.members.find((x) => x.username === 'usman').target, th = prod.members.find((x) => x.username === 'hamza').target;
+    assert.ok(tu > th, `usman (doing more) gets the bigger target: ${tu} vs ${th}`);
+    assert.ok(th >= prod.members.find((x) => x.username === 'hamza').base, 'nobody goes below their normal target');
+    await call('sidd', 'DELETE', '/api/admin/projects/' + pf.id);
+  }
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };
