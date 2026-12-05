@@ -2144,7 +2144,7 @@ function sendStatic(req, res, name, buf) {
 function serveStatic(req, res, pathname) {
   const name = pathname === '/' ? '/index.html' : pathname;
   if (ASSETS) {
-    const key = Object.prototype.hasOwnProperty.call(ASSETS, name) ? name : '/index.html';
+    const key = Object.prototype.hasOwnProperty.call(ASSETS, name) && !name.startsWith('/__') ? name : '/index.html';
     const cached = staticCache.get(key);
     return sendStatic(req, res, key, cached ? cached.buf : Buffer.from(ASSETS[key], 'base64'));
   }
@@ -2991,6 +2991,11 @@ async function api(req, res, url, body) {
       const l = (db.loans || []).find((x) => x.id === la[1]); if (!l) throw new HttpError(404, 'Not found');
       l.askedAt = todayStr(now); l.lastAskNote = String(body.note || '').trim().slice(0, 200) || l.lastAskNote || '';
       await saveDb(); return send(res, 200, loanOut(l));
+    }
+    if (p === '/api/owner/code.js' && m === 'GET') { // owner-only screens: only the owner's login ever gets this file
+      const buf = ASSETS?.['/__owner.js'] ? Buffer.from(ASSETS['/__owner.js'], 'base64') : fs.readFileSync(path.join(__dirname, 'private', 'owner.js'));
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(buf);
     }
     if (p === '/api/owner/backup' && m === 'GET') { // download all important data as one file
       const day = todayStr(now);
