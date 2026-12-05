@@ -1866,7 +1866,7 @@ function memberValues(month, now) {
 /** Project value board: each project's income vs the salaries of the people working on it.
  *  A person's salary is shared between their projects in proportion to the value they made on each
  *  (equally between their projects if they made nothing yet). Admin markups count as Raheel's work. */
-function projectValues(month, now) {
+function projectValues(month, now, noGoal) {
   const { rows, daysSoFar, dim } = memberValues(month, now);
   const per = new Map(db.projects.filter((pr) => pr.active !== false).map((pr) => [pr.id, { id: pr.id, name: pr.name, billing: pr.billing || 'unit', people: [], salary: 0, workValue: 0 }]));
   for (const r of rows) {
@@ -1887,7 +1887,44 @@ function projectValues(month, now) {
     const income = rev.revenue; // real income: work x client rate + fixed amount once received
     return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), people: p0.people.sort((a, b) => b.value - a.value) };
   }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
-  return { month, daysSoFar, daysInMonth: dim, projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
+  const out = { month, daysSoFar, daysInMonth: dim, projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
+  if (!noGoal) out.goal = profitGoal(out, now);
+  return out;
+}
+/** Owner's profit goal (default Rs 10 lakh a month, Rs 1 crore a year): pace, gap and the push each project needs. */
+function profitGoal(pv, now) {
+  const monthly = db.profitGoal?.monthly ?? 1000000, yearly = db.profitGoal?.yearly ?? 10000000;
+  const { daysSoFar, daysInMonth: dim, month } = pv;
+  const profit = r2(pv.totalIncome - pv.totalSalary);
+  const frac = daysSoFar / dim || 0;
+  const left = Math.max(1, dim - daysSoFar);
+  const pace = daysSoFar ? r2((profit / daysSoFar) * dim) : 0;
+  const totalInc = pv.projects.reduce((a, x) => a + Math.max(0, x.income), 0);
+  const projects = pv.projects.map((x) => {
+    const pr = projectById(x.id);
+    const share = totalInc ? Math.max(0, x.income) / totalInc : 1 / (pv.projects.length || 1);
+    const target = r2(monthly * share);
+    const fullSalary = frac ? x.salary / frac : x.salary;
+    const soFar = r2(x.income - x.salary);
+    // more income still needed this month = goal share - profit so far + salary still to be earned this month
+    const needIncome = Math.max(0, target - soFar + (fullSalary - x.salary));
+    const perDay = r2(needIncome / left);
+    const perHour = pr?.billing === 'hour';
+    const rate = perHour ? pr.incomePerHour || 0 : pr?.incomePerUnit || 0;
+    const nowPerDay = daysSoFar ? (perHour ? x.people.reduce((a, y) => a + y.work.filter((w) => w.perHour).reduce((b, w) => b + w.qty, 0), 0) : x.people.reduce((a, y) => a + y.work.filter((w) => !w.perHour).reduce((b, w) => b + w.qty, 0), 0)) / daysSoFar : 0;
+    return { id: x.id, name: x.name, share: Math.round(share * 1000) / 10, target, soFar, pace: daysSoFar ? r2((soFar / daysSoFar) * dim) : 0, needPerDay: perDay,
+      unit: perHour ? 'hours' : pr?.unit || 'markups', unitsPerDay: rate ? Math.round((perDay / rate) * 10) / 10 : null, nowUnitsPerDay: Math.round(nowPerDay * 10) / 10, fixed: !rate && !!pr?.monthlyIncome };
+  });
+  // this year so far: profit of each month (finished months in full, this month so far)
+  let yearSoFar = 0;
+  const y = month.slice(0, 4);
+  for (let i = 1; i <= Number(month.slice(5)); i++) {
+    const mo = `${y}-${pad(i)}`;
+    if (mo === month) { yearSoFar += profit; continue; }
+    if (mo < (db.settings.startDate || '').slice(0, 7)) continue;
+    const pv2 = projectValues(mo, now, true); yearSoFar += pv2.totalIncome - pv2.totalSalary;
+  }
+  return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects, yearSoFar: r2(yearSoFar), yearMonthsLeft: 12 - Number(month.slice(5)) };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {
@@ -2882,6 +2919,11 @@ async function api(req, res, url, body) {
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
       return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+    }
+    if (p === '/api/owner/profit-goal' && m === 'PUT') {
+      const n = (v, label) => { const x = Number(String(v ?? '').replace(/[, ]/g, '')); if (!(x >= 0) || x > 1e11) bad(`Bad ${label}`); return Math.round(x); };
+      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal') };
+      await saveDb(); return send(res, 200, db.profitGoal);
     }
     if (p === '/api/owner/project-value' && m === 'GET') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');

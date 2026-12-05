@@ -3278,6 +3278,7 @@ async function projectValueBoard(box) {
   const qtyTxt = (w) => w.map((x) => `${x.perHour ? fmtHM(x.qty) + ' h' : num(x.qty) + ' ' + esc(x.unit)}${x.note ? ` (${esc(x.note)})` : ''}`).join(' + ');
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
     <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = salaries of the people on it${r.daysSoFar < r.daysInMonth ? ` earned so far (${r.daysSoFar} of ${r.daysInMonth} days)` : ''}, each person's salary shared between their projects by the work they did. Admin markups count as Raheel's.</div>
+    ${goalCardHTML(r)}
     <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money">${money(r.totalIncome)}</div><div class="l">Project income</div></div>
       <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Staff cost</div></div>
       <div class="stat ${net >= 0 ? 'ok' : 'bad'}"><div class="v money">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from projects</div></div></div>
@@ -3289,6 +3290,42 @@ async function projectValueBoard(box) {
       ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salary)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
     </div>`).join('') || '<p class="muted">No project income or work this month.</p>'}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+  box.querySelector('[data-goaledit]')?.addEventListener('click', () => {
+    const g = r.goal;
+    openModal(`<h2>🎯 Profit goal</h2><form id="pgF"><label>Every month (Rs)</label><input name="monthly" inputmode="numeric" value="${g.monthly}">
+      <label style="margin-top:.5rem">Whole year (Rs)</label><input name="yearly" inputmode="numeric" value="${g.yearly}"><div class="small muted">1 crore a year = 8.33 lakh a month; a higher monthly goal gives a buffer.</div>
+      <div class="grid" style="margin-top:.6rem"><button>Save</button><button type="button" class="secondary" id="pgX">Cancel</button></div></form>`, (m) => {
+      m.querySelector('#pgX').onclick = closeModal;
+      const F = m.querySelector('#pgF');
+      F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button'), async () => { await api('/api/owner/profit-goal', { method: 'PUT', body: formData(F) }); closeModal(); valueBoard(box); }); };
+    });
+  });
+}
+function goalCardHTML(r) {
+  const g = r.goal; if (!g) return '';
+  const rs = (n) => `Rs ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
+  const pm = (n) => `${n < 0 ? '−' : ''}${rs(n)}`;
+  const big = (n) => (Math.abs(n) >= 1e7 ? `${+(n / 1e7).toFixed(2)} crore` : `${+(n / 1e5).toFixed(2)} lakh`); // 10,00,000 -> 10 lakh, 1,00,00,000 -> 1 crore
+  const lakh = big;
+  const short = (n) => (Math.abs(n) >= 1e5 ? `${n < 0 ? '−' : ''}${+(Math.abs(n) / 1e5).toFixed(2)} L` : pm(n));
+  const isCur = r.daysSoFar < r.daysInMonth && r.daysSoFar > 0;
+  const pctM = g.monthly ? Math.max(0, Math.min(100, (g.profit / g.monthly) * 100)) : 0;
+  const pctP = g.monthly ? Math.max(0, Math.min(100, (g.pace / g.monthly) * 100)) : 0;
+  const pctY = g.yearly ? Math.max(0, Math.min(100, (g.yearSoFar / g.yearly) * 100)) : 0;
+  return `<div class="goal-card">
+    <div class="row between"><b>🎯 Profit goal ${esc(lakh(g.monthly))} / month</b><button class="ghost sm" data-goaledit>Edit</button></div>
+    <div class="row between small" style="margin-top:.3rem"><span>Made so far <b>${pm(g.profit)}</b></span><span>${Math.round(pctM)}%</span></div>
+    <div class="bar goal"><i style="width:${pctM}%"></i><span class="pace" style="left:${pctP}%" title="Where the current pace ends"></span></div>
+    ${isCur ? `<div class="small">At this pace: <b class="${g.onTrack ? 'ok-t' : 'bad-t'}">${pm(g.pace)}</b> by month end ${g.onTrack ? '✅ on track' : `– short by <b>${pm(g.gap)}</b>`}.<br>Needed from now: <b>${pm(g.needPerDay)}/day</b> for ${g.daysLeft} day${g.daysLeft === 1 ? '' : 's'}.</div>` : ''}
+    <div class="row between small" style="margin-top:.5rem"><span>This year <b>${pm(g.yearSoFar)}</b> of ${esc(lakh(g.yearly))}</span><span>${Math.round(pctY)}%</span></div>
+    <div class="bar goal y"><i style="width:${pctY}%"></i></div>
+    ${isCur && g.projects.length ? `<details class="small" style="margin-top:.5rem" open><summary><b>Push per project</b> (goal shared by what each earns)</summary>
+      ${g.projects.map((x) => `<div class="push-row">
+        <div class="row between"><b>${esc(x.name)}</b><span class="muted">${x.share}% of goal · ${short(x.target)}</span></div>
+        <div class="row between"><span>Pace <b class="${x.pace >= x.target ? 'ok-t' : 'bad-t'}">${short(x.pace)}</b></span>
+          <span>${x.needPerDay <= 0 ? '✅ on track' : x.unitsPerDay != null ? `Need <b>${num(x.unitsPerDay)} ${esc(x.unit === 'hours' ? 'h' : x.unit)}/day</b>${x.nowUnitsPerDay ? ` <span class="muted">(now ${num(x.nowUnitsPerDay)})</span>` : ''}` : `Need <b>${rs(x.needPerDay)}/day</b>`}</span></div></div>`).join('')}
+      <div class="muted" style="margin-top:.3rem">Profit here = project income − staff salaries (office expenses not included). "Push / day" = what the team must do each remaining day on that project to hit its share.</div></details>` : ''}
+  </div>`;
 }
 /* ---------- messages from outside (job tracker userscript) – owner settings ---------- */
 async function hookCard(box, act) {

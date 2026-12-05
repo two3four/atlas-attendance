@@ -209,6 +209,12 @@ const app = require('../server.js');
   await call('sidd', 'POST', `/api/owner/loans/${ln.id}/asked`, { note: 'next week' });
   assert.equal((await call('sidd', 'GET', '/api/owner/loans')).d.loans[0].lastAskNote, 'next week');
   await call('sidd', 'DELETE', '/api/owner/loans/' + ln.id);
+  // profit goal: owner sets it; month pace + push per project
+  assert.equal((await call('admin', 'PUT', '/api/owner/profit-goal', { monthly: 1, yearly: 1 })).status, 403);
+  await call('sidd', 'PUT', '/api/owner/profit-goal', { monthly: '10,00,000', yearly: 10000000 });
+  const pg = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
+  assert.equal(pg.monthly, 1000000); assert.equal(pg.yearly, 10000000);
+  assert.ok(Math.abs(pg.projects.reduce((a, x) => a + x.target, 0) - 1000000) < 5, 'goal shared across projects adds up');
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);
