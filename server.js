@@ -1912,11 +1912,12 @@ function profitGoal(pv, now) {
     const unitsSoFar = x.people.reduce((a, y) => a + y.work.filter((w) => !!w.perHour === perHour).reduce((b, w) => b + w.qty, 0), 0);
     const nowPerDay = daysSoFar ? unitsSoFar / daysSoFar : 0;
     const cap = caps[x.id] ? Number(caps[x.id]) : null;
-    const room0 = cap != null ? Math.max(0, cap - unitsSoFar) : Infinity; // work still available this month
+    const dailyMax = db.profitGoal?.daily?.[x.id] ? Number(db.profitGoal.daily[x.id]) : null; // realistic most per day (set by the owner)
+    const room0 = Math.min(cap != null ? Math.max(0, cap - unitsSoFar) : Infinity, dailyMax != null ? dailyMax * left : Infinity); // work still possible this month
     const baseUnits = Math.min(nowPerDay * left, room0);                  // what the current pace brings, within the work available
     const fullSalary = frac ? x.salary / frac : x.salary;
     const salaryLeft = Math.max(0, fullSalary - x.salary);
-    return { id: x.id, name: x.name, perHour, rate, cap, unitsSoFar, nowPerDay, baseUnits, room: room0 - baseUnits, flex: !!flex[x.id], fixed: !rate && !!pr?.monthlyIncome,
+    return { id: x.id, name: x.name, perHour, rate, cap, dailyMax, unitsSoFar, nowPerDay, baseUnits, room: room0 - baseUnits, flex: !!flex[x.id], fixed: !rate && !!pr?.monthlyIncome,
       soFar: r2(x.income - x.salary), projected: r2(x.income - x.salary + baseUnits * rate - salaryLeft), extraUnits: 0, unit: perHour ? 'hours' : pr?.unit || 'markups' };
   });
   let gap = monthly - projects.reduce((a, x) => a + x.projected, 0);
@@ -1934,7 +1935,7 @@ function profitGoal(pv, now) {
       gap -= used; if (used < 1) return;
     }
   };
-  if (gap > 0) { give(projects.filter((x) => x.flex)); give(projects.filter((x) => !x.flex)); }
+  if (gap > 0) give(projects.filter((x) => x.flex)); // client-driven projects keep their pace – they are not pushed beyond it
   for (const x of projects) {
     x.needUnitsPerDay = x.rate ? Math.round(((x.baseUnits + x.extraUnits) / left) * 10) / 10 : null;
     x.extraPerDay = x.rate ? Math.round((x.extraUnits / left) * 10) / 10 : 0;
@@ -1962,7 +1963,7 @@ function profitGoal(pv, now) {
   // full-year projection: months done + this month at its pace + the remaining months at this pace
   const projection = inWindow ? r2(yearSoFar - profit + (daysSoFar ? pace : profit) + monthsLeft * (daysSoFar ? pace : profit)) : null;
   return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects,
-    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, shortfall };
+    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, daily: db.profitGoal?.daily || {}, shortfall };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {
@@ -2958,13 +2959,22 @@ async function api(req, res, url, body) {
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
       return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
     }
+    if (p === '/api/owner/profit-goal/daily' && m === 'PUT') {
+      if (!projectById(body.projectId)) bad('Unknown project');
+      const g = db.profitGoal || (db.profitGoal = { monthly: 1000000, yearly: 10000000, caps: { rosor: 140 }, flex: { markups: true } });
+      g.daily = { ...(g.daily || {}) };
+      if (body.max === '' || body.max == null) delete g.daily[body.projectId];
+      else { const d = Number(body.max); if (!(d > 0) || d > 1e5) bad('Bad daily maximum'); g.daily[body.projectId] = d; }
+      await saveDb(); return send(res, 200, { daily: g.daily });
+    }
     if (p === '/api/owner/profit-goal' && m === 'PUT') {
       const n = (v, label) => { const x = Number(String(v ?? '').replace(/[, ]/g, '')); if (!(x >= 0) || x > 1e11) bad(`Bad ${label}`); return Math.round(x); };
       const caps = {};
       for (const [k, v] of Object.entries(body.caps || {})) { if (v === '' || v == null) continue; const c = Number(v); if (!projectById(k) || !(c > 0) || c > 1e6) bad('Bad work limit'); caps[k] = c; }
       const startMonth = /^\d{4}-\d{2}$/.test(String(body.startMonth || '')) ? body.startMonth : db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
       const flex = {}; for (const [k, v] of Object.entries(body.flex || {})) if (v && projectById(k)) flex[k] = true;
-      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal'), startMonth, caps, flex };
+      const daily = {}; for (const [k, v] of Object.entries(body.daily || {})) { if (v === '' || v == null) continue; const d = Number(v); if (!projectById(k) || !(d > 0) || d > 1e5) bad('Bad daily maximum'); daily[k] = d; }
+      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal'), startMonth, caps, flex, daily };
       await saveDb(); return send(res, 200, db.profitGoal);
     }
     if (p === '/api/owner/project-value' && m === 'GET' && !db.profitGoal?.startMonth) {

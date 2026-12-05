@@ -219,6 +219,12 @@ const app = require('../server.js');
   await call('sidd', 'PUT', '/api/owner/profit-goal', { monthly: 1000000, yearly: 10000000, flex: { markups: true } });
   const pg1 = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
   const mk = pg1.projects.find((x) => x.id === 'markups');
+  // realistic most per day caps the push; the rest shows as still missing (not pushed onto client-driven projects)
+  await call('sidd', 'PUT', '/api/owner/profit-goal/daily', { projectId: 'markups', max: 2 });
+  const pg3 = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
+  const mk3 = pg3.projects.find((x) => x.id === 'markups');
+  if (mk3 && mk3.rate && pg3.daysLeft > 0) { assert.ok(mk3.needUnitsPerDay <= 2.05, 'never above the realistic max'); assert.ok(pg3.projects.filter((x) => !x.flex).every((x) => !x.extraPerDay)); }
+  await call('sidd', 'PUT', '/api/owner/profit-goal/daily', { projectId: 'markups', max: '' });
   if (mk && mk.rate && pg1.daysLeft > 0) { assert.ok(mk.flex); assert.ok(pg1.projects.filter((x) => !x.flex).every((x) => !x.extraPerDay), 'extra only on can-push projects'); }
   assert.equal(pg.startMonth, today.slice(0, 7), 'goal year starts this month by default');
   assert.equal((await call('usman', 'GET', '/api/owner/project-value')).status, 403, 'nobody but the owner');

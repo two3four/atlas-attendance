@@ -535,6 +535,11 @@ async function projectValueBoard(box) {
       ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salary)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
     </div>`).join('') || '<p class="muted">No project income or work this month.</p>'}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+  box.querySelectorAll('[data-setmax]').forEach((b) => b.onclick = () => {
+    const v = prompt(`${b.dataset.name}: realistic most per day (${b.dataset.u})?\nLeave empty for no limit.`, b.dataset.cur);
+    if (v === null) return;
+    withBtn(b, async () => { await api('/api/owner/profit-goal/daily', { method: 'PUT', body: { projectId: b.dataset.setmax, max: v.trim() } }); valueBoard(box); });
+  });
   box.querySelector('[data-goaledit]')?.addEventListener('click', () => {
     const g = r.goal;
     openModal(`<h2>🎯 Profit goal</h2><form id="pgF"><label>Every month (Rs)</label><input name="monthly" inputmode="numeric" value="${g.monthly}">
@@ -543,14 +548,16 @@ async function projectValueBoard(box) {
       <label style="margin-top:.6rem">Work available each month</label>
       <div class="small muted" style="margin-bottom:.3rem">How much work the client gives (empty = no limit). Tick <b>can push extra</b> where the team can grab more work – the missing part of the goal goes there first.</div>
       ${r.projects.map((x) => `<div class="cap-row"><span><b>${esc(x.name)}</b></span><span class="row" style="gap:.3rem;flex-wrap:nowrap"><input data-cap="${esc(x.id)}" inputmode="numeric" placeholder="no limit" value="${g.caps?.[x.id] ?? ''}" style="width:5.5rem"><span class="small muted">${x.billing === 'hour' ? 'h' : 'markups'}</span></span>
-        <label class="inline-check small"><input type="checkbox" data-flex="${esc(x.id)}" ${g.flex?.[x.id] ? 'checked' : ''}>can push extra</label></div>`).join('')}
+        <label class="inline-check small"><input type="checkbox" data-flex="${esc(x.id)}" ${g.flex?.[x.id] ? 'checked' : ''}>can push extra</label>
+        <span class="small muted">Realistic most per day</span><input data-daily="${esc(x.id)}" inputmode="decimal" placeholder="no limit" value="${g.daily?.[x.id] ?? ''}" style="width:5.5rem"></div>`).join('')}
       <div class="grid" style="margin-top:.6rem"><button>Save</button><button type="button" class="secondary" id="pgX">Cancel</button></div></form>`, (m) => {
       m.querySelector('#pgX').onclick = closeModal;
       const F = m.querySelector('#pgF');
       F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button'), async () => {
         const caps = {}; F.querySelectorAll('[data-cap]').forEach((i) => { if (i.value.trim()) caps[i.dataset.cap] = i.value.trim(); });
         const flex = {}; F.querySelectorAll('[data-flex]').forEach((i) => { if (i.checked) flex[i.dataset.flex] = true; });
-        await api('/api/owner/profit-goal', { method: 'PUT', body: { ...formData(F), caps, flex } }); closeModal(); valueBoard(box);
+        const daily = {}; F.querySelectorAll('[data-daily]').forEach((i) => { if (i.value.trim()) daily[i.dataset.daily] = i.value.trim(); });
+        await api('/api/owner/profit-goal', { method: 'PUT', body: { ...formData(F), caps, flex, daily } }); closeModal(); valueBoard(box);
       }); };
     });
   });
@@ -579,14 +586,15 @@ function goalCardHTML(r) {
       ${g.projects.filter((x) => x.rate || x.soFar).map((x) => {
         const u = x.unit === 'hours' ? 'h' : x.unit;
         const plan = !x.rate ? '<span class="muted">fixed income</span>'
-          : x.atLimit ? `🔒 <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b> – all the work available`
+          : x.atLimit ? `🔒 <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b> – ${x.dailyMax && Math.abs(x.needUnitsPerDay - x.dailyMax) < 0.15 ? 'realistic most' : 'all the work available'}`
           : x.extraPerDay > 0 ? `Do <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b> <span class="ok-t">(+${num(x.extraPerDay)} extra)</span>`
           : `Keep <b>${num(x.needUnitsPerDay)} ${esc(u)}/day</b>`;
         return `<div class="push-row">
         <div class="row between"><b>${esc(x.name)}${x.flex ? ' <span class="pill present">can push</span>' : ''}</b><span>expected <b class="${x.expected >= 0 ? 'ok-t' : 'bad-t'}">${short(x.expected)}</b></span></div>
-        <div class="row between"><span class="muted">now ${num(x.nowUnitsPerDay)} ${esc(u)}/day</span><span>${plan}</span></div>
+        <div class="row between"><span class="muted">now ${num(x.nowUnitsPerDay)} ${esc(u)}/day</span><span>${plan}${x.rate ? ` <button type="button" class="ghost sm" data-setmax="${esc(x.id)}" data-u="${esc(u)}" data-name="${esc(x.name)}" data-cur="${x.dailyMax ?? ''}" title="Set what is realistic per day">✏️</button>` : ''}</span></div>
+        ${x.dailyMax ? `<div class="small muted">Realistic most: ${num(x.dailyMax)} ${esc(u)}/day${x.atLimit ? ' – reached' : ''}</div>` : ''}
         ${x.cap != null ? `<div class="small muted">Work available ${num(x.cap)} ${esc(u)}/month · ${x.perHour ? fmtHM(x.hoursSoFar || 0) : num(x.unitsSoFar)} done · ${num(x.capLeft)} left</div>` : ''}</div>`; }).join('')}
-      ${g.shortfall > 0 ? `<div class="small bad-t" style="margin-top:.3rem">⚠️ Even with all the work available, about <b>${rs(g.shortfall)}</b> is still missing – more work is needed from clients, or tick “can push extra” on more projects.</div>` : ''}
+      ${g.shortfall > 0 ? `<div class="small bad-t" style="margin-top:.3rem">⚠️ With these realistic numbers about <b>${rs(g.shortfall)}</b> (${rs(g.shortfall / Math.max(1, g.daysLeft))}/day) is still missing this month – more work from clients is needed, or tick “can push extra” on another project.</div>` : ''}
       <div class="muted" style="margin-top:.3rem">Each project is planned at its real pace (within the work available); the missing part of the goal goes first to “can push extra” projects. Profit = project income − staff salaries.</div></details>` : ''}
   </div>`;
 }
