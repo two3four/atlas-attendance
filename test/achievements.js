@@ -215,7 +215,11 @@ const app = require('../server.js');
   const pg = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
   assert.equal(pg.monthly, 1000000); assert.equal(pg.yearly, 10000000);
   if (pg.shortfall === 0 && pg.daysLeft > 0) assert.ok(Math.abs(pg.projects.reduce((a, x) => a + x.expected, 0) - 1000000) < 5, 'plan adds up to the goal');
-  assert.ok(pg.projects.filter((x) => !x.flex).every((x) => !x.extraPerDay) || pg.projects.some((x) => x.flex && x.atLimit === false && x.cap != null), 'extra goes to "can push extra" projects first');
+  // with Markups marked "can push extra" (and no work limit), every extra unit goes there and nowhere else
+  await call('sidd', 'PUT', '/api/owner/profit-goal', { monthly: 1000000, yearly: 10000000, flex: { markups: true } });
+  const pg1 = (await call('sidd', 'GET', '/api/owner/project-value?month=' + today.slice(0, 7))).d.goal;
+  const mk = pg1.projects.find((x) => x.id === 'markups');
+  if (mk && mk.rate && pg1.daysLeft > 0) { assert.ok(mk.flex); assert.ok(pg1.projects.filter((x) => !x.flex).every((x) => !x.extraPerDay), 'extra only on can-push projects'); }
   assert.equal(pg.startMonth, today.slice(0, 7), 'goal year starts this month by default');
   assert.equal((await call('usman', 'GET', '/api/owner/project-value')).status, 403, 'nobody but the owner');
   await call('sidd', 'PUT', '/api/owner/profit-goal', { monthly: 1000000, yearly: 10000000, startMonth: '2026-10', caps: { [disp.id]: 1 } });
