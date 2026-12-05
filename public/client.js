@@ -1835,6 +1835,42 @@ function shareReport(r) {
 // Categorical slots in fixed order (validated: CVD-safe adjacent pairs); colour follows the person, not rank.
 const SERIES = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
 const ADMIN_COLOR = '#8a9693';
+/** Month so far vs target: day by day, team total, running total, where it should be by then, ahead / behind. */
+function paceVsTargetHTML(d) {
+  const target = d.monthTarget; if (!target || !d.days.length) return '';
+  const [y, mo] = d.month.split('-').map(Number); const dim = new Date(y, mo, 0).getDate();
+  let run = 0;
+  const rows = d.days.map((x) => { run += x.total; const day = Number(x.date.slice(8)); const should = (target * day) / dim; return { day, date: x.date, done: x.total, run, should, diff: run - should }; });
+  const last = rows[rows.length - 1];
+  const left = dim - last.day;
+  const need = left > 0 ? Math.max(0, (target - last.run) / left) : 0;
+  const avg = last.run / last.day;
+  const ahead = last.diff >= 0;
+  const r1 = (n) => Math.round(n * 10) / 10;
+  // small chart: running total (line) vs where it should be (dashed)
+  const W = 320, H = 130, pad = 22, max = Math.max(target, last.run) * 1.05;
+  const X = (day) => pad + ((day - 1) / (dim - 1)) * (W - pad - 6), Yv = (v) => H - 18 - (v / max) * (H - 30);
+  const runPath = rows.map((r, i) => `${i ? 'L' : 'M'}${X(r.day).toFixed(1)},${Yv(r.run).toFixed(1)}`).join(' ');
+  const proj = left > 0 ? `<path d="M${X(last.day).toFixed(1)},${Yv(last.run).toFixed(1)} L${X(dim).toFixed(1)},${Yv(avg * dim).toFixed(1)}" stroke="#25d366" stroke-width="2" stroke-dasharray="2 4" fill="none"/>` : '';
+  const chart = svgEl(W, H, `<line x1="${pad}" y1="${Yv(target)}" x2="${W - 6}" y2="${Yv(target)}" stroke="#c0392b" stroke-width="1" stroke-dasharray="3 3"/>
+    <text x="${pad}" y="${Yv(target) - 4}" font-size="10" fill="#c0392b">target ${num(target)}</text>
+    <path d="M${X(1)},${Yv(target / dim)} L${X(dim)},${Yv(target)}" stroke="#8696a0" stroke-width="1.5" stroke-dasharray="5 4" fill="none"/>
+    ${proj}<path d="${runPath}" stroke="#0f6b5c" stroke-width="3" fill="none" stroke-linejoin="round"/>
+    <circle cx="${X(last.day)}" cy="${Yv(last.run)}" r="4" fill="#0f6b5c"/>
+    <text x="${pad}" y="${H - 4}" font-size="10" fill="#667781">day 1</text><text x="${W - 6}" y="${H - 4}" font-size="10" fill="#667781" text-anchor="end">day ${dim}</text>`, 'Running total vs target');
+  return `<div class="pvt">
+    <h3 style="margin:1rem 0 .3rem">📈 Month so far vs target</h3>
+    <div class="pvt-head ${ahead ? 'ok' : 'bad'}"><b>${ahead ? '✅' : '⚠️'} Day ${last.day}: ${num(r1(last.run))} done</b> – should be about ${num(Math.round(last.should))} by now →
+      <b>${ahead ? `${num(Math.round(last.diff))} ahead` : `${num(Math.round(-last.diff))} behind`}</b></div>
+    <div class="small" style="margin:.3rem 0">Average so far <b>${num(r1(avg))}/day</b> → about <b>${num(Math.round(avg * dim))}</b> by month end ${avg * dim >= target ? '✅' : `(target ${num(target)})`}.
+      ${left > 0 && last.run < target ? `To reach ${num(target)}: <b>${num(r1(need))}/day</b> for the ${left} day${left === 1 ? '' : 's'} left.` : last.run >= target ? '🎉 Target already reached!' : ''}</div>
+    ${chart}
+    <div class="legend small"><span><i style="background:#0f6b5c"></i>done (running total)</span><span><i class="tline"></i>where it should be</span>${left > 0 ? '<span><i style="background:#25d366"></i>at this pace</span>' : ''}</div>
+    <details class="small" style="margin-top:.3rem"><summary>Day by day</summary>
+      <div class="table-wrap"><table><thead><tr><th>Day</th><th>Done</th><th>Total so far</th><th>Should be</th><th>±</th></tr></thead>
+      <tbody>${rows.slice().reverse().map((r) => `<tr><td>${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))}</td><td>${num(r.done)}</td><td><b>${num(r1(r.run))}</b></td><td>${num(Math.round(r.should))}</td><td class="${r.diff >= 0 ? 'ok-t' : 'bad-t'}">${r.diff >= 0 ? '+' : '−'}${num(Math.round(Math.abs(r.diff)))}</td></tr>`).join('')}</tbody></table></div></details>
+  </div>`;
+}
 const svgEl = (w, h, body, label) => `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="${esc(label)}" style="display:block;overflow:visible">${body}</svg>`;
 const niceMax = (v) => { if (v <= 0) return 10; const p = 10 ** Math.floor(Math.log10(v)); const f = v / p; return ([1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((s2) => f <= s2)) * p; };
 /** Rounded-top rectangle (4px data end, square at the baseline). */
@@ -1858,6 +1894,7 @@ async function chartCard(v, opts = {}) {
     <div class="hero-row"><div><div class="hero">${num(d.monthDone)}</div><div class="small muted">team ${esc(unit)} this month</div></div>
       <div style="text-align:right"><div class="hero-sub">${pctText(d.monthDone, d.monthTarget)}</div><div class="small muted">of ${num(d.monthTarget)} minimum</div></div></div>
     ${progress(d.monthDone, d.monthTarget)}
+    ${paceVsTargetHTML(d)}
     <h3 style="margin:1rem 0 .2rem">Team per day — who did what</h3>
     <div class="legend">${series.map((x) => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join('')}<span><i class="tline"></i>Team target</span></div>
     <div class="chart-wrap" data-c1></div>

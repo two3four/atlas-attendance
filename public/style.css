@@ -781,3 +781,6 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .ds-ticks .ds-today { position: absolute; transform: translateX(-50%); color: var(--brand); font-weight: 700; white-space: nowrap; }
 .predicting .stat .v, .predicting .v-profit, .predicting [data-sli], .predicting [data-sls], .predicting [data-slv] { font-style: italic; }
 .predicting .day-slider { border-color: #e0b84a; background: #fffaf0; }
+
+.pvt-head { padding: .45rem .6rem; border-radius: 10px; font-size: .92rem; }
+.pvt-head.ok { background: #e7f7ee; } .pvt-head.bad { background: #fdeeee; }
