@@ -233,6 +233,15 @@ const app = require('../server.js');
   assert.equal(pg2.startMonth, '2026-10'); assert.equal(pg2.yearEnd, '2027-09');
   const dp = pg2.projects.find((x) => x.id === disp.id);
   if (dp && dp.rate) assert.ok(dp.capLeft != null && dp.capLeft >= 0, 'work limit applied');
+  // People tab and Projects tab agree: same salaries; same work value on projects valued at the client rate
+  { const mo = today.slice(0, 7);
+    const pvx = (await call('sidd', 'GET', '/api/owner/project-value?month=' + mo)).d, mvx = (await call('sidd', 'GET', '/api/owner/member-value?month=' + mo)).d;
+    assert.ok(Math.abs(pvx.totalSalary - mvx.totalSalary) < 1, 'same staff cost in both tabs');
+    const plain = new Set(db.projects.filter((x) => !x.valuePerHour).map((x) => x.id));
+    const fromPeople = mvx.rows.flatMap((r) => r.projects).filter((x) => plain.has(x.id)).reduce((a2, x) => a2 + x.value, 0);
+    const fromProjects = pvx.projects.filter((x) => plain.has(x.id)).reduce((a2, x) => a2 + x.workValue, 0);
+    assert.ok(Math.abs(fromPeople - fromProjects) < 1, 'same work value in both tabs');
+    const withCap = mvx.rows.filter((r) => r.capacity); for (const r of withCap) assert.ok(['room', 'full', 'over'].includes(r.capacity.status)); }
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);

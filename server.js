@@ -1839,6 +1839,36 @@ const companyRadio = () => ({ station: db.radio ? { ...db.radio, byName: display
   lockedByName: db.radioLocked && db.radioLockedBy ? displayName(db.radioLockedBy) : null });
 const canManageGroup = (g, me) => !g.direct && (me.role === 'owner' || g.createdBy === me.username);
 /** Owner value boards: what each person's work is worth (project rates) vs their salary earned so far. */
+/** How full each person's working time is this month (up to yesterday):
+ *  per-hour projects: hours logged ÷ shift hours; markups: done ÷ daily target; mixed work is combined. */
+function capacityFor(u, month, now) {
+  const today = todayStr(now);
+  const dim = daysInMonth(month);
+  let days = 0, shiftH = 0, hours = 0, done = 0, target = 0;
+  const as = userAssignments(u);
+  for (let i = 1; i <= dim; i++) {
+    const d = `${month}-${pad(i)}`;
+    if (d >= today) break; // only finished days
+    if (d < (db.settings.startDate || '')) continue;
+    const working = as.filter((a) => worksOnProject(u, a, d));
+    if (!working.length || onApprovedLeave(u, d)) continue;
+    days++; shiftH += shiftMinutes(daySched(u, d)) / 60;
+    for (const a of working) {
+      const pr = projectById(a.projectId);
+      if (pr?.billing === 'hour') hours += db.hours[workKey(u.username, a.projectId, d)] || 0;
+      else { done += doneFor(u.username, a.projectId, d) || 0; target += dailyTargetFor(u, a, d); }
+    }
+  }
+  if (!days) return null;
+  const hourPart = shiftH ? Math.min(1.5, hours / shiftH) : 0;
+  const markPart = target ? done / target : 0;
+  const load = target && hours ? hourPart + markPart * Math.max(0, 1 - hourPart) : target ? markPart : hourPart;
+  const spare = Math.max(0, 1 - load);
+  return { days, load: Math.round(load * 100), status: load < 0.8 ? 'room' : load <= 1.1 ? 'full' : 'over',
+    shiftHoursPerDay: Math.round((shiftH / days) * 10) / 10, hoursPerDay: Math.round((hours / days) * 10) / 10, markupsPerDay: Math.round((done / days) * 10) / 10,
+    targetPerDay: Math.round((target / days) * 10) / 10,
+    spareHoursPerDay: !target ? Math.round(spare * (shiftH / days) * 10) / 10 : 0, spareMarkupsPerDay: target ? Math.round(spare * (target / days) * 10) / 10 : 0 };
+}
 function memberValues(month, now) {
   const adminAs = adminProfileUser();
   const today = todayStr(now), dim = daysInMonth(month);
@@ -1859,7 +1889,7 @@ function memberValues(month, now) {
     const fullSalary = r2(noRules(u) ? salaryFor(u, month) : computeMonth(u, month, now).totals.netSalary);
     // current month: compare with the salary earned SO FAR (days passed), not the whole month
     const salary = r2(fullSalary * frac);
-    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary) };
+    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
   }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
   return { rows, daysSoFar, dim, frac };
 }
@@ -1887,7 +1917,7 @@ function projectValues(month, now, noGoal) {
     const income = rev.revenue; // real income: work x client rate + fixed amount once received
     return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), people: p0.people.sort((a, b) => b.value - a.value) };
   }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
-  const out = { month, daysSoFar, daysInMonth: dim, projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
+  const out = { month, daysSoFar, daysInMonth: dim, capacityRows: rows.map((r) => ({ username: r.username, capacity: r.capacity })), projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
   if (!noGoal) out.goal = profitGoal(out, now);
   return out;
 }
@@ -1946,6 +1976,13 @@ function profitGoal(pv, now) {
     delete x.baseUnits; delete x.room; delete x.nowPerDay;
   }
   const shortfall = r2(Math.max(0, gap));
+  // who can take the extra work: people on that project who still have room in their day
+  const capOf = Object.fromEntries((pv.capacityRows || []).map((r) => [r.username, r]));
+  for (const x of projects) {
+    if (!(x.extraPerDay > 0)) continue;
+    x.whoCan = projectMembers(x.id).map((u) => ({ name: u.name, c: capOf[u.username]?.capacity })).filter((y) => y.c && y.c.status === 'room')
+      .map((y) => ({ name: y.name, spare: x.perHour ? y.c.spareHoursPerDay : y.c.spareMarkupsPerDay })).filter((y) => y.spare > 0).sort((a, b) => b.spare - a.spare);
+  }
   // goal year: 12 months from the owner's start month (default: the month it was first used)
   const start = db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
   const addM = (mo, n) => { const [yy, mm] = mo.split('-').map(Number); const t = yy * 12 + (mm - 1) + n; return `${Math.floor(t / 12)}-${pad((t % 12) + 1)}`; };

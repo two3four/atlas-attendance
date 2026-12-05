@@ -491,6 +491,27 @@ function dealModal(d, box) {
     paint();
   }, 'deal');
 }
+/** "How full is their day": load %, status and what they could still take. */
+function capLine(c) {
+  if (!c) return '<div class="small muted">Capacity: no finished working days yet this month</div>';
+  const icon = c.status === 'room' ? '🟢' : c.status === 'full' ? '✅' : '🔥';
+  const what = c.status === 'room' ? `has room – can take about ${c.spareMarkupsPerDay ? `${num(c.spareMarkupsPerDay)} more markups/day` : `${num(c.spareHoursPerDay)} more h/day`}`
+    : c.status === 'full' ? 'working at full capacity' : c.targetPerDay ? 'above target – doing extra 👏' : 'over their shift hours – watch for overtime';
+  const done = [c.hoursPerDay ? `${num(c.hoursPerDay)} of ${num(c.shiftHoursPerDay)} h/day` : '', c.targetPerDay ? `${num(c.markupsPerDay)} of ${num(c.targetPerDay)} markups/day` : ''].filter(Boolean).join(' · ');
+  return `<div class="cap-line cap-${c.status}"><div class="row between"><span>${icon} <b>${c.load}%</b> busy</span><span class="small">${esc(what)}</span></div>
+    <div class="capbar"><i style="width:${Math.min(100, c.load)}%"></i></div><div class="small muted">${done || 'no work logged yet'} · last ${c.days} working day${c.days === 1 ? '' : 's'}</div></div>`;
+}
+function teamCapHTML(rows) {
+  const w = rows.filter((x) => x.capacity);
+  if (!w.length) return '';
+  const g = (s2) => w.filter((x) => x.capacity.status === s2);
+  const names = (l) => l.map((x) => esc(x.name.split(' ')[0])).join(', ');
+  return `<div class="goal-card" style="margin-bottom:.6rem"><b>👥 Team capacity</b>
+    ${g('room').length ? `<div class="small" style="margin-top:.3rem">🟢 <b>Can take more:</b> ${names(g('room'))} – give them more work (markups or hours).</div>` : ''}
+    ${g('full').length ? `<div class="small">✅ <b>Full:</b> ${names(g('full'))}</div>` : ''}
+    ${g('over').length ? `<div class="small">🔥 <b>Above capacity:</b> ${names(g('over'))} – doing extra; if it's overtime every day, move some work to someone with room.</div>` : ''}
+    <div class="small muted" style="margin-top:.3rem">Busy % = hours logged ÷ shift hours, and markups done ÷ their daily target (finished days, leave and off days not counted).</div></div>`;
+}
 /* ---------- secret value board (owner only): value each person brings = work x project rate - salary ---------- */
 async function valueBoard(box) {
   S.vbTab = S.vbTab || 'projects';
@@ -505,12 +526,14 @@ async function valueBoard(box) {
       <div class="stat"><div class="v money">${money(r.totalSalary)}</div><div class="l">Salaries${r.daysSoFar < r.daysInMonth ? ' so far' : ''}</div></div>
       <div class="stat ${net >= 0 ? 'ok' : 'bad'}"><div class="v money">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from staff</div></div></div>
     ${r.noRate.length ? `<div class="notice warn small">No rate set for: <b>${esc(r.noRate.join(', '))}</b> — their work counts as Rs 0. Set rates in Owner → 🧮 Income &amp; calculator.</div>` : ''}
+    ${teamCapHTML(r.rows)}
     <ul class="vboard">${r.rows.map((x, i) => `<li>
       <div class="row between"><span class="row" style="gap:.55rem;flex-wrap:nowrap;min-width:0">${['🥇', '🥈', '🥉'][i] || `<span class="vrank">${i + 1}</span>`}${userDp(x, 36)}<b>${esc(x.name)}</b></span>
         <span class="v-profit ${x.profit >= 0 ? 'ok-t' : 'bad-t'}">${x.profit < 0 ? '−' : '+'}${money(Math.abs(x.profit))}</span></div>
       <div class="vbar"><i style="width:${Math.max(0, (x.value / max) * 100)}%"></i></div>
       <div class="small">${x.projects.length ? x.projects.map((p) => `${esc(p.name)}${p.note ? ` (${esc(p.note)})` : ''}: ${p.perHour ? fmtHM(p.qty) + ' h' : num(p.qty) + ' ' + esc(p.unit)} × ${money(p.rate)} = <b>${money(p.value)}</b>`).join('<br>') : '<span class="muted">No work this month</span>'}</div>
-      <div class="small muted">Value <b>${money(x.value)}</b> − salary ${money(x.salary)}${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div></li>`).join('')}</ul>
+      <div class="small muted">Value <b>${money(x.value)}</b> − salary ${money(x.salary)}${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div>
+      ${capLine(x.capacity)}</li>`).join('')}</ul>
     ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
 }
@@ -593,6 +616,7 @@ function goalCardHTML(r) {
         <div class="row between"><b>${esc(x.name)}${x.flex ? ' <span class="pill present">can push</span>' : ''}</b><span>expected <b class="${x.expected >= 0 ? 'ok-t' : 'bad-t'}">${short(x.expected)}</b></span></div>
         <div class="row between"><span class="muted">now ${num(x.nowUnitsPerDay)} ${esc(u)}/day</span><span>${plan}${x.rate ? ` <button type="button" class="ghost sm" data-setmax="${esc(x.id)}" data-u="${esc(u)}" data-name="${esc(x.name)}" data-cur="${x.dailyMax ?? ''}" title="Set what is realistic per day">✏️</button>` : ''}</span></div>
         ${x.dailyMax ? `<div class="small muted">Realistic most: ${num(x.dailyMax)} ${esc(u)}/day${x.atLimit ? ' – reached' : ''}</div>` : ''}
+        ${x.extraPerDay > 0 ? `<div class="small">${x.whoCan?.length ? `👉 Who has room: ${x.whoCan.map((y) => `${esc(y.name.split(' ')[0])} +${num(y.spare)}`).join(', ')}` : '<span class="warn-t">Nobody on it has spare time – the extra needs more people or overtime.</span>'}</div>` : ''}
         ${x.cap != null ? `<div class="small muted">Work available ${num(x.cap)} ${esc(u)}/month · ${x.perHour ? fmtHM(x.hoursSoFar || 0) : num(x.unitsSoFar)} done · ${num(x.capLeft)} left</div>` : ''}</div>`; }).join('')}
       ${g.shortfall > 0 ? `<div class="small bad-t" style="margin-top:.3rem">⚠️ With these realistic numbers about <b>${rs(g.shortfall)}</b> (${rs(g.shortfall / Math.max(1, g.daysLeft))}/day) is still missing this month – more work from clients is needed, or tick “can push extra” on another project.</div>` : ''}
       <div class="muted" style="margin-top:.3rem">Each project is planned at its real pace (within the work available); the missing part of the goal goes first to “can push extra” projects. Profit = project income − staff salaries.</div></details>` : ''}
