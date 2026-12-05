@@ -3294,10 +3294,16 @@ async function projectValueBoard(box) {
     const g = r.goal;
     openModal(`<h2>🎯 Profit goal</h2><form id="pgF"><label>Every month (Rs)</label><input name="monthly" inputmode="numeric" value="${g.monthly}">
       <label style="margin-top:.5rem">Whole year (Rs)</label><input name="yearly" inputmode="numeric" value="${g.yearly}"><div class="small muted">1 crore a year = 8.33 lakh a month; a higher monthly goal gives a buffer.</div>
+      <label style="margin-top:.5rem">Goal year starts</label><input type="month" name="startMonth" value="${esc(g.startMonth)}"><div class="small muted">12 months from here (now ${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}).</div>
+      <label style="margin-top:.5rem">Max hours a month (safe limit)</label>
+      ${r.projects.filter((x) => x.billing === 'hour').map((x) => `<div class="row between" style="gap:.5rem;margin-bottom:.3rem"><span>${esc(x.name)}</span><input data-cap="${esc(x.id)}" inputmode="numeric" placeholder="no limit" value="${g.caps?.[x.id] ?? ''}" style="width:7rem"></div>`).join('')}
       <div class="grid" style="margin-top:.6rem"><button>Save</button><button type="button" class="secondary" id="pgX">Cancel</button></div></form>`, (m) => {
       m.querySelector('#pgX').onclick = closeModal;
       const F = m.querySelector('#pgF');
-      F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button'), async () => { await api('/api/owner/profit-goal', { method: 'PUT', body: formData(F) }); closeModal(); valueBoard(box); }); };
+      F.onsubmit = (e) => { e.preventDefault(); withBtn(F.querySelector('button'), async () => {
+        const caps = {}; F.querySelectorAll('[data-cap]').forEach((i) => { if (i.value.trim()) caps[i.dataset.cap] = i.value.trim(); });
+        await api('/api/owner/profit-goal', { method: 'PUT', body: { ...formData(F), caps } }); closeModal(); valueBoard(box);
+      }); };
     });
   });
 }
@@ -3317,13 +3323,18 @@ function goalCardHTML(r) {
     <div class="row between small" style="margin-top:.3rem"><span>Made so far <b>${pm(g.profit)}</b></span><span>${Math.round(pctM)}%</span></div>
     <div class="bar goal"><i style="width:${pctM}%"></i><span class="pace" style="left:${pctP}%" title="Where the current pace ends"></span></div>
     ${isCur ? `<div class="small">At this pace: <b class="${g.onTrack ? 'ok-t' : 'bad-t'}">${pm(g.pace)}</b> by month end ${g.onTrack ? '✅ on track' : `– short by <b>${pm(g.gap)}</b>`}.<br>Needed from now: <b>${pm(g.needPerDay)}/day</b> for ${g.daysLeft} day${g.daysLeft === 1 ? '' : 's'}.</div>` : ''}
-    <div class="row between small" style="margin-top:.5rem"><span>This year <b>${pm(g.yearSoFar)}</b> of ${esc(lakh(g.yearly))}</span><span>${Math.round(pctY)}%</span></div>
-    <div class="bar goal y"><i style="width:${pctY}%"></i></div>
+    ${g.inWindow ? `<div class="row between small" style="margin-top:.5rem"><span>Goal year <b>${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}</b>: <b>${pm(g.yearSoFar)}</b> of ${esc(lakh(g.yearly))}</span><span>${Math.round(pctY)}%</span></div>
+    <div class="bar goal y"><i style="width:${pctY}%"></i><span class="pace" style="left:${g.yearly ? Math.max(0, Math.min(100, (g.projection / g.yearly) * 100)) : 0}%"></span></div>
+    ${g.projection != null ? `<div class="small">Full year at this pace: <b class="${g.projection >= g.yearly ? 'ok-t' : 'bad-t'}">${esc(big(g.projection))}</b>${g.projection >= g.yearly ? ' ✅' : ` – short by ${esc(big(g.yearly - g.projection))}`} · ${g.monthsLeft} month${g.monthsLeft === 1 ? '' : 's'} left after this one</div>` : ''}`
+      : `<div class="small muted" style="margin-top:.5rem">This month is outside the goal year (${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}).</div>`}
     ${isCur && g.projects.length ? `<details class="small" style="margin-top:.5rem" open><summary><b>Push per project</b> (goal shared by what each earns)</summary>
       ${g.projects.map((x) => `<div class="push-row">
         <div class="row between"><b>${esc(x.name)}</b><span class="muted">${x.share}% of goal · ${short(x.target)}</span></div>
         <div class="row between"><span>Pace <b class="${x.pace >= x.target ? 'ok-t' : 'bad-t'}">${short(x.pace)}</b></span>
-          <span>${x.needPerDay <= 0 ? '✅ on track' : x.unitsPerDay != null ? `Need <b>${num(x.unitsPerDay)} ${esc(x.unit === 'hours' ? 'h' : x.unit)}/day</b>${x.nowUnitsPerDay ? ` <span class="muted">(now ${num(x.nowUnitsPerDay)})</span>` : ''}` : `Need <b>${rs(x.needPerDay)}/day</b>`}</span></div></div>`).join('')}
+          <span>${x.needPerDay <= 0 ? (x.capped ? '🔒 at its limit' : '✅ on track') : x.unitsPerDay != null ? `Need <b>${num(x.unitsPerDay)} ${esc(x.unit === 'hours' ? 'h' : x.unit)}/day</b>${x.nowUnitsPerDay ? ` <span class="muted">(now ${num(x.nowUnitsPerDay)})</span>` : ''}` : `Need <b>${rs(x.needPerDay)}/day</b>`}</span></div>
+        ${x.cap ? `<div class="small ${x.capped ? 'warn-t' : 'muted'}">Limit ${num(x.cap)} h/month · ${fmtHM(x.hoursSoFar || 0)} h done · ${num(x.capLeft)} h left${x.capped ? ' – the rest of its share moved to other projects' : ''}</div>` : ''}
+        ${x.fromCapped ? `<div class="small muted">incl. ${rs(x.fromCapped)} moved here from capped projects</div>` : ''}</div>`).join('')}
+      ${g.projects.some((x) => x.overflow) ? '<div class="small bad-t">⚠️ The goal can\'t be reached within the hour limits – raise a limit or lower the goal.</div>' : ''}
       <div class="muted" style="margin-top:.3rem">Profit here = project income − staff salaries (office expenses not included). "Push / day" = what the team must do each remaining day on that project to hit its share.</div></details>` : ''}
   </div>`;
 }

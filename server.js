@@ -1900,6 +1900,7 @@ function profitGoal(pv, now) {
   const left = Math.max(1, dim - daysSoFar);
   const pace = daysSoFar ? r2((profit / daysSoFar) * dim) : 0;
   const totalInc = pv.projects.reduce((a, x) => a + Math.max(0, x.income), 0);
+  const caps = db.profitGoal?.caps || { rosor: 140 }; // safe max hours a month per project (Rosor: 140, hard limit 160)
   const projects = pv.projects.map((x) => {
     const pr = projectById(x.id);
     const share = totalInc ? Math.max(0, x.income) / totalInc : 1 / (pv.projects.length || 1);
@@ -1912,19 +1913,46 @@ function profitGoal(pv, now) {
     const perHour = pr?.billing === 'hour';
     const rate = perHour ? pr.incomePerHour || 0 : pr?.incomePerUnit || 0;
     const nowPerDay = daysSoFar ? (perHour ? x.people.reduce((a, y) => a + y.work.filter((w) => w.perHour).reduce((b, w) => b + w.qty, 0), 0) : x.people.reduce((a, y) => a + y.work.filter((w) => !w.perHour).reduce((b, w) => b + w.qty, 0), 0)) / daysSoFar : 0;
-    return { id: x.id, name: x.name, share: Math.round(share * 1000) / 10, target, soFar, pace: daysSoFar ? r2((soFar / daysSoFar) * dim) : 0, needPerDay: perDay,
-      unit: perHour ? 'hours' : pr?.unit || 'markups', unitsPerDay: rate ? Math.round((perDay / rate) * 10) / 10 : null, nowUnitsPerDay: Math.round(nowPerDay * 10) / 10, fixed: !rate && !!pr?.monthlyIncome };
+    const cap = perHour && caps[x.id] ? Number(caps[x.id]) : null;
+    const hoursSoFar = perHour ? Math.round(nowPerDay * daysSoFar * 60) / 60 : null;
+    return { id: x.id, name: x.name, share: Math.round(share * 1000) / 10, target, soFar, pace: daysSoFar ? r2((soFar / daysSoFar) * dim) : 0, needIncome, rate, perHour, cap, hoursSoFar,
+      unit: perHour ? 'hours' : pr?.unit || 'markups', nowUnitsPerDay: Math.round(nowPerDay * 10) / 10, fixed: !rate && !!pr?.monthlyIncome };
   });
-  // this year so far: profit of each month (finished months in full, this month so far)
-  let yearSoFar = 0;
-  const y = month.slice(0, 4);
-  for (let i = 1; i <= Number(month.slice(5)); i++) {
-    const mo = `${y}-${pad(i)}`;
-    if (mo === month) { yearSoFar += profit; continue; }
-    if (mo < (db.settings.startDate || '').slice(0, 7)) continue;
-    const pv2 = projectValues(mo, now, true); yearSoFar += pv2.totalIncome - pv2.totalSalary;
+  // a capped project (e.g. Rosor max 140 h) can only do so much – the rest of its push moves to the other projects
+  let extra = 0;
+  for (const x of projects) {
+    if (x.cap == null || !x.rate) continue;
+    const roomIncome = Math.max(0, x.cap - x.hoursSoFar) * x.rate;
+    if (x.needIncome > roomIncome) { extra += x.needIncome - roomIncome; x.needIncome = roomIncome; x.capped = true; }
+    x.capLeft = Math.max(0, Math.round((x.cap - x.hoursSoFar) * 10) / 10);
   }
-  return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects, yearSoFar: r2(yearSoFar), yearMonthsLeft: 12 - Number(month.slice(5)) };
+  const takers = projects.filter((x) => !x.capped && x.rate);
+  const takeShare = takers.reduce((a, x) => a + x.share, 0);
+  for (const x of takers) { const add = takeShare ? (extra * x.share) / takeShare : extra / takers.length; x.needIncome += add; if (add > 0) x.fromCapped = r2(add); }
+  for (const x of projects) {
+    x.needPerDay = r2(x.needIncome / left);
+    x.unitsPerDay = x.rate ? Math.round((x.needPerDay / x.rate) * 10) / 10 : null;
+    x.overflow = takers.length ? 0 : r2(extra); // nowhere to move it
+    delete x.needIncome;
+  }
+  // goal year: 12 months from the owner's start month (default: the month it was first used)
+  const start = db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
+  const addM = (mo, n) => { const [yy, mm] = mo.split('-').map(Number); const t = yy * 12 + (mm - 1) + n; return `${Math.floor(t / 12)}-${pad((t % 12) + 1)}`; };
+  const yearEnd = addM(start, 11);
+  let yearSoFar = 0, monthsDone = 0;
+  const inWindow = month >= start && month <= yearEnd;
+  if (inWindow) {
+    for (let mo = start; mo <= month; mo = addM(mo, 1)) {
+      monthsDone++;
+      if (mo === month) { yearSoFar += profit; continue; }
+      const pv2 = projectValues(mo, now, true); yearSoFar += pv2.totalIncome - pv2.totalSalary;
+    }
+  }
+  const monthsLeft = inWindow ? 12 - monthsDone : 0;
+  // full-year projection: months done + this month at its pace + the remaining months at this pace
+  const projection = inWindow ? r2(yearSoFar - profit + (daysSoFar ? pace : profit) + monthsLeft * (daysSoFar ? pace : profit)) : null;
+  return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects,
+    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {
@@ -2922,8 +2950,14 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/owner/profit-goal' && m === 'PUT') {
       const n = (v, label) => { const x = Number(String(v ?? '').replace(/[, ]/g, '')); if (!(x >= 0) || x > 1e11) bad(`Bad ${label}`); return Math.round(x); };
-      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal') };
+      const caps = {};
+      for (const [k, v] of Object.entries(body.caps || {})) { if (v === '' || v == null) continue; const c = Number(v); if (!projectById(k) || !(c > 0) || c > 744) bad('Bad hour limit'); caps[k] = c; }
+      const startMonth = /^\d{4}-\d{2}$/.test(String(body.startMonth || '')) ? body.startMonth : db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
+      db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal'), startMonth, caps };
       await saveDb(); return send(res, 200, db.profitGoal);
+    }
+    if (p === '/api/owner/project-value' && m === 'GET' && !db.profitGoal?.startMonth) {
+      db.profitGoal = { monthly: 1000000, yearly: 10000000, caps: { rosor: 140 }, ...(db.profitGoal || {}), startMonth: todayStr(now).slice(0, 7) }; await saveDb();
     }
     if (p === '/api/owner/project-value' && m === 'GET') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
