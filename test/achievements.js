@@ -279,6 +279,18 @@ const app = require('../server.js');
     assert.ok(th >= prod.members.find((x) => x.username === 'hamza').base, 'nobody goes below their normal target');
     await call('sidd', 'DELETE', '/api/admin/projects/' + pf.id);
   }
+  // fixed weekly hours (Dispatch): every Sat & Sun 12 h, half Hamza / half Raheel; typed hours are kept
+  { const keep = db.autoHours; db.autoHours = [{ projectId: disp.id, days: [6, 0], hoursPerDay: 12, split: { hamza: 0.5, raheel: 0.5 } }];
+    const first = today.slice(0, 8) + '01';
+    let sat = null; for (let d = first; d <= today; d = addDays(d, 1)) if (new Date(d + 'T12:00:00Z').getUTCDay() === 6) { sat = d; break; }
+    if (sat) {
+      for (const un of ['hamza', 'raheel']) delete db.hours[`${un}|${disp.id}|${sat}`];
+      db.hours[`raheel|${disp.id}|${sat}`] = 4; // typed by the admin
+      app.autoFillHours(Date.now());
+      assert.equal(db.hours[`hamza|${disp.id}|${sat}`], 6, 'Hamza 6 h'); assert.equal(db.hours[`raheel|${disp.id}|${sat}`], 4, 'typed hours kept');
+      const mon = addDays(sat, 2); if (mon <= today) assert.equal(db.hours[`hamza|${disp.id}|${mon}`] ?? null, null, 'not on weekdays');
+    }
+    db.autoHours = keep; }
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
   st.awardedBadges = { usman: [{ id: 'c300', at: '2026-11', by: 'start' }, { id: 'fire20', at: '2026-12-01', by: 'sidd' }] };

@@ -295,6 +295,20 @@ function migrate(state) {
     for (const t of state.recurring || []) if (/internet/i.test(t.name || '') && t.amount === 7000) t.amount = 6700;
     state.internet6700 = true;
   }
+  // Dispatch: every Sat & Sun 12 h, split 6 h Hamza + 6 h Raheel (≈96 h a month, Rs 40,000 fixed → Rs 416 an hour)
+  if (!state.dispatchSplit2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    let d = state.projects.find((x) => /dispatch/i.test(x.name || ''));
+    if (!d) { d = { id: 'dispatch', name: 'Truck Dispatch', unit: 'hours', targetMode: 'day', ratePerHour: 0, teamDailyTarget: 0, teamMonthlyTarget: null, includeAdmin: false, active: true, billing: 'hour', incomePerUnit: 0, incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 }; state.projects.push(d); }
+    d.billing = 'hour'; d.monthlyIncome = 40000; d.valuePerHour = 416; d.incomePerHour = 0;
+    state.autoHours = [{ projectId: d.id, days: [6, 0], hoursPerDay: 12, split: { hamza: 0.5, raheel: 0.5 } }];
+    const weekend = [true, false, false, false, false, false, true]; // Sun … Sat
+    for (const un of ['hamza', 'raheel']) {
+      const u = state.users.find((x) => x.username === un); if (!u) continue;
+      if (!Array.isArray(u.projects)) u.projects = [];
+      if (!u.projects.some((a) => a.projectId === d.id)) u.projects.push({ projectId: d.id, dailyTarget: null, monthlyTarget: null, days: weekend });
+    }
+    state.dispatchSplit2026 = true;
+  }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
   if (!state.hourCountsMoved) {
     const hourIds = new Set(state.projects.filter((p) => p.billing === 'hour').map((p) => p.id));
@@ -1352,6 +1366,7 @@ async function spaceGuard(now) {
 }
 async function runNotifications(now = Date.now()) {
   const s = db.settings;
+  try { autoFillHours(now); } catch (e) { console.error('auto hours:', e.message); }
   if (db.lastBackupDay !== todayStr(now)) {
     try { await dailyBackup(now); db.lastBackupDay = todayStr(now); await spaceGuard(now); } catch (e) { console.error('backup / space guard:', e.message); }
   }
@@ -1541,13 +1556,39 @@ const ACH_DAYS = 120; // look back this far
  *  is credited to it for streaks / badges / team board only – team totals and reports stay as they are. */
 /** After a shift: if that day's only project is a per-hour project (e.g. Hamza's Sat/Sun dispatch),
  *  put the worked hours in for it – unless someone already typed hours for that day. */
+/** Fixed weekly hours (e.g. Dispatch: 12 h every Sat & Sun, half Hamza / half Raheel) – filled in from the
+ *  start of the month up to today. Hours the admin typed are never overwritten. */
+function autoFillHours(now = Date.now()) {
+  const today = todayStr(now);
+  let changed = 0;
+  for (const rule of db.autoHours || []) {
+    const pr = projectById(rule.projectId); if (!pr) continue;
+    const month = today.slice(0, 7);
+    for (let i = 1; i <= Number(today.slice(8, 10)); i++) {
+      const date = `${month}-${pad(i)}`;
+      if (date < (db.settings.startDate || '') || !rule.days.includes(weekday(date))) continue;
+      for (const [un, part] of Object.entries(rule.split)) {
+        const u = findUser(un); if (!u || u.active === false) continue;
+        const k = workKey(un, pr.id, date);
+        if (db.hours[k] != null) continue; // already there (typed or filled before)
+        db.hours[k] = Math.round(rule.hoursPerDay * part * 60) / 60;
+        if (!db.hoursAuto) db.hoursAuto = {};
+        db.hoursAuto[k] = 'rule';
+        changed++;
+      }
+      if (changed) db.workUpdated[sharedKey(pr.id, date)] = now;
+    }
+  }
+  return changed;
+}
+const autoRuleFor = (pid) => (db.autoHours || []).find((r) => r.projectId === pid);
 function autoShiftHours(u, date) {
   const rec = db.attendance[recKey(u.username, date)];
   if (!rec?.in || !rec?.out || rec.out <= rec.in) return null;
   const today = userAssignments(u).filter((a) => worksOnProject(u, a, date));
   if (today.length !== 1) return null;
   const pr = projectById(today[0].projectId);
-  if (pr?.billing !== 'hour') return null;
+  if (pr?.billing !== 'hour' || autoRuleFor(pr.id)) return null; // projects with a fixed weekly rule (Dispatch) use the rule
   const k = workKey(u.username, pr.id, date);
   if (db.hours[k] != null && !db.hoursAuto?.[k]) return null; // typed by the admin: leave it
   const h = Math.min(24, Math.round(((rec.out - rec.in) / 3600000) * 4) / 4); // to the quarter hour
@@ -3002,6 +3043,7 @@ async function api(req, res, url, body) {
     }
     // secret value board: what each person earned the company this month (project rates) minus their salary
     if (p === '/api/owner/member-value' && m === 'GET') {
+      autoFillHours(now);
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
       const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
       if (!isMonth(month)) bad('Bad month');
@@ -3032,6 +3074,7 @@ async function api(req, res, url, body) {
       db.profitGoal = { monthly: 1000000, yearly: 10000000, caps: { rosor: 140 }, ...(db.profitGoal || {}), startMonth: todayStr(now).slice(0, 7) }; await saveDb();
     }
     if (p === '/api/owner/project-value' && m === 'GET') {
+      autoFillHours(now);
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
       const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
       if (!isMonth(month)) bad('Bad month');
@@ -3474,6 +3517,7 @@ async function api(req, res, url, body) {
     }
     /* ----- daily markups entry ----- */
     if (p === '/api/admin/production' && m === 'GET') {
+      autoFillHours(now);
       const date = url.searchParams.get('date') || todayStr(now);
       if (!isDate(date)) bad('Bad date');
       const mo = date.slice(0, 7);
@@ -3497,7 +3541,7 @@ async function api(req, res, url, body) {
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
           teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
-          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour',
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour', autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
         };
       });
       return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });
@@ -3783,7 +3827,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

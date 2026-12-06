@@ -1413,6 +1413,7 @@ async function adminMarkups(v) {
       ${p.perHour ? `<div class="row between"><h2 style="margin:0">${esc(p.name)} <span class="pill off">per hour</span></h2><span class="small">today <b>${fmtHM(p.members.reduce((x, m) => x + (m.hours || 0), 0))} H</b> · month <b>${fmtHM(p.members.reduce((x, m) => x + (m.monthHours || 0), 0))} H</b></span></div>`
       : `<div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small"><b>${num(p.teamDone)}</b> / ${num(p.teamTarget)} ${esc(p.unit)} · ${pctText(p.teamDone, p.teamTarget)}</span></div>
       ${progress(p.teamDone, p.teamTarget)}`}
+      ${p.autoRule ? `<div class="notice small" style="margin:.3rem 0 .2rem">⚙️ <b>Filled in automatically:</b> ${num(p.autoRule.hoursPerDay)} h every ${p.autoRule.days.map((d0) => WD[d0]).join(' & ')} – ${p.autoRule.split.map((x) => `${esc(x.name)} ${fmtHM(x.hours)} h`).join(', ')}. Change a day's hours here if it was different.</div>` : ''}
       ${p.perHour ? '<div class="small muted" style="margin:.3rem 0 .2rem">Type the <b>hours worked (H)</b> for each person. Shift hours are filled in when they punch out.</div>' : `<div class="small muted" style="margin:.3rem 0 .2rem">${esc(p.targetMode === 'hour' ? `${num(p.ratePerHour)} ${p.unit}/hour per person` : `Team target ${num(p.teamDailyTarget)}/day`)} · today ${num(p.teamTarget)} · month so far ${num(p.teamMonthDone)} / ${num(p.teamMonthTarget)}${p.teamStretch ? ` · 🎯 goal ${num(p.teamStretch)}` : ''}</div>`}
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
