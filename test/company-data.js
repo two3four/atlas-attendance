@@ -10,7 +10,7 @@ const app = require('../server.js');
   assert.equal(db.salaryMonth['hamza|2026-11'], 7333, 'November keeps the old salary'); assert.equal(db.salaryMonth['hamza|2026-12'], undefined, 'December uses 11,000');
   const dsp = db.projects.find((x) => /dispatch/i.test(x.name));
   assert.ok(dsp && dsp.monthlyIncome === 40000 && dsp.valuePerHour === 416, 'Dispatch 40k / 416 per hour');
-  assert.deepEqual(db.autoHours[0].split, { hamza: 0.5, raheel: 0.5 }); assert.equal(db.autoHours[0].hoursPerDay, 12);
+  assert.deepEqual(db.autoHours[0].split, { hamza: 0.5, raheel: 0.5 }); assert.equal(db.autoHours[0].hoursPerDay, 12); assert.equal(db.autoHours[0].monthlyHours, 96);
   assert.ok(db.users.find((u) => u.username === 'hamza').projects.some((a2) => a2.projectId === dsp.id), 'Hamza on Dispatch');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);

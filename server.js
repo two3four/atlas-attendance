@@ -300,7 +300,7 @@ function migrate(state) {
     let d = state.projects.find((x) => /dispatch/i.test(x.name || ''));
     if (!d) { d = { id: 'dispatch', name: 'Truck Dispatch', unit: 'hours', targetMode: 'day', ratePerHour: 0, teamDailyTarget: 0, teamMonthlyTarget: null, includeAdmin: false, active: true, billing: 'hour', incomePerUnit: 0, incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 }; state.projects.push(d); }
     d.billing = 'hour'; d.monthlyIncome = 40000; d.valuePerHour = 416; d.incomePerHour = 0;
-    state.autoHours = [{ projectId: d.id, days: [6, 0], hoursPerDay: 12, split: { hamza: 0.5, raheel: 0.5 } }];
+    state.autoHours = [{ projectId: d.id, days: [6, 0], hoursPerDay: 12, monthlyHours: 96, split: { hamza: 0.5, raheel: 0.5 } }];
     const weekend = [true, false, false, false, false, false, true]; // Sun … Sat
     for (const un of ['hamza', 'raheel']) {
       const u = state.users.find((x) => x.username === un); if (!u) continue;
@@ -309,6 +309,8 @@ function migrate(state) {
     }
     state.dispatchSplit2026 = true;
   }
+  // Dispatch total is 96 h a month (48 h each) even in months with 9–10 weekend days
+  if (!state.dispatchCap96) { for (const r of state.autoHours || []) if (r.hoursPerDay === 12 && r.monthlyHours == null) r.monthlyHours = 96; state.dispatchCap96 = true; }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
   if (!state.hourCountsMoved) {
     const hourIds = new Set(state.projects.filter((p) => p.billing === 'hour').map((p) => p.id));
@@ -1571,7 +1573,13 @@ function autoFillHours(now = Date.now()) {
         const u = findUser(un); if (!u || u.active === false) continue;
         const k = workKey(un, pr.id, date);
         if (db.hours[k] != null) continue; // already there (typed or filled before)
-        db.hours[k] = Math.round(rule.hoursPerDay * part * 60) / 60;
+        let h = Math.round(rule.hoursPerDay * part * 60) / 60;
+        if (rule.monthlyHours) { // never more than this person's share of the month (e.g. 48 h of 96)
+          let used = 0; for (let j = 1; j <= daysInMonth(month); j++) used += db.hours[workKey(un, pr.id, `${month}-${pad(j)}`)] || 0;
+          h = Math.max(0, Math.min(h, rule.monthlyHours * part - used));
+          if (h <= 0) continue;
+        }
+        db.hours[k] = Math.round(h * 60) / 60;
         if (!db.hoursAuto) db.hoursAuto = {};
         db.hoursAuto[k] = 'rule';
         changed++;
@@ -3541,7 +3549,7 @@ async function api(req, res, url, body) {
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
           teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
-          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour', autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour', autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, monthlyHours: r0.monthlyHours || null, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
         };
       });
       return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });

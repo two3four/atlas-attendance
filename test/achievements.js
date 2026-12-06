@@ -290,6 +290,12 @@ const app = require('../server.js');
       assert.equal(db.hours[`hamza|${disp.id}|${sat}`], 6, 'Hamza 6 h'); assert.equal(db.hours[`raheel|${disp.id}|${sat}`], 4, 'typed hours kept');
       const mon = addDays(sat, 2); if (mon <= today) assert.equal(db.hours[`hamza|${disp.id}|${mon}`] ?? null, null, 'not on weekdays');
     }
+    // monthly cap: never more than 48 h each, even with extra weekend days
+    db.autoHours = [{ projectId: disp.id, days: [0, 1, 2, 3, 4, 5, 6], hoursPerDay: 12, monthlyHours: 24, split: { hamza: 0.5, raheel: 0.5 } }];
+    for (const k of Object.keys(db.hours)) if (k.startsWith(`hamza|${disp.id}|${today.slice(0, 7)}`)) delete db.hours[k];
+    app.autoFillHours(Date.now());
+    const hz = Object.keys(db.hours).filter((k) => k.startsWith(`hamza|${disp.id}|${today.slice(0, 7)}`)).reduce((a2, k) => a2 + db.hours[k], 0);
+    assert.ok(hz <= 12.001, 'stops at the monthly share: ' + hz);
     db.autoHours = keep; }
   // old "best badge" given automatically at the start is taken away again
   const st = JSON.parse(JSON.stringify(db)); delete st.badgesZeroStart;
