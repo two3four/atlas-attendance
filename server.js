@@ -963,6 +963,14 @@ function punchOutAlerts(now = Date.now()) {
 /** Salary for a month: the owner's amount for that month if set (earlier months were different), else the normal salary. */
 const salaryFor = (u, month) => { const v = db.salaryMonth?.[`${u.username}|${month}`]; return v != null ? Number(v) : Number(u.salary) || 0; };
 
+/** For people on the short-time rule (Usman, Gull, Hamza) only time INSIDE the shift counts:
+ *  punching in early or out late adds nothing. Others: the full punch time. */
+function countedSpan(u, date, rec) {
+  if (!u.minuteCut || isOffDay(u, date)) return { in: rec.in, out: rec.out, extra: 0 };
+  const { start, end } = shiftBounds(u, date);
+  const i = Math.max(rec.in, start), o = Math.max(i, Math.min(rec.out, end));
+  return { in: i, out: o, extra: Math.round(((rec.out - rec.in) - (o - i)) / 60000) };
+}
 /** Compute every day of a month for a user + totals. */
 function computeMonth(u, month, now = Date.now()) {
   const s = db.settings;
@@ -996,7 +1004,12 @@ function computeMonth(u, month, now = Date.now()) {
       continue;
     }
     if (leave && leave.status === 'pending') t.pendingLeaves++;
-    if (rec?.in && rec?.out) { day.workedMinutes = Math.round((rec.out - rec.in) / 60000); t.workedMinutes += day.workedMinutes; }
+    if (rec?.in && rec?.out) {
+      const span = countedSpan(u, date, rec);
+      day.workedMinutes = Math.round((span.out - span.in) / 60000);
+      if (span.extra) day.extraMinutes = span.extra; // time outside the shift – not counted
+      t.workedMinutes += day.workedMinutes;
+    }
     if (rec?.in) {
       const { start } = shiftBounds(u, date);
       const diff = Math.floor((rec.in - start) / 60000);
@@ -1642,7 +1655,8 @@ function autoShiftHours(u, date) {
   if (pr?.billing !== 'hour' || autoRuleFor(pr.id)) return null; // projects with a fixed weekly rule (Dispatch) use the rule
   const k = workKey(u.username, pr.id, date);
   if (db.hours[k] != null && !db.hoursAuto?.[k]) return null; // typed by the admin: leave it
-  const h = Math.min(24, Math.round(((rec.out - rec.in) / 3600000) * 4) / 4); // to the quarter hour
+  const sp = countedSpan(u, date, rec);
+  const h = Math.min(24, Math.round(((sp.out - sp.in) / 3600000) * 4) / 4); // to the quarter hour
   db.hours[k] = h;
   if (!db.hoursAuto) db.hoursAuto = {};
   db.hoursAuto[k] = true;

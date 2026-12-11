@@ -257,6 +257,7 @@ const app = require('../server.js');
     assert.ok(Math.abs(day.minuteCut - perMin * 90) < 0.05, 'cut ' + day.minuteCut);
     db.attendance['gull|' + d] = { in: app.zonedToUtc(d, '09:00', tz), out: app.zonedToUtc(d, '19:00', tz) };
     assert.equal(app.computeMonth(u, d.slice(0, 7)).days.find((x) => x.date === d).deduction, 0, 'staying late: no cut, no extra');
+    { const dd = app.computeMonth(u, d.slice(0, 7)).days.find((x) => x.date === d); assert.equal(dd.workedMinutes, 480, 'only shift time counts'); assert.equal(dd.extraMinutes, 120); }
     if (keepA) db.attendance['gull|' + d] = keepA; else delete db.attendance['gull|' + d];
     Object.keys(u).forEach((k) => delete u[k]); Object.assign(u, keepU); Object.assign(db.settings, keepS);
   }
