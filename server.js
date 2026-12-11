@@ -1267,6 +1267,9 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
     project: { id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, includeAdmin: pr.includeAdmin },
     month, today, days, people, adminMonth,
     monthDone,
+    // which days the team works this month (off days and holidays excluded) – for an honest month-end estimate
+    workDays: Array.from({ length: daysInMonth(month) }, (_, i) => { const date = `${month}-${pad(i + 1)}`; return members.some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), date)); }),
+    holidays: db.settings.holidays.filter((h) => h.date.startsWith(month)),
     monthTarget: pr.teamMonthlyTarget ?? Math.round(people.reduce((x, p2) => x + p2.target, 0)),
   };
 }

@@ -1843,16 +1843,25 @@ function paceVsTargetHTML(d) {
   let run = 0;
   const rows = d.days.map((x) => { run += x.total; const day = Number(x.date.slice(8)); const should = (target * day) / dim; return { day, date: x.date, done: x.total, run, should, diff: run - should }; });
   const last = rows[rows.length - 1];
-  const left = dim - last.day;
+  // count only the team's working days (off days and holidays don't count); today counts once work is entered
+  const wd = d.workDays || Array(dim).fill(true);
+  const todayDone = (d.days.find((x) => x.date === d.today)?.total || 0) > 0;
+  const lastDay = d.month === (d.today || '').slice(0, 7) ? Number(d.today.slice(8)) : dim;
+  const doneUpTo = todayDone || lastDay === dim ? lastDay : lastDay - 1;
+  const wdDone = Math.max(1, wd.slice(0, doneUpTo).filter(Boolean).length);
+  const left = wd.slice(doneUpTo).filter(Boolean).length; // working days still to come
+  const avgW = last.run / wdDone; // per working day
+  const endEst = last.run + avgW * left;
   const need = left > 0 ? Math.max(0, (target - last.run) / left) : 0;
-  const avg = last.run / last.day;
+  const avg = avgW;
+  const hol = (d.holidays || []).filter((h) => h.date > d.today);
   const ahead = last.diff >= 0;
   const r1 = (n) => Math.round(n * 10) / 10;
   // small chart: running total (line) vs where it should be (dashed)
-  const W = 320, H = 130, pad = 22, max = Math.max(target, last.run) * 1.05;
+  const W = 320, H = 130, pad = 22, max = Math.max(target, last.run, endEst) * 1.08; // always room for the projection
   const X = (day) => pad + ((day - 1) / (dim - 1)) * (W - pad - 6), Yv = (v) => H - 18 - (v / max) * (H - 30);
   const runPath = rows.map((r, i) => `${i ? 'L' : 'M'}${X(r.day).toFixed(1)},${Yv(r.run).toFixed(1)}`).join(' ');
-  const proj = left > 0 ? `<path d="M${X(last.day).toFixed(1)},${Yv(last.run).toFixed(1)} L${X(dim).toFixed(1)},${Yv(avg * dim).toFixed(1)}" stroke="#25d366" stroke-width="2" stroke-dasharray="2 4" fill="none"/>` : '';
+  const proj = left > 0 ? ` <path d="M${X(last.day).toFixed(1)},${Yv(last.run).toFixed(1)} L${X(dim).toFixed(1)},${Yv(endEst).toFixed(1)}" stroke="#25d366" stroke-width="2" stroke-dasharray="2 4" fill="none"/>` : '';
   const chart = svgEl(W, H, `<line x1="${pad}" y1="${Yv(target)}" x2="${W - 6}" y2="${Yv(target)}" stroke="#c0392b" stroke-width="1" stroke-dasharray="3 3"/>
     <text x="${pad}" y="${Yv(target) - 4}" font-size="10" fill="#c0392b">target ${num(target)}</text>
     <path d="M${X(1)},${Yv(target / dim)} L${X(dim)},${Yv(target)}" stroke="#8696a0" stroke-width="1.5" stroke-dasharray="5 4" fill="none"/>
@@ -1863,8 +1872,9 @@ function paceVsTargetHTML(d) {
     <h3 style="margin:1rem 0 .3rem">📈 Month so far vs target</h3>
     <div class="pvt-head ${ahead ? 'ok' : 'bad'}"><b>${ahead ? '✅' : '⚠️'} Day ${last.day}: ${num(r1(last.run))} done</b> – should be about ${num(Math.round(last.should))} by now →
       <b>${ahead ? `${num(Math.round(last.diff))} ahead` : `${num(Math.round(-last.diff))} behind`}</b></div>
-    <div class="small" style="margin:.3rem 0">Average so far <b>${num(r1(avg))}/day</b> → about <b>${num(Math.round(avg * dim))}</b> by month end ${avg * dim >= target ? '✅' : `(target ${num(target)})`}.
-      ${left > 0 && last.run < target ? `To reach ${num(target)}: <b>${num(r1(need))}/day</b> for the ${left} day${left === 1 ? '' : 's'} left.` : last.run >= target ? '🎉 Target already reached!' : ''}</div>
+    <div class="small" style="margin:.3rem 0">Average <b>${num(r1(avg))} per working day</b> (${wdDone} day${wdDone === 1 ? '' : 's'} so far) → about <b>${num(Math.round(endEst))}</b> by month end with the <b>${left} working day${left === 1 ? '' : 's'} left</b> ${endEst >= target ? '✅' : `(target ${num(target)})`}.
+      ${left > 0 && last.run < target ? `To reach ${num(target)}: <b>${num(r1(need))}/working day</b>.` : last.run >= target ? '🎉 Target already reached!' : ''}
+      ${hol.length ? `<br>🎄 Holidays not counted: ${hol.map((h) => `${esc(fmtDate(h.date, { day: 'numeric', month: 'short' }))} ${esc(h.name)}`).join(', ')}.` : ''}</div>
     ${chart}
     <div class="legend small"><span><i style="background:#0f6b5c"></i>done (running total)</span><span><i class="tline"></i>where it should be</span>${left > 0 ? '<span><i style="background:#25d366"></i>at this pace</span>' : ''}</div>
     <details class="small" style="margin-top:.3rem"><summary>Day by day</summary>
