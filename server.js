@@ -959,6 +959,10 @@ function computeMonth(u, month, now = Date.now()) {
     paidLeaves: 0, unpaidLeaves: 0, offDays: 0, workedMinutes: 0, pendingLeaves: 0, shortMinutes: 0, earlyMinutes: 0, minuteCut: 0,
   };
   const nDays = daysInMonth(month);
+  // one hourly rate for the month: salary ÷ all shift minutes of the month (working days, holidays not counted)
+  let monthShiftMin = 0;
+  if (u.minuteCut) for (let i = 1; i <= nDays; i++) { const dt = `${month}-${pad(i)}`; if (!isOffDay(u, dt)) monthShiftMin += shiftMinutes(daySched(u, dt)); }
+  const perMinute = monthShiftMin ? salaryFor(u, month) / monthShiftMin : 0;
   for (let i = 1; i <= nDays; i++) {
     const date = `${month}-${pad(i)}`;
     const rec = db.attendance[recKey(u.username, date)] || null;
@@ -1027,7 +1031,7 @@ function computeMonth(u, month, now = Date.now()) {
       case 'off': t.offDays++; break;
       default: break;
     }
-    // short time cut at the hourly rate (day's pay ÷ shift hours): minutes late in + minutes early out.
+    // short time cut at the hourly rate (monthly salary ÷ the month's shift hours): minutes late in + minutes early out.
     // Not on half days (already cut), off days, or when there is no punch out. Staying later is not paid extra.
     if (u.minuteCut && rec?.in && rec?.out && (status === 'present' || status === 'late')) {
       const { start, end } = shiftBounds(u, date);
@@ -1035,9 +1039,9 @@ function computeMonth(u, month, now = Date.now()) {
       day.earlyMinutes = early > s.graceMinutes ? early : 0;
       const short = day.lateMinutes + day.earlyMinutes;
       if (short > 0) {
-        const shiftMin = Math.max(60, (end - start) / 60000);
+        const shiftMin = Math.max(1, (end - start) / 60000);
         day.shortMinutes = short;
-        day.minuteCut = Math.min(perDay, (perDay / shiftMin) * short);
+        day.minuteCut = perMinute * Math.min(short, shiftMin); // never more than that day's shift
         day.deduction += day.minuteCut;
         t.shortMinutes += short; t.earlyMinutes += day.earlyMinutes; t.minuteCut += day.minuteCut;
       }
@@ -1058,7 +1062,7 @@ function computeMonth(u, month, now = Date.now()) {
       paidLeavesLeft: Math.max(0, s.paidLeavesPerMonth - t.paidLeaves),
       lateLimit: s.lateLimit,
       latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
-      deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut),
+      deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut), hourlyRate: perMinute ? round2(perMinute * 60) : null,
       salary, deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)),
     },
     work: workForMonth(u, month),

@@ -253,7 +253,8 @@ const app = require('../server.js');
     db.attendance['gull|' + d] = { in: app.zonedToUtc(d, '09:30', tz), out: app.zonedToUtc(d, '16:00', tz) };
     const day = app.computeMonth(u, d.slice(0, 7)).days.find((x) => x.date === d);
     assert.equal(day.earlyMinutes, 60); assert.equal(day.shortMinutes, 90);
-    assert.ok(Math.abs(day.minuteCut - (1000 / 480) * 90) < 0.05, 'cut ' + day.minuteCut);
+    const perMin = 30000 / (app.computeMonth(u, d.slice(0, 7)).days.length * 480); // every day on, 8 h shifts
+    assert.ok(Math.abs(day.minuteCut - perMin * 90) < 0.05, 'cut ' + day.minuteCut);
     db.attendance['gull|' + d] = { in: app.zonedToUtc(d, '09:00', tz), out: app.zonedToUtc(d, '19:00', tz) };
     assert.equal(app.computeMonth(u, d.slice(0, 7)).days.find((x) => x.date === d).deduction, 0, 'staying late: no cut, no extra');
     if (keepA) db.attendance['gull|' + d] = keepA; else delete db.attendance['gull|' + d];
