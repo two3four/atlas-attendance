@@ -111,7 +111,7 @@ const app = require('../server.js');
   const e = db.attendance['hamza|' + today];
   assert.equal(e.out - e.in, (2 * 60 + 50) * 60000);
   delete db.attendance['hamza|' + today];
-  assert.equal((await call('admin', 'PUT', '/api/admin/attendance', { username: 'hamza', date: '2026-12-08', in: '09:00' })).status, 400, 'future date locked');
+  assert.equal((await call('admin', 'PUT', '/api/admin/attendance', { username: 'hamza', date: new Date(Date.parse(today + 'T12:00:00Z') + 3 * 864e5).toISOString().slice(0, 10), in: '09:00' })).status, 400, 'future date locked');
 
   // ----- Projects & markups -----
   let pr = await call('admin', 'GET', '/api/admin/projects');
