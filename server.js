@@ -315,6 +315,16 @@ function migrate(state) {
     if (h && Array.isArray(h.schedule) && h.schedule[0]?.start === '17:00' && h.schedule[0]?.end === '23:59') h.schedule[0] = { ...h.schedule[0], end: '00:00' };
     state.hamzaSun7h = true;
   }
+  // Hamza's last weekend (Sat 5 & Sun 6 Dec 2026) counted as full shifts, as the owner asked
+  if (!state.hamzaWeekend0506 && process.env.SKIP_COMPANY_DATA !== '1' && state.users.some((u) => u.username === 'hamza')) {
+    const tz = state.settings?.timezone || 'Asia/Karachi';
+    state.attendance = state.attendance || {};
+    for (const [d, st, d2, en, h] of [['2026-12-05', '17:00', '2026-12-06', '05:00', 12], ['2026-12-06', '17:00', '2026-12-07', '00:00', 7]]) {
+      const k = `hamza|${d}`, cur = state.attendance[k] || {};
+      state.attendance[k] = { ...cur, in: zonedToUtc(d, st, tz), out: zonedToUtc(d2, en, tz), override: 'present', note: `Full weekend shift counted (${h} h) – by owner` };
+    }
+    state.hamzaWeekend0506 = true;
+  }
   // Usman, Gull, Hamza: short time (late in / early out) is cut at their hourly rate
   if (!state.minuteCut2026 && process.env.SKIP_COMPANY_DATA !== '1') {
     for (const un of ['usman', 'gull', 'hamza']) { const u = state.users.find((x) => x.username === un); if (u) u.minuteCut = true; }
