@@ -235,7 +235,7 @@ function migrate(state) {
     const h = find('hamza');
     if (h) {
       h.schedule = [
-        { on: true, start: '17:00', end: '23:59' }, // Sun
+        { on: true, start: '17:00', end: '00:00' }, // Sun (7 h)
         { on: true, start: '19:00', end: '21:00' }, // Mon
         { on: true, start: '19:00', end: '21:00' }, // Tue
         { on: true, start: '19:00', end: '21:00' }, // Wed
@@ -308,6 +308,12 @@ function migrate(state) {
       if (!u.projects.some((a) => a.projectId === d.id)) u.projects.push({ projectId: d.id, dailyTarget: null, monthlyTarget: null, days: weekend });
     }
     state.dispatchSplit2026 = true;
+  }
+  // Hamza: Sat 12 h (5 pm – 5 am), Sun exactly 7 h (5 pm – midnight), Mon–Fri 2 h (7 – 9 pm)
+  if (!state.hamzaSun7h && process.env.SKIP_COMPANY_DATA !== '1') {
+    const h = state.users.find((u) => u.username === 'hamza');
+    if (h && Array.isArray(h.schedule) && h.schedule[0]?.start === '17:00' && h.schedule[0]?.end === '23:59') h.schedule[0] = { ...h.schedule[0], end: '00:00' };
+    state.hamzaSun7h = true;
   }
   // Usman, Gull, Hamza: short time (late in / early out) is cut at their hourly rate
   if (!state.minuteCut2026 && process.env.SKIP_COMPANY_DATA !== '1') {

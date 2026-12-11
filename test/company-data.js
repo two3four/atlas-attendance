@@ -12,6 +12,8 @@ const app = require('../server.js');
   assert.ok(dsp && dsp.monthlyIncome === 40000 && dsp.valuePerHour === 416, 'Dispatch 40k / 416 per hour');
   assert.deepEqual(db.autoHours[0].split, { hamza: 0.5, raheel: 0.5 }); assert.equal(db.autoHours[0].hoursPerDay, 12); assert.equal(db.autoHours[0].monthlyHours, 96);
   assert.ok(db.users.find((u) => u.username === 'hamza').projects.some((a2) => a2.projectId === dsp.id), 'Hamza on Dispatch');
+  { const hs = db.users.find((u) => u.username === 'hamza').schedule; const mins = hs.map((d) => (((Number(d.end.slice(0, 2)) * 60 + Number(d.end.slice(3))) - (Number(d.start.slice(0, 2)) * 60 + Number(d.start.slice(3))) + 1440) % 1440) || 1440);
+    assert.deepEqual(mins, [420, 120, 120, 120, 120, 120, 720], 'Hamza: Sun 7 h, Mon–Fri 2 h, Sat 12 h'); }
   for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
