@@ -309,6 +309,11 @@ function migrate(state) {
     }
     state.dispatchSplit2026 = true;
   }
+  // Usman, Gull, Hamza: short time (late in / early out) is cut at their hourly rate
+  if (!state.minuteCut2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    for (const un of ['usman', 'gull', 'hamza']) { const u = state.users.find((x) => x.username === un); if (u) u.minuteCut = true; }
+    state.minuteCut2026 = true;
+  }
   // Dispatch total is 96 h a month (48 h each) even in months with 9–10 weekend days
   if (!state.dispatchCap96) { for (const r of state.autoHours || []) if (r.hoursPerDay === 12 && r.monthlyHours == null) r.monthlyHours = 96; state.dispatchCap96 = true; }
   // numbers typed in the old count box of a per-hour project were really hours: move them to H (keep typed hours if both)
@@ -491,7 +496,7 @@ async function saveDb() {
 }
 const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
 const publicUser = (u) => ({
-  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance,
+  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut,
   about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
@@ -951,7 +956,7 @@ function computeMonth(u, month, now = Date.now()) {
   const days = [];
   const t = {
     present: 0, lates: 0, lateHalfDays: 0, halfDays: 0, absents: 0,
-    paidLeaves: 0, unpaidLeaves: 0, offDays: 0, workedMinutes: 0, pendingLeaves: 0,
+    paidLeaves: 0, unpaidLeaves: 0, offDays: 0, workedMinutes: 0, pendingLeaves: 0, shortMinutes: 0, earlyMinutes: 0, minuteCut: 0,
   };
   const nDays = daysInMonth(month);
   for (let i = 1; i <= nDays; i++) {
@@ -1022,6 +1027,21 @@ function computeMonth(u, month, now = Date.now()) {
       case 'off': t.offDays++; break;
       default: break;
     }
+    // short time cut at the hourly rate (day's pay ÷ shift hours): minutes late in + minutes early out.
+    // Not on half days (already cut), off days, or when there is no punch out. Staying later is not paid extra.
+    if (u.minuteCut && rec?.in && rec?.out && (status === 'present' || status === 'late')) {
+      const { start, end } = shiftBounds(u, date);
+      const early = Math.max(0, Math.floor((end - rec.out) / 60000));
+      day.earlyMinutes = early > s.graceMinutes ? early : 0;
+      const short = day.lateMinutes + day.earlyMinutes;
+      if (short > 0) {
+        const shiftMin = Math.max(60, (end - start) / 60000);
+        day.shortMinutes = short;
+        day.minuteCut = Math.min(perDay, (perDay / shiftMin) * short);
+        day.deduction += day.minuteCut;
+        t.shortMinutes += short; t.earlyMinutes += day.earlyMinutes; t.minuteCut += day.minuteCut;
+      }
+    }
     if (day.leave && status === 'absent' && day.leave.status === 'pending') day.note = day.note || 'Leave request pending';
     day.status = status;
     days.push(day);
@@ -1038,7 +1058,7 @@ function computeMonth(u, month, now = Date.now()) {
       paidLeavesLeft: Math.max(0, s.paidLeavesPerMonth - t.paidLeaves),
       lateLimit: s.lateLimit,
       latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
-      deductionDays: t.absents + t.halfDays * 0.5,
+      deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut),
       salary, deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)),
     },
     work: workForMonth(u, month),
@@ -3457,6 +3477,7 @@ async function api(req, res, url, body) {
         if (body.salary !== undefined) { const v = Number(body.salary); if (!(v >= 0)) bad('Bad salary'); u.salary = v; }
         if (body.active !== undefined) u.active = !!body.active;
         if (body.noAttendance !== undefined) u.noAttendance = !!body.noAttendance;
+        if (body.minuteCut !== undefined) u.minuteCut = !!body.minuteCut;
         if (body.projects !== undefined) u.projects = validAssignments(body.projects);
         if (body.password) {
           if (String(body.password).length < 6) bad('Password must be at least 6 characters');

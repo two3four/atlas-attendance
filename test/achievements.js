@@ -242,6 +242,23 @@ const app = require('../server.js');
     const fromProjects = pvx.projects.filter((x) => plain.has(x.id)).reduce((a2, x) => a2 + x.workValue, 0);
     assert.ok(Math.abs(fromPeople - fromProjects) < 1, 'same work value in both tabs');
     const withCap = mvx.rows.filter((r) => r.capacity); for (const r of withCap) assert.ok(['room', 'full', 'over'].includes(r.capacity.status)); }
+  // short time cut at the hourly rate: 30 min late + 60 min early on an 8 h shift = 90/480 of a day's pay
+  if (Number(today.slice(8, 10)) >= 3) {
+    const u = db.users.find((x) => x.username === 'gull'); const keepU = JSON.parse(JSON.stringify(u)); const keepS = { ...db.settings };
+    const d = addDays(today, -1);
+    u.minuteCut = true; u.noAttendance = false; u.salary = 30000; db.settings.graceMinutes = 0; db.settings.lateLimit = 99; db.settings.startDate = today.slice(0, 8) + '01';
+    u.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '17:00' }));
+    db.settings.holidays = [];
+    const tz = db.settings.timezone; const keepA = db.attendance['gull|' + d];
+    db.attendance['gull|' + d] = { in: app.zonedToUtc(d, '09:30', tz), out: app.zonedToUtc(d, '16:00', tz) };
+    const day = app.computeMonth(u, d.slice(0, 7)).days.find((x) => x.date === d);
+    assert.equal(day.earlyMinutes, 60); assert.equal(day.shortMinutes, 90);
+    assert.ok(Math.abs(day.minuteCut - (1000 / 480) * 90) < 0.05, 'cut ' + day.minuteCut);
+    db.attendance['gull|' + d] = { in: app.zonedToUtc(d, '09:00', tz), out: app.zonedToUtc(d, '19:00', tz) };
+    assert.equal(app.computeMonth(u, d.slice(0, 7)).days.find((x) => x.date === d).deduction, 0, 'staying late: no cut, no extra');
+    if (keepA) db.attendance['gull|' + d] = keepA; else delete db.attendance['gull|' + d];
+    Object.keys(u).forEach((k) => delete u[k]); Object.assign(u, keepU); Object.assign(db.settings, keepS);
+  }
   // markups forecast & bonus: owner only
   assert.equal((await call('admin', 'GET', '/api/owner/markups-forecast')).status, 403);
   { const fc = (await call('sidd', 'GET', '/api/owner/markups-forecast')).d; if (fc) { assert.ok(Array.isArray(fc.people)); for (const x of fc.people) assert.ok(x.projected >= x.done); }

@@ -1027,7 +1027,7 @@ function dayRows(days, { admin = false } = {}) {
     <div class="day">
       <div style="min-width:0">
         <div class="d">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="small muted">· ${esc(d.holiday)}</span>` : ''}</div>
-        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}</div>
+        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}</div>
         ${d.leave ? `<div class="t">Leave ${esc(d.leave.status)}: ${esc(d.leave.reason)}</div>` : ''}
         ${d.note ? `<div class="t">📝 ${esc(d.note)}</div>` : ''}
         ${(d.work || []).filter((w) => w.done !== null || w.target || w.hours).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}${w.hours ? ` · ${fmtHM(w.hours)} h` : ''}</div>`).join('')}
@@ -1276,6 +1276,7 @@ async function adminStaffDetail(v) {
         <div><label>Monthly salary (Rs)</label>${r.moneyVisible ? `<input type="number" name="salary" min="0" step="1" inputmode="numeric" value="${esc(u.salary)}">` : `<button type="button" class="secondary block" data-unlock>🔒 Show</button>`}</div>
         <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
         <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="rules" ${u.noAttendance ? '' : 'checked'}> Attendance rules apply (punch in/out, late, absent, leave limits, salary cuts, reminders)</label></div>
+        <div class="full"><label class="inline-check"><input type="checkbox" name="minuteCut" ${u.minuteCut ? 'checked' : ''}> Cut pay for short time at the hourly rate (minutes late in + minutes early out)</label></div>
         <div class="full"><label>Projects, project days &amp; targets</label>
           ${projects.length ? `<div class="sched">${projects.map((p) => { const a = asg(p.id); return `
             <div class="proj-row ${a ? '' : 'off'}" data-pid="${esc(p.id)}">
@@ -1332,7 +1333,7 @@ async function adminStaffDetail(v) {
     const projectsBody = [...f.querySelectorAll('.proj-row')].filter((row) => row.querySelector('[data-k=on]').checked).map((row) => ({
       projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null, days: readDays(row),
     }));
-    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules };
+    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules, minuteCut: !!d.minuteCut };
     if (r.moneyVisible) body.salary = Number(d.salary || 0);
     if (d.password) body.password = d.password;
     await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });

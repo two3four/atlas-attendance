@@ -12,6 +12,7 @@ const app = require('../server.js');
   assert.ok(dsp && dsp.monthlyIncome === 40000 && dsp.valuePerHour === 416, 'Dispatch 40k / 416 per hour');
   assert.deepEqual(db.autoHours[0].split, { hamza: 0.5, raheel: 0.5 }); assert.equal(db.autoHours[0].hoursPerDay, 12); assert.equal(db.autoHours[0].monthlyHours, 96);
   assert.ok(db.users.find((u) => u.username === 'hamza').projects.some((a2) => a2.projectId === dsp.id), 'Hamza on Dispatch');
+  for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
   assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 6700]]);
