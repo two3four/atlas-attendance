@@ -1962,6 +1962,41 @@ function memberValues(month, now) {
 /** Project value board: each project's income vs the salaries of the people working on it.
  *  A person's salary is shared between their projects in proportion to the value they made on each
  *  (equally between their projects if they made nothing yet). Admin markups count as Raheel's work. */
+/** Owner: markups month-end forecast per person (working days only) and a bonus for markups above target. */
+function markupsForecast(month, now) {
+  const pr = projectById('markups') || db.projects.find((x) => /markup/i.test(x.name));
+  if (!pr) return null;
+  const today = todayStr(now), dim = daysInMonth(month);
+  const lastDay = today.slice(0, 7) === month ? Number(today.slice(8, 10)) : today.slice(0, 7) > month ? dim : 0;
+  const people = projectMembers(pr.id).map((u) => {
+    const a = u.projects.find((x) => x.projectId === pr.id);
+    let done = 0, wdDone = 0, wdLeft = 0, doneToday = 0;
+    for (let i = 1; i <= dim; i++) {
+      const d = `${month}-${pad(i)}`, v = doneFor(u.username, pr.id, d) || 0;
+      const works = worksOnProject(u, a, d) && !onApprovedLeave(u, d);
+      if (i < lastDay) { done += v; if (works) wdDone++; }
+      else if (i === lastDay) { done += v; doneToday = v; if (works && v > 0) wdDone++; else if (works) wdLeft++; }
+      else if (works) wdLeft++;
+    }
+    const perDay = wdDone ? done / wdDone : 0;
+    return { username: u.username, name: u.name, done, target: monthlyTargetFor(u, a, month), perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
+  });
+  // admin markups (credited to Raheel) – same per-day pace over the team's working days
+  let admin = null;
+  if (pr.includeAdmin) {
+    let done = 0, days = 0, left = 0;
+    for (let i = 1; i <= dim; i++) {
+      const d = `${month}-${pad(i)}`, v = adminDone(pr.id, d) || 0, teamWorks = people.length && projectMembers(pr.id).some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), d));
+      if (i <= lastDay) { done += v; if (teamWorks && (i < lastDay || v > 0)) days++; else if (teamWorks && i === lastDay) left++; } else if (teamWorks) left++;
+    }
+    admin = { done, projected: Math.round(done + (days ? done / days : 0) * left) };
+  }
+  const pv = projectValues(month, now, true).projects.find((x) => x.id === pr.id);
+  const { frac } = memberValues(month, now);
+  const salaryMonth = pv ? (frac ? pv.salary / frac : pv.salary) : 0;
+  return { projectId: pr.id, rate: pr.incomePerUnit || 0, teamTarget: pr.teamMonthlyTarget ?? null, people, admin, salaryMonth: Math.round(salaryMonth),
+    bonus: db.markupsBonus || { mode: 'each', amount: 0 } };
+}
 function projectValues(month, now, noGoal) {
   const { rows, daysSoFar, dim } = memberValues(month, now);
   const per = new Map(db.projects.filter((pr) => pr.active !== false).map((pr) => [pr.id, { id: pr.id, name: pr.name, billing: pr.billing || 'unit', people: [], salary: 0, workValue: 0 }]));
@@ -3062,6 +3097,17 @@ async function api(req, res, url, body) {
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
       return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, caps: db.profitGoal?.caps || { rosor: 140 }, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+    }
+    if (p === '/api/owner/markups-forecast' && m === 'GET') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayStr(now).slice(0, 7);
+      return send(res, 200, markupsForecast(month, now));
+    }
+    if (p === '/api/owner/markups-bonus' && m === 'PUT') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      const amount = Number(body.amount || 0);
+      if (!['each', 'per10'].includes(body.mode) || !(amount >= 0) || amount > 1e6) bad('Bad bonus');
+      db.markupsBonus = { mode: body.mode, amount }; await saveDb(); return send(res, 200, db.markupsBonus);
     }
     if (p === '/api/owner/profit-goal/daily' && m === 'PUT') {
       if (!projectById(body.projectId)) bad('Unknown project');

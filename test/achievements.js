@@ -242,6 +242,11 @@ const app = require('../server.js');
     const fromProjects = pvx.projects.filter((x) => plain.has(x.id)).reduce((a2, x) => a2 + x.workValue, 0);
     assert.ok(Math.abs(fromPeople - fromProjects) < 1, 'same work value in both tabs');
     const withCap = mvx.rows.filter((r) => r.capacity); for (const r of withCap) assert.ok(['room', 'full', 'over'].includes(r.capacity.status)); }
+  // markups forecast & bonus: owner only
+  assert.equal((await call('admin', 'GET', '/api/owner/markups-forecast')).status, 403);
+  { const fc = (await call('sidd', 'GET', '/api/owner/markups-forecast')).d; if (fc) { assert.ok(Array.isArray(fc.people)); for (const x of fc.people) assert.ok(x.projected >= x.done); }
+    assert.equal((await call('sidd', 'PUT', '/api/owner/markups-bonus', { mode: 'per10', amount: 500 })).status, 200);
+    assert.deepEqual(db.markupsBonus, { mode: 'per10', amount: 500 }); }
   // Dispatch-style: fixed Rs 40,000 income, each hour valued at Rs 416 on the board only (not double income)
   await call('sidd', 'PUT', '/api/owner/project-income', { projectId: disp.id, billing: 'hour', incomePerHour: 0, monthlyIncome: 40000, valuePerHour: 416 });
   const inc = (await call('sidd', 'GET', '/api/owner/costs?month=' + today.slice(0, 7))).d.projects.find((x) => x.id === disp.id);

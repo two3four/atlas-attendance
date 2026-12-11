@@ -601,6 +601,7 @@ async function projectValueBoard(box) {
     <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = salaries of the people on it${r.daysSoFar < r.daysInMonth ? ` earned so far (${r.daysSoFar} of ${r.daysInMonth} days)` : ''}, each person's salary shared between their projects by the work they did. Admin markups count as Raheel's.</div>
     ${daySliderHTML(r)}
     ${goalCardHTML(r)}
+    <div id="mkBonus"></div>
     <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money" data-sl="ti">${money(r.totalIncome)}</div><div class="l">Project income</div></div>
       <div class="stat"><div class="v money" data-sl="ts">${money(r.totalSalary)}</div><div class="l">Staff cost</div></div>
       <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v money" data-sl="tn">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from projects</div></div></div>
@@ -612,6 +613,7 @@ async function projectValueBoard(box) {
       ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salary)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
     </div>`).join('') || '<p class="muted">No project income or work this month.</p>'}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+  markupsBonusCard(box.querySelector('#mkBonus'));
   bindDaySlider(box, r, (d) => {
     const k = scaleK(r, d); let ti = 0, ts = 0;
     for (const p of r.projects) {
@@ -944,3 +946,41 @@ window.ownerExtras = {
   staff: (v, u) => { const box = document.createElement('div'); v.appendChild(box); notifLogCard(box, u.username, u.name); },
   settings: (el) => { if (!el) return; el.innerHTML = '<div id="storeBox"></div><div id="hookBox"></div><div id="relayBox"></div>'; storageCard(el.querySelector('#storeBox')); hookCard(el.querySelector('#hookBox')); relayCard(el.querySelector('#relayBox')); },
 };
+
+/* ---------- markups: month-end forecast, profit, and a bonus for markups above target (owner only) ---------- */
+async function markupsBonusCard(el) {
+  if (!el) return;
+  let f;
+  try { f = await api('/api/owner/markups-forecast?month=' + S.month); } catch { return; }
+  if (!f || !f.people.length) return;
+  let mode = f.bonus.mode || 'each', amount = f.bonus.amount || 0;
+  const rs = (n) => `Rs ${Math.round(n).toLocaleString('en-PK')}`;
+  const bonusOf = (extra) => (mode === 'per10' ? Math.floor(extra / 10) * amount : extra * amount);
+  const paint = () => {
+    const rows = f.people.map((x) => { const extra = Math.max(0, x.projected - x.target); return { ...x, extra, bonus: bonusOf(extra) }; });
+    const teamProj = rows.reduce((a, x) => a + x.projected, 0) + (f.admin?.projected || 0);
+    const income = teamProj * f.rate, bonusTotal = rows.reduce((a, x) => a + x.bonus, 0);
+    const profit = income - f.salaryMonth, after = profit - bonusTotal;
+    const extraTotal = rows.reduce((a, x) => a + x.extra, 0);
+    el.innerHTML = `<div class="goal-card" style="margin-bottom:.7rem">
+      <div class="row between"><b>🎁 Markups – month end & bonus</b><span class="small muted">🔒 only you</span></div>
+      ${!f.rate ? '<div class="notice warn small" style="margin-top:.4rem">Set the income per markup (Owner → Income) to see profit.</div>' : ''}
+      <div class="small" style="margin-top:.4rem">At the current pace (working days and holidays counted): <b>${num(teamProj)} markups</b>${f.admin?.projected ? ` <span class="muted">(incl. admin ${num(f.admin.projected)})</span>` : ''}${f.teamTarget ? ` of ${num(f.teamTarget)} target` : ''}.</div>
+      <div class="pv-nums" style="margin:.4rem 0"><span>Income <b>${rs(income)}</b></span><span>Salaries <b>${rs(f.salaryMonth)}</b></span><span>Profit <b class="${profit >= 0 ? 'ok-t' : 'bad-t'}">${rs(profit)}</b></span></div>
+      <div class="small muted">Each markup earns ${rs(f.rate)}. Every markup above target is pure extra profit, since salaries stay the same.</div>
+      <div class="bonus-set"><label class="small"><b>Bonus</b></label>
+        <span class="row" style="gap:.3rem;flex-wrap:nowrap">Rs <input id="bnAmt" inputmode="numeric" value="${amount || ''}" placeholder="0" style="width:5.5rem"></span>
+        <select id="bnMode"><option value="each" ${mode === 'each' ? 'selected' : ''}>per markup above target</option><option value="per10" ${mode === 'per10' ? 'selected' : ''}>per 10 markups above target</option></select>
+        <button type="button" class="sm" id="bnSave">Save</button></div>
+      <table class="pv-tab"><thead><tr><th>Person</th><th>Done / target</th><th>Month end</th><th>Bonus</th></tr></thead><tbody>
+        ${rows.map((x) => `<tr><td>${esc(x.name.split(' ')[0])}<br><span class="muted small">${num(x.perDay)}/day</span></td><td>${num(x.done)} / ${num(x.target)}</td><td><b>${num(x.projected)}</b><br><span class="small ${x.extra ? 'ok-t' : 'muted'}">${x.extra ? '+' + num(x.extra) + ' above' : 'not above'}</span></td><td><b>${x.bonus ? rs(x.bonus) : '–'}</b></td></tr>`).join('')}
+      </tbody></table>
+      ${amount ? `<div class="small" style="margin-top:.4rem">Bonuses <b>${rs(bonusTotal)}</b> for ${num(extraTotal)} extra markups (worth ${rs(extraTotal * f.rate)}) → you keep <b class="${after >= 0 ? 'ok-t' : 'bad-t'}">${rs(after)}</b> profit; staff get <b>${extraTotal * f.rate ? Math.round((bonusTotal / (extraTotal * f.rate)) * 100) : 0}%</b> of the extra.</div>` : '<div class="small muted" style="margin-top:.4rem">Type a bonus amount to see what each person would get and the profit left.</div>'}
+      <div class="small muted" style="margin-top:.3rem">Targets here are each person's 350-minimum share. Nothing is shown to staff until you announce it.</div></div>`;
+    const A = el.querySelector('#bnAmt'), M = el.querySelector('#bnMode');
+    A.oninput = () => { amount = Number(A.value.replace(/[^\d.]/g, '')) || 0; const pos = A.selectionStart; paint(); const n = el.querySelector('#bnAmt'); n.focus(); try { n.setSelectionRange(pos, pos); } catch {} };
+    M.onchange = () => { mode = M.value; paint(); };
+    el.querySelector('#bnSave').onclick = (e) => withBtn(e.target, async () => { await api('/api/owner/markups-bonus', { method: 'PUT', body: { mode, amount } }); toast('Bonus saved'); });
+  };
+  paint();
+}

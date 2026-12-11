@@ -784,3 +784,4 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 
 .pvt-head { padding: .45rem .6rem; border-radius: 10px; font-size: .92rem; }
 .pvt-head.ok { background: #e7f7ee; } .pvt-head.bad { background: #fdeeee; }
+.bonus-set { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .5rem 0; } .bonus-set select { width: auto; flex: 1; min-width: 10rem; }
