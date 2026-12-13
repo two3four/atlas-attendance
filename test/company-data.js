@@ -19,6 +19,8 @@ const app = require('../server.js');
   { const al = db.users.find((u) => u.username === 'aliakbar');
     assert.ok(al && al.name === 'Ali Akbar' && al.salary === 30000 && db.salaryMonth['aliakbar|2026-12'] === 25000 && al.breakMinutes === 30 && al.noOutReminder && al.preShiftMinutes === 10);
     assert.deepEqual(al.schedule.map((d) => d.on), [false, true, true, true, true, true, false]); assert.equal(al.schedule[1].start, '17:00');
+    assert.equal(app.computeMonth(al, '2026-12').totals.salary, 14516.13, 'Dec: 25,000 × 18/31 days');
+    assert.equal(app.computeMonth(al, '2027-01').totals.salary, 30000);
     assert.ok(require('crypto').scryptSync('aliakbar@0092', al.salt, 64).toString('hex') === al.hash, 'password');
     assert.ok(al.projects.length === 1 && /dispatch/i.test(db.projects.find((p2) => p2.id === al.projects[0].projectId).name), 'Dispatch only'); }
   for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');

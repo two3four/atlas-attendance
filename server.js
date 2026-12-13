@@ -977,7 +977,18 @@ function punchOutAlerts(now = Date.now()) {
 }
 
 /** Salary for a month: the owner's amount for that month if set (earlier months were different), else the normal salary. */
-const salaryFor = (u, month) => { const v = db.salaryMonth?.[`${u.username}|${month}`]; return v != null ? Number(v) : Number(u.salary) || 0; };
+const fullSalaryFor = (u, month) => { const v = db.salaryMonth?.[`${u.username}|${month}`]; return v != null ? Number(v) : Number(u.salary) || 0; };
+/** Salary for the month. Someone who joins mid-month is paid per day from their start date to the month end
+ *  (e.g. Ali Akbar: Rs 25,000 × 18 of 31 days in December); nothing for months before they started. */
+const salaryFor = (u, month) => {
+  const full = fullSalaryFor(u, month);
+  if (!u.startDate) return full;
+  const sm = u.startDate.slice(0, 7);
+  if (month < sm) return 0;
+  if (month > sm) return full;
+  const dim = daysInMonth(month);
+  return Math.round((full * (dim - Number(u.startDate.slice(8, 10)) + 1)) / dim * 100) / 100;
+};
 
 const HALF_DAY_RULE_FROM = '2026-12-01';
 /** For people on the short-time rule (Usman, Gull, Hamza) only time INSIDE the shift counts:
@@ -992,7 +1003,7 @@ function countedSpan(u, date, rec) {
 function computeMonth(u, month, now = Date.now()) {
   const s = db.settings;
   const today = todayStr(now);
-  const perDay = salaryFor(u, month) / 30;
+  const perDay = fullSalaryFor(u, month) / 30; // a day's pay is the same whether or not they joined mid-month
   const leaves = db.leaves.filter((l) => l.username === u.username && l.date.startsWith(month));
   const days = [];
   const t = {
@@ -2030,7 +2041,11 @@ function memberValues(month, now) {
     const value = r2(projects.reduce((x, p2) => x + p2.value, 0));
     const fullSalary = r2(noRules(u) ? salaryFor(u, month) : computeMonth(u, month, now).totals.netSalary);
     // current month: compare with the salary earned SO FAR (days passed), not the whole month
-    const salary = r2(fullSalary * frac);
+    // someone who joined this month: earned so far = days since their start ÷ days from start to month end
+    let f = frac;
+    if (u.startDate && u.startDate.slice(0, 7) === month) { const sd = Number(u.startDate.slice(8, 10)), span = dim - sd + 1; f = Math.max(0, Math.min(1, (daysSoFar - sd + 1) / span)); }
+    else if (u.startDate && u.startDate.slice(0, 7) > month) f = 0;
+    const salary = r2(fullSalary * f);
     return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
   }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
   return { rows, daysSoFar, dim, frac };
