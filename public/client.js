@@ -904,6 +904,7 @@ async function userToday(v) {
 
   v.innerHTML = `
     ${notice}
+    ${S.me.rulesNote ? `<div class="notice" style="margin-bottom:.6rem">📋 <b>Your rules:</b> ${esc(S.me.rulesNote)}</div>` : ''}
     <div class="card clock">
       <div class="time" id="clock">--:--</div>
       <div class="date" id="clockDate"></div>

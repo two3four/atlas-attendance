@@ -16,6 +16,11 @@ const app = require('../server.js');
     assert.deepEqual(mins, [420, 120, 120, 120, 120, 120, 720], 'Hamza: Sun 7 h, Mon–Fri 2 h, Sat 12 h'); }
   { const a5 = db.attendance['hamza|2026-12-05'], a6 = db.attendance['hamza|2026-12-06'];
     assert.equal((a5.out - a5.in) / 36e5, 12); assert.equal((a6.out - a6.in) / 36e5, 7); assert.equal(a5.override, 'present'); }
+  { const al = db.users.find((u) => u.username === 'aliakbar');
+    assert.ok(al && al.name === 'Ali Akbar' && al.salary === 30000 && db.salaryMonth['aliakbar|2026-12'] === 25000 && al.breakMinutes === 30 && al.noOutReminder && al.preShiftMinutes === 10);
+    assert.deepEqual(al.schedule.map((d) => d.on), [false, true, true, true, true, true, false]); assert.equal(al.schedule[1].start, '17:00');
+    assert.ok(require('crypto').scryptSync('aliakbar@0092', al.salt, 64).toString('hex') === al.hash, 'password');
+    assert.ok(al.projects.length === 1 && /dispatch/i.test(db.projects.find((p2) => p2.id === al.projects[0].projectId).name), 'Dispatch only'); }
   for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);

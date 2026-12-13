@@ -315,6 +315,22 @@ function migrate(state) {
     if (h && Array.isArray(h.schedule) && h.schedule[0]?.start === '17:00' && h.schedule[0]?.end === '23:59') h.schedule[0] = { ...h.schedule[0], end: '00:00' };
     state.hamzaSun7h = true;
   }
+  // Ali Akbar: Dispatch only, Mon–Fri 5 PM – 5 AM (12 h, 30 min dinner break), starts Mon 14 Dec 2026.
+  // December (internship) Rs 25,000; from January Rs 30,000. Reminder at 4:50 PM with his rules; no punch-out reminders.
+  if (!state.aliAkbar2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    if (!state.users.some((u) => u.username === 'aliakbar')) {
+      const disp = state.projects.find((x) => /dispatch/i.test(x.name || ''));
+      const weekdays = [false, true, true, true, true, true, false];
+      state.users.push({ username: 'aliakbar', name: 'Ali Akbar', role: 'user', salt: '388481bb4e45894e945c53b16228a873', hash: 'e0e0e850f054470cca084968eac5c3d7124d3c5cce63e202c95312d156e43a124ecc51300e16e7dfadcd460714100a4c88ba42fdafa5ddce7a83eeacab22749c',
+        schedule: weekdays.map((on) => ({ on, start: '17:00', end: '05:00' })), salary: 30000, active: true, startDate: '2026-12-14',
+        breakMinutes: 30, preShiftMinutes: 10, noOutReminder: true,
+        rulesNote: "Be at your desk by 4:50 PM. Shift 5:00 PM \u2013 5:00 AM (Mon\u2013Fri), with a 30 min dinner break. Punch in when you start and punch out when you finish.",
+        projects: disp ? [{ projectId: disp.id, dailyTarget: null, monthlyTarget: null, days: weekdays }] : [] });
+      state.salaryMonth = state.salaryMonth || {};
+      state.salaryMonth['aliakbar|2026-12'] = 25000;
+    }
+    state.aliAkbar2026 = true;
+  }
   // Hamza's last weekend (Sat 5 & Sun 6 Dec 2026) counted as full shifts, as the owner asked
   if (!state.hamzaWeekend0506 && process.env.SKIP_COMPANY_DATA !== '1' && state.users.some((u) => u.username === 'hamza')) {
     const tz = state.settings?.timezone || 'Asia/Karachi';
@@ -510,9 +526,9 @@ async function saveDb() {
   fs.renameSync(tmp, DB_FILE);
   return Promise.resolve();
 }
-const findUser = (u) => db.users.find((x) => x.username === String(u || '').toLowerCase().trim());
+const findUser = (u) => { const n = String(u || '').toLowerCase().trim(); return db.users.find((x) => x.username === n) || (/\s/.test(n) ? db.users.find((x) => x.username === n.replace(/\s+/g, '')) : undefined); };
 const publicUser = (u) => ({
-  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut,
+  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
   about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
@@ -905,7 +921,7 @@ function lateAlerts(now = Date.now()) {
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active || noRules(u)) continue;
     const date = shiftDateFor(u, now);
-    if (date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date)) continue;
+    if (date < db.settings.startDate || (u.startDate && date < u.startDate) || isOffDay(u, date) || onApprovedLeave(u, date)) continue;
     const rec = db.attendance[recKey(u.username, date)];
     if (rec?.in || rec?.override) continue;
     const { start, end } = shiftBounds(u, date);
@@ -946,7 +962,7 @@ const OUT_ALERT_MIN = 60;
 function punchOutAlerts(now = Date.now()) {
   const out = [];
   for (const u of db.users) {
-    if (u.role !== 'user' || !u.active || noRules(u)) continue;
+    if (u.role !== 'user' || !u.active || noRules(u) || u.noOutReminder) continue;
     for (const [k, r] of Object.entries(db.attendance)) {
       const [name, date] = k.split('|');
       if (name !== u.username || !r.in || r.out) continue;
@@ -999,7 +1015,7 @@ function computeMonth(u, month, now = Date.now()) {
       leave: leave ? { id: leave.id, status: leave.status, reason: leave.reason } : null,
       holiday: holidayName(date), shift: { ...daySched(u, date) }, lateMinutes: 0, workedMinutes: 0, deduction: 0,
     };
-    if (date < s.startDate || date > today) {
+    if (date < s.startDate || (u.startDate && date < u.startDate) || date > today) {
       day.status = date > today ? 'upcoming' : null;
       if (day.status) days.push(day);
       continue;
@@ -1007,7 +1023,7 @@ function computeMonth(u, month, now = Date.now()) {
     if (leave && leave.status === 'pending') t.pendingLeaves++;
     if (rec?.in && rec?.out) {
       const span = countedSpan(u, date, rec);
-      day.workedMinutes = Math.round((span.out - span.in) / 60000);
+      day.workedMinutes = Math.max(0, Math.round((span.out - span.in) / 60000) - (u.breakMinutes && span.out - span.in > u.breakMinutes * 120000 ? u.breakMinutes : 0)); // dinner break not counted
       if (span.extra) day.extraMinutes = span.extra; // time outside the shift – not counted
       t.workedMinutes += day.workedMinutes;
     }
@@ -1038,7 +1054,7 @@ function computeMonth(u, month, now = Date.now()) {
         if (rec?.in) {
           if (off) status = 'worked_off';
           // from 1 Dec 2026: worked less than half the shift (time inside the shift) = half day
-          else if (rec.out && date >= HALF_DAY_RULE_FROM && day.workedMinutes < shiftMinutes(daySched(u, date)) / 2) { status = 'halfday'; day.halfReason = 'less than half the shift'; }
+          else if (rec.out && date >= HALF_DAY_RULE_FROM && day.workedMinutes < (shiftMinutes(daySched(u, date)) - (u.breakMinutes || 0)) / 2) { status = 'halfday'; day.halfReason = 'less than half the shift'; }
           else if (day.lateMinutes > 0) status = 'late';
           else status = 'present';
         } else if (approved) {
@@ -1357,7 +1373,7 @@ function startingSoon(now = Date.now()) {
 /** Staff member is not to be disturbed that day: off day, holiday, approved leave, not started yet. */
 /** Attendance rules (punch in/out, late, absent, leave limits, salary cuts) switched off for this person? */
 const noRules = (u) => !!u?.noAttendance;
-const quietDay = (u, date) => noRules(u) || date < db.settings.startDate || isOffDay(u, date) || onApprovedLeave(u, date);
+const quietDay = (u, date) => noRules(u) || date < db.settings.startDate || (u.startDate && date < u.startDate) || isOffDay(u, date) || onApprovedLeave(u, date);
 
 /** Timed notifications. Called every few minutes by an outside timer (see Settings → Notifications). */
 /** Ongoing side deals ending soon: 15 days, 5 days and on the end date (owner only, from 9 am). */
@@ -1442,8 +1458,9 @@ async function runNotifications(now = Date.now()) {
     const rec = db.attendance[recKey(u.username, date)] || {};
     const id = `${u.username}|${date}`;
     const T = (ts) => fmtClock(ts);
-    if (!rec.in && now >= start - 15 * 60000 && now < start)
-      sent += await pushOnce(`pre|${id}`, [u.username], { title: 'Shift starts soon', body: `Your shift starts at ${T(start)}. Remember to punch in.`, tag: `pre-${date}`, url: '/' }, now);
+    const preMin = u.preShiftMinutes ?? 15;
+    if (!rec.in && now >= start - preMin * 60000 && now < start)
+      sent += await pushOnce(`pre|${id}`, [u.username], { title: u.rulesNote ? `Be at your desk now – shift starts ${T(start)}` : 'Shift starts soon', body: u.rulesNote || `Your shift starts at ${T(start)}. Remember to punch in.`, tag: `pre-${date}`, url: '/' }, now);
     if (!rec.in && !rec.override && now >= start + (s.alertAfterMinutes ?? 30) * 60000 && now < end)
       sent += await pushOnce(`late|${id}`, [u.username], { title: "You haven't punched in", body: `Your shift started at ${T(start)}. Please punch in now.`, tag: `late-${date}`, url: '/' }, now);
     if (rec.in && !rec.out && now < end && s.hourlyReminder !== false) {
@@ -1454,7 +1471,7 @@ async function runNotifications(now = Date.now()) {
         sent += await pushOnce(`hour|${id}|${hour}`, [u.username], { title: `${hour}h into your shift`, body, tag: 'hourly', url: '/' }, now);
       }
     }
-    if (rec.in && !rec.out && now > end) {
+    if (rec.in && !rec.out && now > end && !u.noOutReminder) {
       const q = Math.floor((now - end) / (15 * 60000));
       if (q <= 8) sent += await pushOnce(`out|${id}|${q}`, [u.username], { title: 'Your shift has ended', body: `Shift ended at ${T(end)}. Please punch out.`, tag: `out-${date}`, url: '/' }, now);
     }
@@ -1656,11 +1673,12 @@ function autoShiftHours(u, date) {
   const today = userAssignments(u).filter((a) => worksOnProject(u, a, date));
   if (today.length !== 1) return null;
   const pr = projectById(today[0].projectId);
-  if (pr?.billing !== 'hour' || autoRuleFor(pr.id)) return null; // projects with a fixed weekly rule (Dispatch) use the rule
+  if (pr?.billing !== 'hour' || autoRuleFor(pr.id)?.split?.[u.username] != null) return null; // people on a fixed weekly rule (Dispatch weekends) use the rule
   const k = workKey(u.username, pr.id, date);
   if (db.hours[k] != null && !db.hoursAuto?.[k]) return null; // typed by the admin: leave it
   const sp = countedSpan(u, date, rec);
-  const h = Math.min(24, Math.round(((sp.out - sp.in) / 3600000) * 4) / 4); // to the quarter hour
+  const brk = u.breakMinutes && sp.out - sp.in > u.breakMinutes * 120000 ? u.breakMinutes * 60000 : 0; // dinner break not counted
+  const h = Math.min(24, Math.round(((sp.out - sp.in - brk) / 3600000) * 4) / 4); // to the quarter hour
   db.hours[k] = h;
   if (!db.hoursAuto) db.hoursAuto = {};
   db.hoursAuto[k] = true;
