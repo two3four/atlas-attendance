@@ -963,6 +963,7 @@ function punchOutAlerts(now = Date.now()) {
 /** Salary for a month: the owner's amount for that month if set (earlier months were different), else the normal salary. */
 const salaryFor = (u, month) => { const v = db.salaryMonth?.[`${u.username}|${month}`]; return v != null ? Number(v) : Number(u.salary) || 0; };
 
+const HALF_DAY_RULE_FROM = '2026-12-01';
 /** For people on the short-time rule (Usman, Gull, Hamza) only time INSIDE the shift counts:
  *  punching in early or out late adds nothing. Others: the full punch time. */
 function countedSpan(u, date, rec) {
@@ -1036,6 +1037,8 @@ function computeMonth(u, month, now = Date.now()) {
       default:
         if (rec?.in) {
           if (off) status = 'worked_off';
+          // from 1 Dec 2026: worked less than half the shift (time inside the shift) = half day
+          else if (rec.out && date >= HALF_DAY_RULE_FROM && day.workedMinutes < shiftMinutes(daySched(u, date)) / 2) { status = 'halfday'; day.halfReason = 'less than half the shift'; }
           else if (day.lateMinutes > 0) status = 'late';
           else status = 'present';
         } else if (approved) {
@@ -1053,7 +1056,7 @@ function computeMonth(u, month, now = Date.now()) {
       case 'present': case 'worked_off': t.present++; break;
       case 'late': t.present++; break;
       case 'late_half': t.present++; t.lateHalfDays++; t.halfDays++; day.deduction = perDay / 2; break;
-      case 'halfday': t.present++; t.halfDays++; day.deduction = perDay / 2; break;
+      case 'halfday': t.present++; t.halfDays++; day.deduction = perDay / 2; break; // short-time people: replaced below by the actual time missed
       case 'leave_paid': t.paidLeaves++; break;
       case 'leave_unpaid': t.unpaidLeaves++; t.absents++; day.deduction = perDay; break;
       case 'absent': t.absents++; day.deduction = perDay; break;
@@ -1062,7 +1065,7 @@ function computeMonth(u, month, now = Date.now()) {
     }
     // short time cut at the hourly rate (monthly salary ÷ the month's shift hours): minutes late in + minutes early out.
     // Not on half days (already cut), off days, or when there is no punch out. Staying later is not paid extra.
-    if (u.minuteCut && rec?.in && rec?.out && (status === 'present' || status === 'late')) {
+    if (u.minuteCut && rec?.in && rec?.out && (status === 'present' || status === 'late' || (status === 'halfday' && day.halfReason))) {
       const { start, end } = shiftBounds(u, date);
       const early = Math.max(0, Math.floor((end - rec.out) / 60000));
       day.earlyMinutes = early > s.graceMinutes ? early : 0;
@@ -1071,7 +1074,8 @@ function computeMonth(u, month, now = Date.now()) {
         const shiftMin = Math.max(1, (end - start) / 60000);
         day.shortMinutes = short;
         day.minuteCut = perMinute * Math.min(short, shiftMin); // never more than that day's shift
-        day.deduction += day.minuteCut;
+        if (status === 'halfday') { day.minuteCut = Math.max(day.minuteCut, (perMinute * shiftMin) / 2); day.deduction = day.minuteCut; } // at least half the day's pay
+        else day.deduction += day.minuteCut;
         t.shortMinutes += short; t.earlyMinutes += day.earlyMinutes; t.minuteCut += day.minuteCut;
       }
     }

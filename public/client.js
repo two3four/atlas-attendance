@@ -1027,7 +1027,7 @@ function dayRows(days, { admin = false } = {}) {
     <div class="day">
       <div style="min-width:0">
         <div class="d">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="small muted">· ${esc(d.holiday)}</span>` : ''}</div>
-        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${d.extraMinutes ? ` · <span class="muted">+${dur(d.extraMinutes)} outside shift, not counted</span>` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}</div>
+        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${d.extraMinutes ? ` · <span class="muted">+${dur(d.extraMinutes)} outside shift, not counted</span>` : ''}${d.halfReason ? ` · <span class="bad-t">half day: worked less than half the shift</span>` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}</div>
         ${d.leave ? `<div class="t">Leave ${esc(d.leave.status)}: ${esc(d.leave.reason)}</div>` : ''}
         ${d.note ? `<div class="t">📝 ${esc(d.note)}</div>` : ''}
         ${(d.work || []).filter((w) => w.done !== null || w.target || w.hours).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}${w.hours ? ` · ${fmtHM(w.hours)} h` : ''}</div>`).join('')}
