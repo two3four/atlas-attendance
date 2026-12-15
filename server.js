@@ -3557,7 +3557,7 @@ async function api(req, res, url, body) {
         const sd = shiftDateFor(u, now);
         const rec = db.attendance[recKey(u.username, sd)] || null;
         // one entry per day for the "at a glance" strip
-        const strip = r.days.map((d) => ({ n: Number(d.date.slice(8)), s: d.status, in: d.in || null, out: d.out || null, late: d.lateMinutes || 0, early: d.earlyMinutes || 0, short: d.shortMinutes || 0, half: d.halfReason || null, leave: d.leave?.reason || null, cut: moneyVisible ? round2(d.deduction || 0) : null }));
+        const strip = r.days.map((d) => ({ n: Number(d.date.slice(8)), s: d.status, in: d.in || null, out: d.out || null, late: d.lateMinutes || 0, early: d.earlyMinutes || 0, short: d.shortMinutes || 0, half: d.halfReason || null, leave: d.leave?.reason || null }));
         hideMonth(r);
         return { strip, user: r.user, totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd), startTs: shiftBounds(u, sd).start, endTs: shiftBounds(u, sd).end, onLeave: onApprovedLeave(u, sd), next: nextShift(u, now) } };
       });
