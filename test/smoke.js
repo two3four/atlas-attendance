@@ -301,7 +301,7 @@ const app = require('../server.js');
   {
     const tz2 = db.settings.timezone; const g = db.users.find((x) => x.username === 'gull');
     g.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '09:00', end: '18:00' }));
-    const d = '2026-12-15'; const T = (t) => app.zonedToUtc(d, t, tz2);
+    const d = '2030-01-15'; const T = (t) => app.zonedToUtc(d, t, tz2);
     db.settings.startDate = '2026-12-01';
     delete db.attendance['gull|' + d];
     const names = (ts) => app.lateAlerts(ts).map((x) => x.username);
@@ -319,7 +319,7 @@ const app = require('../server.js');
   }
   // Forgot to punch out: alert 60 min after shift end, admin sets punch-out to shift end
   {
-    const tz2 = db.settings.timezone; const d = '2026-12-16'; const T = (t) => app.zonedToUtc(d, t, tz2);
+    const tz2 = db.settings.timezone; const d = '2030-01-16'; const T = (t) => app.zonedToUtc(d, t, tz2);
     db.attendance['gull|' + d] = { in: T('09:02'), out: null };
     assert.ok(!app.punchOutAlerts(T('18:30')).some((x) => x.username === 'gull'), 'not yet 60 min after end');
     assert.ok(app.punchOutAlerts(T('19:05')).some((x) => x.username === 'gull'), 'alert 60+ min after shift end');
@@ -329,7 +329,7 @@ const app = require('../server.js');
   }
   // Work-update reminder for admin: someone on shift and no update for 60 min
   {
-    const tz2 = db.settings.timezone; const d = '2026-12-17'; const T = (t) => app.zonedToUtc(d, t, tz2);
+    const tz2 = db.settings.timezone; const d = '2030-01-17'; const T = (t) => app.zonedToUtc(d, t, tz2);
     const g = db.users.find((x) => x.username === 'gull');
     db.attendance['gull|' + d] = { in: T('09:00'), out: null };
     assert.equal(app.workReminder(T('09:30')), null, 'shift just started');

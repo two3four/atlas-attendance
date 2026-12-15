@@ -23,6 +23,11 @@ const app = require('../server.js');
     assert.equal(app.computeMonth(al, '2027-01').totals.salary, 30000);
     assert.ok(require('crypto').scryptSync('aliakbar@0092', al.salt, 64).toString('hex') === al.hash, 'password');
     assert.ok(al.projects.length === 1 && /dispatch/i.test(db.projects.find((p2) => p2.id === al.projects[0].projectId).name), 'Dispatch only'); }
+  { const ro = db.projects.find((p2) => p2.id === 'rosor');
+    assert.equal(app.hourRateOn(ro, '2026-12-13'), 2430); assert.equal(app.hourRateOn(ro, '2026-12-14'), 2916); assert.equal(app.hourRateOn(ro, '2027-01-05'), 2916);
+    db.hours['zubair|rosor|2026-12-13'] = 2; db.hours['zubair|rosor|2026-12-14'] = 3;
+    assert.equal(app.hourIncome(ro, ['zubair'], '2026-12'), 2 * 2430 + 3 * 2916, 'each day at its own rate');
+    delete db.hours['zubair|rosor|2026-12-13']; delete db.hours['zubair|rosor|2026-12-14']; }
   for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);

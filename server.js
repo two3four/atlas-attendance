@@ -341,6 +341,12 @@ function migrate(state) {
     }
     state.hamzaWeekend0506 = true;
   }
+  // Rosor: Rs 2,916 an hour from 14 Dec 2026 (Rs 2,430 before)
+  if (!state.rosor2916 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const r = state.projects.find((x) => x.id === 'rosor');
+    if (r) { r.pastRates = [{ before: '2026-12-14', incomePerHour: r.incomePerHour || 2430 }, ...(r.pastRates || [])]; r.incomePerHour = 2916; }
+    state.rosor2916 = true;
+  }
   // Usman, Gull, Hamza: short time (late in / early out) is cut at their hourly rate
   if (!state.minuteCut2026 && process.env.SKIP_COMPANY_DATA !== '1') {
     for (const un of ['usman', 'gull', 'hamza']) { const u = state.users.find((x) => x.username === un); if (u) u.minuteCut = true; }
@@ -1271,6 +1277,21 @@ function expenseSummary(month, now = Date.now()) {
   };
 }
 /** Project income for a month (owner only): credited work x income per unit + fixed monthly income. */
+/** Client rate per hour on a date: pr.incomePerHour is the current rate; pr.pastRates lists older ones
+ *  ({ before: 'YYYY-MM-DD', incomePerHour }) – the rate that applied before that date. */
+function hourRateOn(pr, date) {
+  const past = (pr.pastRates || []).filter((x) => date < x.before).sort((a, b) => a.before.localeCompare(b.before));
+  return past.length ? past[0].incomePerHour : pr.incomePerHour || 0;
+}
+/** Hours × the rate of each day, for some people on a project in a month. */
+function hourIncome(pr, usernames, month) {
+  let v = 0;
+  for (let i = 1; i <= daysInMonth(month); i++) {
+    const d = `${month}-${pad(i)}`, rate = hourRateOn(pr, d);
+    for (const un of usernames) v += (db.hours[workKey(un, pr.id, d)] || 0) * rate;
+  }
+  return v;
+}
 function projectRevenue(pr, month) {
   let units = 0, hours = 0;
   for (const u of projectMembers(pr.id)) { const w = workForMonth(u, month).find((x) => x.projectId === pr.id); units += w?.done || 0; hours += w?.hours || 0; }
@@ -1278,7 +1299,9 @@ function projectRevenue(pr, month) {
   // whole-month figures entered by the owner (e.g. months before the portal) are added on top
   const mf = db.monthFigures[month]?.projects?.[pr.id];
   if (mf) { units += Number(mf.units) || 0; hours += Number(mf.hours) || 0; }
-  const variable = pr.billing === 'hour' ? hours * (pr.incomePerHour || 0) : units * (pr.incomePerUnit || 0);
+  const variable = pr.billing === 'hour'
+    ? (pr.pastRates?.length ? hourIncome(pr, projectMembers(pr.id).map((u) => u.username), month) + (Number(mf?.hours) || 0) * hourRateOn(pr, `${month}-${pad(daysInMonth(month))}`) : hours * (pr.incomePerHour || 0))
+    : units * (pr.incomePerUnit || 0);
   // fixed monthly income (e.g. Dispatch 40k) only counts once the owner ticks it as received (months before Dec 2026: counted)
   const fixed = pr.monthlyIncome || 0;
   const rec = db.fixedReceived?.[`${pr.id}|${month}`];
@@ -2033,8 +2056,10 @@ function memberValues(month, now) {
       const perHour = pr.billing === 'hour';
       const qty = perHour ? hours : units; if (!qty) return;
       // a fixed-income project (e.g. Dispatch 40k/month) can still value each hour for the board (valuePerHour)
-      const rate = perHour ? pr.valuePerHour || pr.incomePerHour || 0 : pr.incomePerUnit || 0;
-      projects.push({ id: pr.id, name: pr.name, perHour, qty: Math.round(qty * (perHour ? 60 : 100)) / (perHour ? 60 : 100), unit: perHour ? 'h' : pr.unit, rate, value: r2(qty * rate), note });
+      let rate = perHour ? pr.valuePerHour || pr.incomePerHour || 0 : pr.incomePerUnit || 0;
+      let value = qty * rate;
+      if (perHour && !pr.valuePerHour && pr.pastRates?.length) { value = hourIncome(pr, [u.username], month); rate = qty ? Math.round(value / qty) : rate; } // rate changed this month: each day at its own rate
+      projects.push({ id: pr.id, name: pr.name, perHour, qty: Math.round(qty * (perHour ? 60 : 100)) / (perHour ? 60 : 100), unit: perHour ? 'h' : pr.unit, rate, value: r2(value), note });
     };
     for (const w of workForMonth(u, month)) { const pr = projectById(w.projectId); if (pr) add(pr, w.done, w.hours); }
     if (u.username === adminAs) for (const pr of db.projects) { const v = adminMonthDone(pr.id, month); if (v) add(pr, v, 0, 'admin work'); }
@@ -3976,7 +4001,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
