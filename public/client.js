@@ -1021,6 +1021,25 @@ async function userLeave(v) {
   }));
 }
 
+/* ---------- attendance at a glance: one row per person, a square per day, counts and salary cut ---------- */
+const GL = { present: ['g-ok', 'Present'], worked_off: ['g-ok', 'Worked (off day)'], late: ['g-late', 'Late'], late_half: ['g-half', 'Late – half day'], halfday: ['g-half', 'Half day'],
+  leave_paid: ['g-leave', 'Paid leave'], leave_unpaid: ['g-unpaid', 'Unpaid leave'], absent: ['g-abs', 'Absent'], off: ['g-off', 'Off'], pending: ['g-pend', 'Today'], upcoming: ['g-up', ''], free: ['g-off', 'No rules'] };
+function glanceHTML(r, mv) {
+  const rows = r.staff.filter((s) => !s.user.noAttendance && s.user.active !== false && s.strip?.length);
+  if (!rows.length) return '';
+  const T = (ts) => (ts ? fmtTime(ts) : '');
+  return `<div class="card glance"><div class="row between"><h2 style="margin:0">📋 Attendance at a glance</h2><span class="small muted">${esc(fmtMonth(r.month))}</span></div>
+    <div class="g-legend small">${[['g-ok', 'Present'], ['g-late', 'Late'], ['g-half', 'Half day'], ['g-leave', 'Leave'], ['g-abs', 'Absent'], ['g-off', 'Off']].map(([c, l]) => `<span><i class="${c}"></i>${l}</span>`).join('')}</div>
+    ${rows.map((s) => { const t = s.totals; const cutTotal = mv ? s.strip.reduce((a, d) => a + (d.cut || 0), 0) : null;
+      return `<div class="g-row">
+        <div class="row between"><button type="button" class="link-btn" data-open="${esc(s.user.username)}"><b>${esc(s.user.name)}</b></button>
+          ${mv ? `<span class="${cutTotal ? 'bad-t' : 'ok-t'}"><b>${cutTotal ? '−' + money(cutTotal) : 'No cut'}</b></span>` : ''}</div>
+        <div class="g-strip">${s.strip.map((d) => { const [c, l] = GL[d.s] || ['g-up', d.s || '']; const tip = [`${d.n} ${l}`, d.in ? `${T(d.in)}–${T(d.out) || '…'}` : '', d.late ? `late ${d.late}m` : '', d.early ? `left ${d.early}m early` : '', d.half ? 'worked < half shift' : '', d.leave ? `leave: ${d.leave}` : '', d.cut ? `cut ${money(d.cut)}` : ''].filter(Boolean).join(' · ');
+          return `<i class="${c}${d.short && c === 'g-ok' ? ' g-short' : ''}" data-tip="${esc(tip)}" title="${esc(tip)}">${d.n}</i>`; }).join('')}</div>
+        <div class="g-counts small"><span>✅ <b>${t.present}</b> present</span><span>⏰ <b>${t.lates}</b> late</span><span>½ <b>${t.halfDays}</b> half</span><span>🏖 <b>${t.paidLeaves + t.unpaidLeaves}</b> leave${t.unpaidLeaves ? ` (${t.unpaidLeaves} unpaid)` : ''}</span><span>❌ <b>${t.absents - t.unpaidLeaves}</b> absent</span>${t.shortMinutes ? `<span>⏳ <b>${dur(t.shortMinutes)}</b> short</span>` : ''}</div>
+      </div>`; }).join('')}
+    <div class="small muted" style="margin-top:.4rem">Tap a day for details. A dot on a green day = came late / left early (cut by the minute).</div></div>`;
+}
 function dayRows(days, { admin = false } = {}) {
   const shown = days.filter((d) => d.status !== 'upcoming').reverse();
   if (!shown.length) return '<p class="muted">No days recorded in this month yet.</p>';
@@ -1159,6 +1178,7 @@ async function adminDashboard(v) {
       ${moneyBar(mv)}
       <div class="row" style="margin-top:.75rem"><a class="btn secondary sm" href="/api/admin/export?month=${esc(S.month)}">⬇ Download monthly report (CSV)</a></div>
     </div>
+    ${glanceHTML(r, mv)}
     <div class="grid staff">${r.staff.map((s) => {
       const t = s.totals;
       let today = pill('off', 'Not punched in');
@@ -1190,6 +1210,7 @@ async function adminDashboard(v) {
   bindMonthPicker(v, renderView);
   v.querySelector('#goLeaves')?.addEventListener('click', () => { S.tab = 'leaves'; renderShell(); });
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'staff'; S.staffUser = b.dataset.open; renderShell(); });
+  v.querySelectorAll('.g-strip [data-tip]').forEach((i) => i.onclick = () => toast(i.dataset.tip));
   if (isCur) appendTeamBoard(v);
   window.ownerExtras?.home?.(v);
 }
