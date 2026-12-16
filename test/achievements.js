@@ -266,6 +266,14 @@ const app = require('../server.js');
     if (keepA) db.attendance['gull|' + d] = keepA; else delete db.attendance['gull|' + d];
     Object.keys(u).forEach((k) => delete u[k]); Object.assign(u, keepU); Object.assign(db.settings, keepS);
   }
+  // salary raise after 30 days: waits for owner/admin approval
+  { const z = db.users.find((u) => u.username === 'usman'); const keep = JSON.parse(JSON.stringify(z));
+    z.salary = 20000; z.pendingRaise = { salary: 24000, from: today };
+    const ov = (await call('admin', 'GET', '/api/admin/overview')).d; assert.ok(ov.raises.some((x) => x.username === 'usman'), 'shown when due');
+    assert.equal((await call('usman', 'POST', '/api/admin/raise', { username: 'usman', action: 'approve' })).status, 403, 'staff cannot approve');
+    assert.equal((await call('admin', 'POST', '/api/admin/raise', { username: 'usman', action: 'approve' })).status, 200);
+    assert.equal(z.salary, 24000); assert.ok(!z.pendingRaise); assert.equal(z.pastSalaries.at(-1).before, today);
+    Object.keys(z).forEach((k) => delete z[k]); Object.assign(z, keep); }
   // markups forecast & bonus: owner only
   assert.equal((await call('admin', 'GET', '/api/owner/markups-forecast')).status, 403);
   { const fc = (await call('sidd', 'GET', '/api/owner/markups-forecast')).d; if (fc) { assert.ok(Array.isArray(fc.people)); for (const x of fc.people) assert.ok(x.projected >= x.done); }

@@ -331,6 +331,18 @@ function migrate(state) {
     }
     state.aliAkbar2026 = true;
   }
+  // Ali Akbar: Rs 25,000 from his first day; after 30 days Rs 30,000 – only once the owner or admin approves it
+  if (!state.aliRaise2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const al = state.users.find((u) => u.username === 'aliakbar');
+    if (al) {
+      al.salary = 25000;
+      if (state.salaryMonth) delete state.salaryMonth['aliakbar|2026-12'];
+      const sd = al.startDate || '2026-12-14';
+      const due = new Date(Date.parse(sd + 'T12:00:00Z') + 30 * 864e5).toISOString().slice(0, 10);
+      al.pendingRaise = { salary: 30000, from: due, reason: '30 days completed' };
+    }
+    state.aliRaise2026 = true;
+  }
   // Hamza's last weekend (Sat 5 & Sun 6 Dec 2026) counted as full shifts, as the owner asked
   if (!state.hamzaWeekend0506 && process.env.SKIP_COMPANY_DATA !== '1' && state.users.some((u) => u.username === 'hamza')) {
     const tz = state.settings?.timezone || 'Asia/Karachi';
@@ -983,7 +995,21 @@ function punchOutAlerts(now = Date.now()) {
 }
 
 /** Salary for a month: the owner's amount for that month if set (earlier months were different), else the normal salary. */
-const fullSalaryFor = (u, month) => { const v = db.salaryMonth?.[`${u.username}|${month}`]; return v != null ? Number(v) : Number(u.salary) || 0; };
+/** Monthly salary in effect on a date: u.salary now, u.pastSalaries lists earlier ones ({ before, salary }). */
+function salaryOn(u, date) {
+  const past = (u.pastSalaries || []).filter((x) => date < x.before).sort((a, b) => a.before.localeCompare(b.before));
+  return past.length ? Number(past[0].salary) || 0 : Number(u.salary) || 0;
+}
+/** The month's full salary: the owner's amount for that month if set; if the salary changed during the month,
+ *  each day counts at the salary of that day. */
+const fullSalaryFor = (u, month) => {
+  const v = db.salaryMonth?.[`${u.username}|${month}`];
+  if (v != null) return Number(v);
+  if (!u.pastSalaries?.length) return Number(u.salary) || 0;
+  const dim = daysInMonth(month); let sum = 0;
+  for (let i = 1; i <= dim; i++) sum += salaryOn(u, `${month}-${pad(i)}`);
+  return Math.round((sum / dim) * 100) / 100;
+};
 /** Salary for the month. Someone who joins mid-month is paid per day from their start date to the month end
  *  (e.g. Ali Akbar: Rs 25,000 × 18 of 31 days in December); nothing for months before they started. */
 const salaryFor = (u, month) => {
@@ -993,8 +1019,15 @@ const salaryFor = (u, month) => {
   if (month < sm) return 0;
   if (month > sm) return full;
   const dim = daysInMonth(month);
+  if (u.pastSalaries?.length && db.salaryMonth?.[`${u.username}|${month}`] == null) {
+    let sum = 0; for (let i = Number(u.startDate.slice(8, 10)); i <= dim; i++) sum += salaryOn(u, `${month}-${pad(i)}`);
+    return Math.round((sum / dim) * 100) / 100;
+  }
   return Math.round((full * (dim - Number(u.startDate.slice(8, 10)) + 1)) / dim * 100) / 100;
 };
+/** Salary raises waiting for the owner/admin (due date reached). */
+const dueRaises = (now = Date.now()) => db.users.filter((u) => u.active !== false && u.pendingRaise && todayStr(now) >= u.pendingRaise.from)
+  .map((u) => ({ username: u.username, name: u.name, salary: u.pendingRaise.salary, from: u.pendingRaise.from, current: Number(u.salary) || 0, reason: u.pendingRaise.reason || '' }));
 
 const HALF_DAY_RULE_FROM = '2026-12-01';
 /** For people on the short-time rule (Usman, Gull, Hamza) only time INSIDE the shift counts:
@@ -1512,6 +1545,8 @@ async function runNotifications(now = Date.now()) {
   }
   // admin
   const admins = adminNames();
+  for (const r of dueRaises(now))
+    sent += await pushOnce(`raise|${r.username}|${r.from}`, [...new Set([...admins, ...db.users.filter((u) => u.role === 'owner').map((u) => u.username)])], { title: `${r.name}: 30 days completed`, body: `Approve his new salary (from ${r.from})? Open the dashboard.`, tag: `raise-${r.username}`, url: '/' }, now);
   for (const a of startingSoon(now))
     sent += await pushOnce(`apre|${a.username}|${a.date}|${a.snoozeUntil}`, admins, { title: a.minutes > 0 ? `${a.name}'s shift starts in ${a.minutes} min` : `${a.name}'s shift has started`, body: `Shift ${a.minutes > 0 ? 'starts' : 'started'} at ${fmtClock(a.start)}. Not punched in yet. Open to mark reminded / on leave.`, tag: `apre-${a.username}`, url: '/' }, now);
   for (const a of lateAlerts(now))
@@ -3551,6 +3586,20 @@ async function api(req, res, url, body) {
       return r;
     };
 
+    if (p === '/api/admin/raise' && m === 'POST') {
+      const u = findUser(body.username);
+      if (!u?.pendingRaise) bad('No raise waiting for approval');
+      if (todayStr(now) < u.pendingRaise.from) bad('Not due yet');
+      if (body.action === 'approve') {
+        const r = u.pendingRaise;
+        u.pastSalaries = [...(u.pastSalaries || []), { before: r.from, salary: Number(u.salary) || 0 }];
+        u.salary = r.salary; u.raiseApproved = { by: me.username, at: now, from: r.from, salary: r.salary };
+        delete u.pendingRaise;
+      } else if (body.action === 'later') {
+        u.pendingRaise.snoozeUntil = now + 24 * 3600000;
+      } else bad('Bad action');
+      await saveDb(); return send(res, 200, { ok: true });
+    }
     if (p === '/api/admin/overview' && m === 'GET') {
       const staff = db.users.filter((u) => u.role === 'user').map((u) => {
         const r = computeMonth(u, month, now);
@@ -3561,7 +3610,8 @@ async function api(req, res, url, body) {
         hideMonth(r);
         return { strip, user: r.user, totals: r.totals, perDay: r.perDay, work: r.work, today: { date: sd, in: rec?.in || null, out: rec?.out || null, offDay: isOffDay(u, sd), shift: daySched(u, sd), startTs: shiftBounds(u, sd).start, endTs: shiftBounds(u, sd).end, onLeave: onApprovedLeave(u, sd), next: nextShift(u, now) } };
       });
-      return send(res, 200, { month, today: todayStr(now), serverTime: now, staff, moneyVisible, salaryUntil: moneyVisible ? sess.salaryUntil : null, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
+      const raises = dueRaises(now).filter((x) => !(findUser(x.username).pendingRaise.snoozeUntil > now)).map((x) => (moneyVisible ? x : { ...x, salary: null, current: null }));
+      return send(res, 200, { raises, month, today: todayStr(now), serverTime: now, staff, moneyVisible, salaryUntil: moneyVisible ? sess.salaryUntil : null, pendingLeaves: db.leaves.filter((l) => l.status === 'pending').length });
     }
     const um = p.match(/^\/api\/admin\/users\/([a-z0-9._-]+)(\/month)?$/);
     if (um) {

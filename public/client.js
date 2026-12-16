@@ -1177,6 +1177,9 @@ async function adminDashboard(v) {
       ${moneyBar(mv)}
       <div class="row" style="margin-top:.75rem"><a class="btn secondary sm" href="/api/admin/export?month=${esc(S.month)}">⬇ Download monthly report (CSV)</a></div>
     </div>
+    ${(r.raises || []).map((x) => `<div class="card notice ok raise-card"><b>🎉 ${esc(x.name)} has completed 30 days</b>
+      <div class="small" style="margin:.25rem 0 .5rem">${x.salary ? `New salary <b>${money(x.salary)}</b> (now ${money(x.current)})` : 'His salary raise'} from <b>${esc(fmtDate(x.from))}</b> – starts only after you approve.</div>
+      <div class="row" style="gap:.5rem"><button class="sm" data-raise="${esc(x.username)}" data-act="approve">✅ Approve</button><button class="ghost sm" data-raise="${esc(x.username)}" data-act="later">Later</button></div></div>`).join('')}
     ${glanceHTML(r)}
     <div class="grid staff">${r.staff.map((s) => {
       const t = s.totals;
@@ -1210,6 +1213,10 @@ async function adminDashboard(v) {
   v.querySelector('#goLeaves')?.addEventListener('click', () => { S.tab = 'leaves'; renderShell(); });
   v.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'staff'; S.staffUser = b.dataset.open; renderShell(); });
   v.querySelectorAll('.g-strip [data-tip]').forEach((i) => i.onclick = () => toast(i.dataset.tip));
+  v.querySelectorAll('[data-raise]').forEach((b) => b.onclick = () => {
+    if (b.dataset.act === 'approve' && !confirm('Approve the new salary?')) return;
+    withBtn(b, async () => { await api('/api/admin/raise', { method: 'POST', body: { username: b.dataset.raise, action: b.dataset.act } }); toast(b.dataset.act === 'approve' ? 'New salary approved ✅' : 'Reminder tomorrow'); renderView(); });
+  });
   if (isCur) appendTeamBoard(v);
   window.ownerExtras?.home?.(v);
 }
