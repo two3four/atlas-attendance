@@ -1310,6 +1310,19 @@ function expenseSummary(month, now = Date.now()) {
   };
 }
 /** Project income for a month (owner only): credited work x income per unit + fixed monthly income. */
+/** Work week for a per-hour project: Rosor's week starts on Sunday, others (Samih, Baba Gutter) on Monday. */
+const weekStartOf = (pr) => (pr.weekStart != null ? pr.weekStart : pr.id === 'rosor' ? 0 : 1);
+function weekRange(pr, date) {
+  const back = (weekday(date) - weekStartOf(pr) + 7) % 7;
+  const from = addDays(date, -back);
+  return { from, to: addDays(from, 6) };
+}
+/** Hours in the current work week, up to and including `date`. */
+function weekHoursFor(username, pr, date) {
+  const { from } = weekRange(pr, date);
+  let h = 0; for (let d = from; d <= date; d = addDays(d, 1)) h += db.hours[workKey(username, pr.id, d)] || 0;
+  return Math.round(h * 100) / 100;
+}
 /** Client rate per hour on a date: pr.incomePerHour is the current rate; pr.pastRates lists older ones
  *  ({ before: 'YYYY-MM-DD', incomePerHour }) – the rate that applied before that date. */
 function hourRateOn(pr, date) {
@@ -3754,7 +3767,7 @@ async function api(req, res, url, body) {
           return {
             username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), pace: teamPlan(pr.id, date <= todayStr(now) ? date : todayStr(now)).factor?.[u.username] ?? 1, custom: a.dailyTarget != null,
             leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
-            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, hours: db.hours[workKey(u.username, pr.id, date)] ?? null, monthHours: mw.hours, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
+            done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, hours: db.hours[workKey(u.username, pr.id, date)] ?? null, monthHours: mw.hours, weekHours: pr.billing === 'hour' ? weekHoursFor(u.username, pr, date) : null, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
             monthDone: mw.done, monthTarget: mw.target,
           };
         });
@@ -3767,7 +3780,7 @@ async function api(req, res, url, body) {
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
           teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
-          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour', autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, monthlyHours: r0.monthlyHours || null, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour', week: pr.billing === 'hour' ? { ...weekRange(pr, date), startDay: weekStartOf(pr) } : null, autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, monthlyHours: r0.monthlyHours || null, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
         };
       });
       return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });
@@ -4053,7 +4066,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

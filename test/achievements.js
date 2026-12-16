@@ -274,6 +274,11 @@ const app = require('../server.js');
     assert.equal((await call('admin', 'POST', '/api/admin/raise', { username: 'usman', action: 'approve' })).status, 200);
     assert.equal(z.salary, 24000); assert.ok(!z.pendingRaise); assert.equal(z.pastSalaries.at(-1).before, today);
     Object.keys(z).forEach((k) => delete z[k]); Object.assign(z, keep); }
+  // work week: Rosor from Sunday, others from Monday
+  { const ro = { id: 'rosor' }, sa = { id: 'samih' };
+    assert.equal(app.weekRange(ro, '2026-12-16').from, '2026-12-13', 'Rosor week starts Sunday'); // Wed 16 Dec
+    assert.equal(app.weekRange(sa, '2026-12-16').from, '2026-12-14', 'Samih week starts Monday');
+    assert.equal(app.weekRange(sa, '2026-12-13').from, '2026-12-07', 'Sunday belongs to the week that began Monday before'); }
   // markups forecast & bonus: owner only
   assert.equal((await call('admin', 'GET', '/api/owner/markups-forecast')).status, 403);
   { const fc = (await call('sidd', 'GET', '/api/owner/markups-forecast')).d; if (fc) { assert.ok(Array.isArray(fc.people)); for (const x of fc.people) assert.ok(x.projected >= x.done); }
