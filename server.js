@@ -486,10 +486,10 @@ const MOVE_TABLES = [
   ['state_backups', 'day', 3], ['chat_messages', 'id', 25], ['chat_receipts', 'username, group_id, kind, at', 1000],
   ['presence', 'username', 1000], ['notif_log', 'id', 500], ['avatars', 'username', 10], ['app_state', 'id', 1],
 ];
-let newPool = null;
-function targetPool() {
 // the new database link (also accepts the common typo NEW_DATABSE_URL)
 const NEW_DB_URL = () => (process.env.NEW_DATABASE_URL || process.env.NEW_DATABSE_URL || '').trim();
+let newPool = null;
+function targetPool() {
   const url = NEW_DB_URL();
   if (!url) throw new HttpError(400, 'Add the new database link in Vercel as NEW_DATABASE_URL first, then redeploy.');
   if (url === DATABASE_URL) throw new HttpError(400, 'NEW_DATABASE_URL is the same database the app already uses.');
