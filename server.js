@@ -495,7 +495,9 @@ function targetPool() {
   if (url === DATABASE_URL) throw new HttpError(400, 'NEW_DATABASE_URL is the same database the app already uses.');
   if (!newPool) {
     const { Pool } = require('pg');
-    newPool = new Pool({ connectionString: url, ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(url) ? false : { rejectUnauthorized: false }, max: 2, connectionTimeoutMillis: 15000, query_timeout: 25000 });
+    // drop ?sslmode=… so our ssl setting below is used (Supabase's certificate isn't in Node's list)
+    const cs = url.replace(/([?&])sslmode=[^&]*&?/i, '$1').replace(/[?&]$/, '');
+    newPool = new Pool({ connectionString: cs, ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(url) ? false : { rejectUnauthorized: false }, max: 2, connectionTimeoutMillis: 15000, query_timeout: 25000 });
     newPool.on('error', (e) => console.error('new database:', e.message));
   }
   return newPool;
@@ -506,6 +508,17 @@ async function countAll(pool) {
   return out;
 }
 async function moveDb(res, body) {
+  try { return await moveDbStep(res, body); } catch (e) {
+    if (e instanceof HttpError) throw e;
+    console.error('move-db:', e.message);
+    if (newPool) { newPool.end().catch(() => {}); newPool = null; } // try a fresh connection next time
+    const hint = /password authentication|Tenant or user not found/i.test(e.message) ? ' – check the password and user name in the link'
+      : /ENOTFOUND|getaddrinfo/i.test(e.message) ? ' – the address in the link is wrong'
+      : /timeout|ETIMEDOUT|ECONNREFUSED/i.test(e.message) ? ' – could not reach it; use the Transaction pooler link (port 6543)' : '';
+    throw new HttpError(502, 'New database: ' + String(e.message).replace(/postgres(ql)?:\/\/[^\s]+/gi, '[link]').slice(0, 200) + hint);
+  }
+}
+async function moveDbStep(res, body) {
   const src = getPool(), dst = targetPool();
   const host = (() => { try { return new URL(NEW_DB_URL()).hostname; } catch { return '?'; } })();
   await createTables(dst).catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; });
