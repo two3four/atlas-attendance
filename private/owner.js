@@ -987,11 +987,11 @@ async function markupsBonusCard(el) {
 
 /* ---------- move everything to a new database (owner only; shows once NEW_DATABASE_URL is set) ---------- */
 async function moveDbCard(el) {
-  let st; try { st = await api('/api/owner/storage'); } catch { return; }
-  if (!st.newDb) return;
   const LBL = { app_state: 'Company data (attendance, work, salaries, deals…)', state_backups: 'Daily backups', chat_messages: 'Chat messages & pictures', chat_receipts: 'Chat ticks', presence: 'Online status', notif_log: 'Notifications', avatars: 'Profile photos' };
   const table = (r) => `<table class="pv-tab" style="margin-top:.4rem"><thead><tr><th>Part</th><th>Old</th><th>New</th><th></th></tr></thead><tbody>${Object.keys(r.from).map((t) => `<tr><td>${esc(LBL[t] || t)}</td><td>${num(r.from[t])}</td><td>${num(r.to[t])}</td><td>${r.from[t] === r.to[t] ? '✅' : '⏳'}</td></tr>`).join('')}</tbody></table>`;
   const draw = (inner) => { el.innerHTML = `<div class="card"><h2 style="margin:0 0 .3rem">🚚 Move to the new database</h2>${inner}</div>`; };
+  let st; try { st = await api('/api/owner/storage'); } catch (e) { draw(`<p class="bad-t small">Couldn't check: ${esc(e.message)}</p>`); return; }
+  if (!st.newDb) { draw('<p class="small muted">⏳ Not ready: the app can\'t see <b>NEW_DATABASE_URL</b> yet. In Vercel, check it is saved for <b>Production</b> in this project, then Deployments → ⋯ → <b>Redeploy</b>, wait for Ready and reload this page.</p>'); return; }
   const start = async () => {
     draw('<p class="small muted">Checking the new database…</p>');
     let r; try { r = await api('/api/owner/move-db', { method: 'POST', body: { step: 'check' } }); } catch (e) { draw(`<p class="bad-t small">${esc(e.message)}</p>`); return; }
