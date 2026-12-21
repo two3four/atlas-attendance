@@ -1566,7 +1566,7 @@ async function dealReminders(now) {
 }
 /* ---------- data protection: important data is backed up every day; low-priority data is trimmed only if space runs low ---------- */
 const BACKUP_DAYS = 60;
-const STORE_LIMIT = 512 * 1024 * 1024, STORE_GUARD = 0.8;
+const STORE_LIMIT = 500 * 1024 * 1024, STORE_GUARD = 0.8;
 /** The important part of the record (work, attendance, money, deals, loans, settings) – no login sessions. */
 const importantCopy = () => { const { sessions, pushLog, hookRate, ...rest } = cur(); void sessions; void pushLog; void hookRate; return rest; };
 async function dailyBackup(now) {
@@ -3427,7 +3427,7 @@ async function api(req, res, url, body) {
     }
     // how much database space the app uses (Neon free plan: 0.5 GB)
     if (p === '/api/owner/storage' && m === 'GET') {
-      const limit = 512 * 1024 * 1024;
+      const limit = STORE_LIMIT;
       if (!DATABASE_URL) { let bk = []; try { bk = fs.readdirSync(path.join(DATA_DIR, 'backups')).map((x) => x.slice(6, 16)).sort().reverse(); } catch {} return send(res, 200, { used: Buffer.byteLength(JSON.stringify(db)), limit, parts: [], local: true, backups: bk }); }
       const total = Number((await chatQuery('SELECT pg_database_size(current_database()) AS n')).rows[0].n);
       const parts = (await chatQuery(`SELECT relname AS name, pg_total_relation_size(c.oid) AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
