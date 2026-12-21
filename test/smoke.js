@@ -218,7 +218,9 @@ const app = require('../server.js');
   // Leave catch-up: approve 1 leave day for usman -> month total unchanged, other days go up
   const monthBefore = um.d.work[0].target;
   const hamzaBefore = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].members.find((x) => x.username === 'hamza').target;
-  const lv = await call('usman', 'POST', '/api/user/leaves', { date: '2026-12-20', reason: 'Wedding' });
+  // a leave day a little after today, still in this month
+  const leaveDay = (() => { const d = new Date(today + 'T12:00:00Z'); const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate(); d.setUTCDate(Math.min(d.getUTCDate() + 2, last)); return d.toISOString().slice(0, 10); })();
+  const lv = await call('usman', 'POST', '/api/user/leaves', { date: leaveDay, reason: 'Wedding' });
   await call('admin', 'POST', `/api/admin/leaves/${lv.d.leave.id}`, { status: 'approved' });
   const um2 = await call('usman', 'GET', '/api/user/month?month=2026-12');
   assert.equal(um2.d.work[0].target, monthBefore, 'monthly target unchanged by leave');
@@ -227,7 +229,7 @@ const app = require('../server.js');
   assert.ok(us.target > us.base, 'usman catches up');
   const hamzaAfter = prod2.d.projects[0].members.find((x) => x.username === 'hamza').target;
   assert.ok(hamzaAfter >= hamzaBefore, 'the whole team shares the leave day');
-  const prod3 = await call('admin', 'GET', '/api/admin/production?date=2026-12-20');
+  const prod3 = await call('admin', 'GET', '/api/admin/production?date=' + leaveDay);
   assert.equal(prod3.d.projects[0].members.find((x) => x.username === 'usman').target, 0, 'no target on the leave day');
 
   // hidden stretch goal: owner/admin see it, staff never do

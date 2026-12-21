@@ -450,32 +450,100 @@ function getPool() {
     // (No startup "options": Neon's connection pooler refuses them. Timeouts are set inside each transaction instead.)
     pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000, query_timeout: 20000 });
     pgPool.on('error', (e) => console.error('Postgres idle client error:', e.message)); // e.g. Neon closing idle connections
-    tableReady = pgPool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())')
-      .then(() => pgPool.query(`CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
-        image BYTEA, image_type TEXT, has_image BOOLEAN NOT NULL DEFAULT false, image_purged BOOLEAN NOT NULL DEFAULT false, created_at BIGINT NOT NULL)`))
-      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'))
-      .then(() => pgPool.query("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mentions TEXT NOT NULL DEFAULT ''"))
-      .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply TEXT'))
-      .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at BIGINT'))
-      .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reactions TEXT'))
-      .then(() => pgPool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS changed_at BIGINT'))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS presence (username TEXT PRIMARY KEY, seen_at BIGINT NOT NULL DEFAULT 0, typing_group TEXT, typing_at BIGINT NOT NULL DEFAULT 0)'))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS chat_receipts (username TEXT NOT NULL, group_id TEXT NOT NULL, kind CHAR(1) NOT NULL, at BIGINT NOT NULL)'))
-      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS chat_receipts_group ON chat_receipts (group_id, at)'))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_people (username TEXT PRIMARY KEY, joined_at BIGINT NOT NULL, seen_at BIGINT NOT NULL, muted BOOLEAN NOT NULL DEFAULT false, force_muted BOOLEAN NOT NULL DEFAULT false)'))
-      .then(() => pgPool.query("ALTER TABLE voice_people ADD COLUMN IF NOT EXISTS room TEXT NOT NULL DEFAULT 'markups'"))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS voice_signals (id BIGSERIAL PRIMARY KEY, to_user TEXT NOT NULL, from_user TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at BIGINT NOT NULL)'))
-      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS voice_signals_to ON voice_signals (to_user, id)'))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS state_backups (day TEXT PRIMARY KEY, data JSONB NOT NULL, at BIGINT NOT NULL)'))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
-      .then(() => pgPool.query('CREATE INDEX IF NOT EXISTS notif_log_user_at ON notif_log (username, at)'))
-      .then(() => pgPool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
+    tableReady = createTables(pgPool)
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
   }
   return pgPool;
 }
+/** All the app's tables (used for the main database and when copying to a new one). */
+function createTables(pool) {
+  return pool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())')
+      .then(() => pool.query(`CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+        image BYTEA, image_type TEXT, has_image BOOLEAN NOT NULL DEFAULT false, image_purged BOOLEAN NOT NULL DEFAULT false, created_at BIGINT NOT NULL)`))
+      .then(() => pool.query('CREATE INDEX IF NOT EXISTS chat_messages_group_time ON chat_messages (group_id, created_at)'))
+      .then(() => pool.query("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mentions TEXT NOT NULL DEFAULT ''"))
+      .then(() => pool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply TEXT'))
+      .then(() => pool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at BIGINT'))
+      .then(() => pool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reactions TEXT'))
+      .then(() => pool.query('ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS changed_at BIGINT'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS presence (username TEXT PRIMARY KEY, seen_at BIGINT NOT NULL DEFAULT 0, typing_group TEXT, typing_at BIGINT NOT NULL DEFAULT 0)'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS chat_receipts (username TEXT NOT NULL, group_id TEXT NOT NULL, kind CHAR(1) NOT NULL, at BIGINT NOT NULL)'))
+      .then(() => pool.query('CREATE INDEX IF NOT EXISTS chat_receipts_group ON chat_receipts (group_id, at)'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS voice_people (username TEXT PRIMARY KEY, joined_at BIGINT NOT NULL, seen_at BIGINT NOT NULL, muted BOOLEAN NOT NULL DEFAULT false, force_muted BOOLEAN NOT NULL DEFAULT false)'))
+      .then(() => pool.query("ALTER TABLE voice_people ADD COLUMN IF NOT EXISTS room TEXT NOT NULL DEFAULT 'markups'"))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS voice_signals (id BIGSERIAL PRIMARY KEY, to_user TEXT NOT NULL, from_user TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at BIGINT NOT NULL)'))
+      .then(() => pool.query('CREATE INDEX IF NOT EXISTS voice_signals_to ON voice_signals (to_user, id)'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS state_backups (day TEXT PRIMARY KEY, data JSONB NOT NULL, at BIGINT NOT NULL)'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
+      .then(() => pool.query('CREATE INDEX IF NOT EXISTS notif_log_user_at ON notif_log (username, at)'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
+;
+}
+/* ---------- move everything to a new database (e.g. Neon -> Supabase) ----------
+   The new database's link is set in the host as NEW_DATABASE_URL. Copy only – nothing is deleted from the old one,
+   and the app keeps using the old one until DATABASE_URL is changed. Changes are paused while copying. */
+const MOVE_TABLES = [
+  ['state_backups', 'day', 3], ['chat_messages', 'id', 25], ['chat_receipts', 'username, group_id, kind, at', 1000],
+  ['presence', 'username', 1000], ['notif_log', 'id', 500], ['avatars', 'username', 10], ['app_state', 'id', 1],
+];
+let newPool = null;
+function targetPool() {
+  const url = process.env.NEW_DATABASE_URL;
+  if (!url) throw new HttpError(400, 'Add the new database link in Vercel as NEW_DATABASE_URL first, then redeploy.');
+  if (url === DATABASE_URL) throw new HttpError(400, 'NEW_DATABASE_URL is the same database the app already uses.');
+  if (!newPool) {
+    const { Pool } = require('pg');
+    newPool = new Pool({ connectionString: url, ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(url) ? false : { rejectUnauthorized: false }, max: 2, connectionTimeoutMillis: 15000, query_timeout: 25000 });
+    newPool.on('error', (e) => console.error('new database:', e.message));
+  }
+  return newPool;
+}
+async function countAll(pool) {
+  const out = {};
+  for (const [t] of MOVE_TABLES) out[t] = Number((await pool.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n);
+  return out;
+}
+async function moveDb(res, body) {
+  const src = getPool(), dst = targetPool();
+  const host = (() => { try { return new URL(process.env.NEW_DATABASE_URL).hostname; } catch { return '?'; } })();
+  await createTables(dst).catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; });
+  if (body.step === 'check') {
+    const [from, to] = [await countAll(src), await countAll(dst)];
+    return send(res, 200, { host, from, to, empty: Object.values(to).every((n) => !n) });
+  }
+  if (body.step === 'start') { // pause changes, start the copy fresh
+    if (!body.replace && Object.values(await countAll(dst)).some((n) => n)) throw new HttpError(409, 'The new database already has data. Tick "replace" to copy again over it.');
+    db.moveLock = Date.now(); await saveDb();
+    for (const [t] of MOVE_TABLES) await dst.query(`DELETE FROM ${t}`);
+    return send(res, 200, { tables: MOVE_TABLES.map(([t]) => t) });
+  }
+  if (body.step === 'copy') { // one chunk of one table
+    const spec = MOVE_TABLES.find(([t]) => t === body.table);
+    if (!spec || spec[0] === 'app_state') throw new HttpError(400, 'Bad table');
+    const [t, key, n] = spec, off = Math.max(0, Number(body.offset) || 0);
+    const rows = (await src.query(`SELECT * FROM ${t} ORDER BY ${key} LIMIT ${n} OFFSET ${off}`)).rows;
+    if (rows.length) {
+      const cols = Object.keys(rows[0]);
+      const vals = [], ph = rows.map((r, i) => `(${cols.map((c, j) => { vals.push(r[c] !== null && typeof r[c] === 'object' && !Buffer.isBuffer(r[c]) ? JSON.stringify(r[c]) : r[c]); return '$' + (i * cols.length + j + 1); }).join(', ')})`);
+      await dst.query(`INSERT INTO ${t} (${cols.join(', ')}) VALUES ${ph.join(', ')}`, vals);
+    }
+    return send(res, 200, { copied: rows.length, next: rows.length === n ? off + n : null });
+  }
+  if (body.step === 'finish') { // the company data last (without the pause), then compare every table
+    const st = JSON.parse(JSON.stringify(cur())); delete st.moveLock;
+    await dst.query('DELETE FROM app_state');
+    await dst.query('INSERT INTO app_state (id, data) VALUES (1, $1)', [JSON.stringify(st)]);
+    delete cur().moveLock; await saveDb();
+    const [from, to] = [await countAll(src), await countAll(dst)];
+    const same = MOVE_TABLES.every(([t]) => from[t] === to[t]);
+    const check = JSON.stringify((await dst.query('SELECT data FROM app_state WHERE id = 1')).rows[0].data.users.map((u) => u.username)) === JSON.stringify(db.users.map((u) => u.username));
+    return send(res, 200, { host, from, to, ok: same && check });
+  }
+  if (body.step === 'cancel') { delete cur().moveLock; await saveDb(); return send(res, 200, { ok: true }); }
+  throw new HttpError(400, 'Bad step');
+}
 /** Serverless: run fn with a fresh copy of the data; writes are locked + transactional. */
-async function withDb(write, fn) {
+async function withDb(write, fn, blockWhileMoving = false) {
   if (!DATABASE_URL) throw new Error('DATABASE_URL is not set. Connect a Postgres database (e.g. Neon) to this project.');
   const pool = getPool();
   try { await tableReady; } catch (e) { pgPool = null; throw e; }
@@ -493,6 +561,7 @@ async function withDb(write, fn) {
       r = await client.query(`SELECT data FROM app_state WHERE id = 1${write ? ' FOR UPDATE' : ''}`);
     }
     store.state = migrate(r.rows[0].data);
+    if (blockWhileMoving && store.state.moveLock && Date.now() - store.state.moveLock < 10 * 60000) throw new HttpError(503, 'Moving data to the new database – please try again in a minute');
     await als.run(store, fn);
     if (store.inTx) await client.query('COMMIT');
   } catch (e) {
@@ -3333,6 +3402,7 @@ async function api(req, res, url, body) {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
       return res.end(buf);
     }
+    if (p === '/api/owner/move-db' && m === 'POST') { if (me.role !== 'owner') throw new HttpError(403, 'Owner only'); return moveDb(res, body); }
     if (p === '/api/owner/backup' && m === 'GET') { // download all important data as one file
       const day = todayStr(now);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="atlas-backup-${day}.json"`, 'Cache-Control': 'no-store' });
@@ -3346,7 +3416,7 @@ async function api(req, res, url, body) {
       const parts = (await chatQuery(`SELECT relname AS name, pg_total_relation_size(c.oid) AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
         WHERE s.nspname = 'public' AND c.relkind = 'r' ORDER BY 2 DESC`)).rows.map((x) => ({ name: x.name, bytes: Number(x.n) }));
       const bk = (await chatQuery('SELECT day FROM state_backups ORDER BY day DESC')).rows.map((x) => x.day);
-      return send(res, 200, { used: total, limit, parts, backups: bk, guard: db.lastSpaceGuard || null });
+      return send(res, 200, { used: total, limit, parts, backups: bk, guard: db.lastSpaceGuard || null, newDb: !!process.env.NEW_DATABASE_URL });
     }
     if (p === '/api/owner/deals' && m === 'GET') {
       const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
@@ -4047,7 +4117,8 @@ async function handle(req, res) {
       const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
       // sending a chat message / marking read skips the big lock (see chatPatch) -> the ✓ comes back faster
       const light = !isHook && req.method === 'POST' && url.pathname.startsWith('/api/voice/') && !url.pathname.startsWith('/api/voice/invite') || !isHook && req.method === 'POST' && /^\/api\/chat\/groups\/[a-f0-9]+\/(messages|read|typing|messages\/[a-f0-9]+\/react)$/.test(url.pathname) || url.pathname === '/api/chat/delivered';
-      if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body));
+      const changes = (req.method !== 'GET' || url.pathname === '/api/cron') && url.pathname !== '/api/owner/move-db';
+      if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body), changes);
       else await api(req, res, url, body);
     } else serveStatic(req, res, url.pathname);
   } catch (e) {

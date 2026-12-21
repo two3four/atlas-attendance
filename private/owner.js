@@ -944,7 +944,7 @@ window.ownerProfileExtras = (box, a, p) => {
 window.ownerExtras = {
   home: (v) => { const so = document.createElement('div'); v.prepend(so); shoutoutsCard(so, { onlyPending: true }); },
   staff: (v, u) => { const box = document.createElement('div'); v.appendChild(box); notifLogCard(box, u.username, u.name); },
-  settings: (el) => { if (!el) return; el.innerHTML = '<div id="storeBox"></div><div id="hookBox"></div><div id="relayBox"></div>'; storageCard(el.querySelector('#storeBox')); hookCard(el.querySelector('#hookBox')); relayCard(el.querySelector('#relayBox')); },
+  settings: (el) => { if (!el) return; el.innerHTML = '<div id="moveBox"></div><div id="storeBox"></div><div id="hookBox"></div><div id="relayBox"></div>'; moveDbCard(el.querySelector('#moveBox')); storageCard(el.querySelector('#storeBox')); hookCard(el.querySelector('#hookBox')); relayCard(el.querySelector('#relayBox')); },
 };
 
 /* ---------- markups: month-end forecast, profit, and a bonus for markups above target (owner only) ---------- */
@@ -983,4 +983,43 @@ async function markupsBonusCard(el) {
     el.querySelector('#bnSave').onclick = (e) => withBtn(e.target, async () => { await api('/api/owner/markups-bonus', { method: 'PUT', body: { mode, amount } }); toast('Bonus saved'); });
   };
   paint();
+}
+
+/* ---------- move everything to a new database (owner only; shows once NEW_DATABASE_URL is set) ---------- */
+async function moveDbCard(el) {
+  let st; try { st = await api('/api/owner/storage'); } catch { return; }
+  if (!st.newDb) return;
+  const LBL = { app_state: 'Company data (attendance, work, salaries, deals…)', state_backups: 'Daily backups', chat_messages: 'Chat messages & pictures', chat_receipts: 'Chat ticks', presence: 'Online status', notif_log: 'Notifications', avatars: 'Profile photos' };
+  const table = (r) => `<table class="pv-tab" style="margin-top:.4rem"><thead><tr><th>Part</th><th>Old</th><th>New</th><th></th></tr></thead><tbody>${Object.keys(r.from).map((t) => `<tr><td>${esc(LBL[t] || t)}</td><td>${num(r.from[t])}</td><td>${num(r.to[t])}</td><td>${r.from[t] === r.to[t] ? '✅' : '⏳'}</td></tr>`).join('')}</tbody></table>`;
+  const draw = (inner) => { el.innerHTML = `<div class="card"><h2 style="margin:0 0 .3rem">🚚 Move to the new database</h2>${inner}</div>`; };
+  const start = async () => {
+    draw('<p class="small muted">Checking the new database…</p>');
+    let r; try { r = await api('/api/owner/move-db', { method: 'POST', body: { step: 'check' } }); } catch (e) { draw(`<p class="bad-t small">${esc(e.message)}</p>`); return; }
+    draw(`<p class="small">New database: <b>${esc(r.host)}</b> ${r.empty ? '(empty)' : '<span class="warn-t">(already has a copy)</span>'}</p>
+      <p class="small muted">Copies everything from the current database. Nothing is deleted there, and the app keeps using it until you change DATABASE_URL in Vercel. Changes are paused for about a minute while copying.</p>
+      ${table(r)}${r.empty ? '' : '<label class="inline-check small" style="margin-top:.4rem"><input type="checkbox" id="mvRep"> Replace the copy in the new database</label>'}
+      <button class="block" id="mvGo" style="margin-top:.6rem">Copy everything now</button>`);
+    el.querySelector('#mvGo').onclick = () => run(!!el.querySelector('#mvRep')?.checked);
+  };
+  const run = async (replace) => {
+    if (!confirm('Copy everything to the new database now? Changes pause for about a minute.')) return;
+    const log = (t) => draw(`<p class="small">${t}</p>`);
+    try {
+      const s0 = await api('/api/owner/move-db', { method: 'POST', body: { step: 'start', replace } });
+      for (const t of s0.tables.filter((x) => x !== 'app_state')) {
+        let off = 0, n = 0;
+        while (off !== null) { log(`Copying <b>${esc(LBL[t] || t)}</b>… ${num(n)}`); const c = await api('/api/owner/move-db', { method: 'POST', body: { step: 'copy', table: t, offset: off } }); n += c.copied; off = c.next; }
+      }
+      log('Copying company data and checking…');
+      const f = await api('/api/owner/move-db', { method: 'POST', body: { step: 'finish' } });
+      draw(`${f.ok ? '<div class="notice ok">✅ <b>Everything copied and checked.</b> Now in Vercel → Settings → Environment Variables, put the new link in <b>DATABASE_URL</b> and redeploy.</div>' : '<div class="notice warn">⚠️ Some parts don\'t match – don\'t switch yet. Press “Check again” or copy again.</div>'}
+        ${table(f)}<button class="ghost block" id="mvAgain" style="margin-top:.5rem">Check again</button>`);
+      el.querySelector('#mvAgain').onclick = start;
+    } catch (e) {
+      await api('/api/owner/move-db', { method: 'POST', body: { step: 'cancel' } }).catch(() => {});
+      draw(`<p class="bad-t small">Stopped: ${esc(e.message)}. Nothing was changed in the current database – the app keeps working. You can try again.</p><button class="ghost block" id="mvAgain">Try again</button>`);
+      el.querySelector('#mvAgain').onclick = start;
+    }
+  };
+  start();
 }
