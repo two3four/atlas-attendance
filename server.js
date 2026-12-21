@@ -488,7 +488,9 @@ const MOVE_TABLES = [
 ];
 let newPool = null;
 function targetPool() {
-  const url = process.env.NEW_DATABASE_URL;
+// the new database link (also accepts the common typo NEW_DATABSE_URL)
+const NEW_DB_URL = () => (process.env.NEW_DATABASE_URL || process.env.NEW_DATABSE_URL || '').trim();
+  const url = NEW_DB_URL();
   if (!url) throw new HttpError(400, 'Add the new database link in Vercel as NEW_DATABASE_URL first, then redeploy.');
   if (url === DATABASE_URL) throw new HttpError(400, 'NEW_DATABASE_URL is the same database the app already uses.');
   if (!newPool) {
@@ -505,7 +507,7 @@ async function countAll(pool) {
 }
 async function moveDb(res, body) {
   const src = getPool(), dst = targetPool();
-  const host = (() => { try { return new URL(process.env.NEW_DATABASE_URL).hostname; } catch { return '?'; } })();
+  const host = (() => { try { return new URL(NEW_DB_URL()).hostname; } catch { return '?'; } })();
   await createTables(dst).catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; });
   if (body.step === 'check') {
     const [from, to] = [await countAll(src), await countAll(dst)];
@@ -3416,7 +3418,7 @@ async function api(req, res, url, body) {
       const parts = (await chatQuery(`SELECT relname AS name, pg_total_relation_size(c.oid) AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
         WHERE s.nspname = 'public' AND c.relkind = 'r' ORDER BY 2 DESC`)).rows.map((x) => ({ name: x.name, bytes: Number(x.n) }));
       const bk = (await chatQuery('SELECT day FROM state_backups ORDER BY day DESC')).rows.map((x) => x.day);
-      return send(res, 200, { used: total, limit, parts, backups: bk, guard: db.lastSpaceGuard || null, newDb: !!process.env.NEW_DATABASE_URL });
+      return send(res, 200, { used: total, limit, parts, backups: bk, guard: db.lastSpaceGuard || null, newDb: !!NEW_DB_URL() });
     }
     if (p === '/api/owner/deals' && m === 'GET') {
       const list = (db.sideDeals || []).map(dealOut).sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.at - a.at);
