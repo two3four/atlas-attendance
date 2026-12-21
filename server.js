@@ -448,7 +448,9 @@ function getPool() {
     const local = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
     // never wait forever: give up on a connection after 10s and on a query after 20s.
     // (No startup "options": Neon's connection pooler refuses them. Timeouts are set inside each transaction instead.)
-    pgPool = new Pool({ connectionString: DATABASE_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000, query_timeout: 20000 });
+    // drop ?sslmode=… so the ssl setting below is used (Supabase's certificate isn't in Node's list, so "require" would fail)
+    const cs = DATABASE_URL.trim().replace(/([?&])sslmode=[^&]*&?/i, '$1').replace(/[?&]$/, '');
+    pgPool = new Pool({ connectionString: cs, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000, query_timeout: 20000 });
     pgPool.on('error', (e) => console.error('Postgres idle client error:', e.message)); // e.g. Neon closing idle connections
     tableReady = createTables(pgPool)
       .catch((e) => { if (!/already exists|duplicate key/i.test(e.message)) throw e; }); // another copy created them at the same moment
