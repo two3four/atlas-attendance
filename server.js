@@ -2213,6 +2213,74 @@ function memberValues(month, now) {
  *  A person's salary is shared between their projects in proportion to the value they made on each
  *  (equally between their projects if they made nothing yet). Admin markups count as Raheel's work. */
 /** Owner: markups month-end forecast per person (working days only) and a bonus for markups above target. */
+/** Owner: why and when people are late in a month – patterns per person and simple suggestions. */
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function prevMonthOf(month) { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${pad(m - 1)}`; }
+function lateStats(u, month, now) {
+  const r = computeMonth(u, month, now);
+  const work = r.days.filter((d) => ['present', 'late', 'late_half', 'halfday', 'absent', 'leave_paid', 'leave_unpaid'].includes(d.status));
+  const came = work.filter((d) => d.in);
+  const lates = came.filter((d) => d.lateMinutes > 0);
+  const mins = lates.map((d) => d.lateMinutes).sort((a, b) => a - b);
+  const sum = mins.reduce((a, b) => a + b, 0);
+  return { r, work, came, lates, mins, sum };
+}
+function lateInsights(month, now) {
+  const s = db.settings;
+  const people = db.users.filter((u) => u.role === 'user' && u.active !== false && !noRules(u));
+  const out = people.map((u) => {
+    const { r, work, came, lates, mins, sum } = lateStats(u, month, now);
+    const prev = lateStats(u, prevMonthOf(month), now);
+    const median = mins.length ? mins[Math.floor((mins.length - 1) / 2)] : 0;
+    // how late, in buckets (all days they came, on time included)
+    const buckets = { onTime: 0, m1_5: 0, m6_15: 0, m16_30: 0, m31_60: 0, m60: 0 };
+    for (const d of came) { const x = d.lateMinutes; if (!x) buckets.onTime++; else if (x <= 5) buckets.m1_5++; else if (x <= 15) buckets.m6_15++; else if (x <= 30) buckets.m16_30++; else if (x <= 60) buckets.m31_60++; else buckets.m60++; }
+    // by weekday and by shift start time
+    const byDay = WD.map((n, i) => { const ds = came.filter((d) => d.weekday === i); const ls = ds.filter((d) => d.lateMinutes > 0); return { day: n, came: ds.length, late: ls.length, minutes: ls.reduce((a, d) => a + d.lateMinutes, 0) }; });
+    const byStart = {};
+    for (const d of came) { const k = d.shift?.start || '?'; byStart[k] = byStart[k] || { start: k, came: 0, late: 0, minutes: 0 }; byStart[k].came++; if (d.lateMinutes) { byStart[k].late++; byStart[k].minutes += d.lateMinutes; } }
+    // the day after a day off / holiday / leave
+    let afterOff = { came: 0, late: 0 }, normal = { came: 0, late: 0 };
+    for (const d of came) {
+      const y = r.days.find((x) => x.date === addDays(d.date, -1));
+      const bucket = !y || ['off', 'leave_paid', 'leave_unpaid', 'absent'].includes(y.status) || y.holiday ? afterOff : normal;
+      bucket.came++; if (d.lateMinutes) bucket.late++;
+    }
+    // first half vs second half of the month
+    const half = (a, b) => { const ds = came.filter((d) => +d.date.slice(8) >= a && +d.date.slice(8) <= b); return { came: ds.length, late: ds.filter((d) => d.lateMinutes).length, minutes: ds.reduce((x, d) => x + d.lateMinutes, 0) }; };
+    // the longest run of late days in a row (days they came)
+    let run = 0, best = 0; for (const d of came) { run = d.lateMinutes ? run + 1 : 0; best = Math.max(best, run); }
+    const early = came.filter((d) => d.earlyMinutes > 0);
+    const noOut = came.filter((d) => !d.out && d.date < todayStr(now));
+    const pct = came.length ? Math.round((lates.length / came.length) * 100) : 0;
+    // simple pattern notes + what could help
+    const tips = [];
+    const worst = byDay.filter((d) => d.came >= 2).sort((a, b) => b.late / b.came - a.late / a.came)[0];
+    if (lates.length >= 3 && buckets.m1_5 + buckets.m6_15 >= lates.length * 0.7) tips.push({ k: 'small', t: `Mostly a few minutes late (usually ${median} min) – a habit of leaving just a little late, not a real problem.`, fix: `Move the "be at your desk" reminder ${Math.max(15, median + 10)} min before the shift, and tell them the cut starts from the first minute.` });
+    if (buckets.m31_60 + buckets.m60 >= 2) tips.push({ k: 'big', t: `${buckets.m31_60 + buckets.m60} days were more than 30 min late – these cost the most.`, fix: 'Ask about those days one by one (travel, home, power/internet). If it is a fixed reason, agree a different start time instead of daily cuts.' });
+    if (worst && worst.late >= 2 && worst.late / worst.came >= 0.6 && worst.late / worst.came > pct / 100 + 0.2) tips.push({ k: 'day', t: `Late most on ${worst.day} (${worst.late} of ${worst.came}).`, fix: `Send an extra reminder before ${worst.day} shifts, or check what happens before that shift (another job, class, travel).` });
+    const starts = Object.values(byStart).filter((b) => b.came >= 2);
+    if (starts.length > 1) { const st = starts.sort((a, b) => b.late / b.came - a.late / a.came)[0]; if (st.late / st.came >= 0.6) tips.push({ k: 'start', t: `Late most when the shift starts at ${st.start} (${st.late} of ${st.came}).`, fix: `That start time may not suit them – see if ${st.start} can move 15–30 min, or remind earlier on those days.` }); }
+    if (afterOff.came >= 2 && afterOff.late / afterOff.came >= 0.6 && afterOff.late / afterOff.came > (normal.came ? normal.late / normal.came : 0) + 0.25) tips.push({ k: 'afteroff', t: `Late after days off (${afterOff.late} of ${afterOff.came}).`, fix: 'Send a reminder the evening before the first day back.' });
+    const h1 = half(1, 15), h2 = half(16, 31);
+    if (h1.came >= 3 && h2.came >= 3 && h2.late / h2.came > h1.late / h1.came + 0.3) tips.push({ k: 'trend', t: `Getting later through the month (first half ${h1.late}/${h1.came}, second half ${h2.late}/${h2.came}).`, fix: 'Talk now, before it becomes the normal. A mid-month check-in helps.' });
+    if (best >= 4) tips.push({ k: 'run', t: `${best} late days in a row at one point.`, fix: 'A run like this usually has one cause (schedule change, home issue). Ask directly.' });
+    if (lates.length > s.lateLimit) tips.push({ k: 'limit', t: `Crossed the ${s.lateLimit}-late limit – ${r.totals.lateHalfDays} late day(s) counted as half days.`, fix: 'Make sure they can see their late count on the Today screen early in the month.' });
+    if (early.length >= 3) tips.push({ k: 'early', t: `Left early ${early.length} times (${early.reduce((a, d) => a + d.earlyMinutes, 0)} min).`, fix: 'The punch-out reminder and the hourly cut should cover this; mention it with the lates.' });
+    if (noOut.length >= 2) tips.push({ k: 'noout', t: `Forgot to punch out ${noOut.length} times.`, fix: 'Keep punch-out reminders on for them.' });
+    if (!lates.length && came.length >= 3) tips.push({ k: 'good', t: 'On time every day so far. 👍', fix: 'Say thanks – it keeps it going.' });
+    const notes = lates.filter((d) => d.note).map((d) => ({ date: d.date, note: d.note }));
+    return {
+      username: u.username, name: u.name, workDays: work.length, came: came.length, lates: lates.length, pct,
+      lateHalfDays: r.totals.lateHalfDays, minutes: sum, avg: lates.length ? Math.round(sum / lates.length) : 0, median, max: mins[mins.length - 1] || 0,
+      absents: r.totals.absents, halfDays: r.totals.halfDays, early: early.length, earlyMinutes: early.reduce((a, d) => a + d.earlyMinutes, 0), noOut: noOut.length, cut: u.minuteCut ? r2(r.totals.minuteCut) : null,
+      buckets, byDay, byStart: Object.values(byStart).sort((a, b) => a.start.localeCompare(b.start)), afterOff, normal, firstHalf: h1, secondHalf: h2, bestRun: best, tips, notes,
+      prev: { came: prev.came.length, lates: prev.lates.length, avg: prev.lates.length ? Math.round(prev.sum / prev.lates.length) : 0, minutes: prev.sum },
+      days: came.map((d) => ({ date: d.date, wd: WD[d.weekday], start: d.shift?.start, in: d.in, late: d.lateMinutes, status: d.status })),
+    };
+  });
+  return { month, lateLimit: s.lateLimit, grace: s.graceMinutes, people: out };
+}
 function markupsForecast(month, now) {
   const pr = projectById('markups') || db.projects.find((x) => /markup/i.test(x.name));
   if (!pr) return null;
@@ -3353,6 +3421,11 @@ async function api(req, res, url, body) {
       const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayStr(now).slice(0, 7);
       return send(res, 200, markupsForecast(month, now));
     }
+    if (p === '/api/owner/late-insights' && m === 'GET') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayStr(now).slice(0, 7);
+      return send(res, 200, lateInsights(month, now));
+    }
     if (p === '/api/owner/markups-bonus' && m === 'PUT') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
       const amount = Number(body.amount || 0);
@@ -4154,7 +4227,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { lateInsights, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

@@ -2,13 +2,14 @@
 /* Owner-only screens (profit, reports, salaries, value board, profit goal, side deals, loans,
    notification log, badge approvals, storage, outside messages, voice relay).
    Served only to the owner's login – admin and staff never download this file. */
-const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['deals', '🤝 Side deals'], ['loans', '💸 Loans given'], ['notifs', '🔔 Notifications']];
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['late', '⏰ Late insights'], ['deals', '🤝 Side deals'], ['loans', '💸 Loans given'], ['notifs', '🔔 Notifications']];
 async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
   const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
   if (S.ownerSub === 'loans') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return loansView(v.querySelector('#osub')); }
   if (S.ownerSub === 'deals') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return sideDeals(v.querySelector('#osub')); }
+  if (S.ownerSub === 'late') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return lateInsightsView(v.querySelector('#osub')); }
   if (S.ownerSub === 'value') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return valueBoard(v.querySelector('#osub')); }
   if (S.ownerSub === 'notifs') { v.innerHTML = chips + '<div id="oso"></div><div id="osub"></div>'; bindChips(); shoutoutsCard(v.querySelector('#oso')); return notifLogCard(v.querySelector('#osub'), null, null); }
   if (S.ownerSub === 'reports' || S.ownerSub === 'expenses') {
@@ -1022,4 +1023,43 @@ async function moveDbCard(el) {
     }
   };
   start();
+}
+
+/* ---------- late insights (owner only): patterns per person and what could help next month ---------- */
+async function lateInsightsView(el) {
+  el.innerHTML = '<div class="card"><p class="muted small">Looking at the month…</p></div>';
+  const d = await api('/api/owner/late-insights?month=' + S.month);
+  const focus = ['usman', 'gull', 'hamza'];
+  const ppl = [...d.people].sort((a, b) => (focus.includes(b.username) - focus.includes(a.username)) || b.minutes - a.minutes);
+  const bar = (n, max) => `<span style="display:inline-block;height:.55rem;border-radius:3px;background:var(--warn,#d97706);width:${max ? Math.max(2, Math.round((n / max) * 100)) : 0}%"></span>`;
+  const delta = (now, before, lowerIsBetter = true) => { if (before == null) return ''; const dd = now - before; if (!dd) return '<span class="muted">same as last month</span>'; const good = lowerIsBetter ? dd < 0 : dd > 0; return `<span class="${good ? 'ok-t' : 'bad-t'}">${dd > 0 ? '▲' : '▼'} ${Math.abs(dd)} vs last month</span>`; };
+  const person = (p) => {
+    const bk = p.buckets, maxB = Math.max(1, ...Object.values(bk));
+    const rows = [['On time', bk.onTime], ['1–5 min', bk.m1_5], ['6–15 min', bk.m6_15], ['16–30 min', bk.m16_30], ['31–60 min', bk.m31_60], ['60+ min', bk.m60]];
+    const days = p.byDay.filter((x) => x.came);
+    return `<div class="card">
+      <div class="row between"><h2 style="margin:0">${esc(p.name)}</h2><span class="small ${p.pct >= 50 ? 'bad-t' : p.pct >= 25 ? 'warn-t' : 'ok-t'}"><b>${p.lates}</b> late of ${p.came} days (${p.pct}%)</span></div>
+      <div class="grid stats" style="margin-top:.5rem">
+        <div class="stat ${p.lates ? 'warn' : ''}"><div class="v">${p.lates}</div><div class="l">Late days<br><span class="small">${delta(p.lates, p.prev.came ? p.prev.lates : null)}</span></div></div>
+        <div class="stat"><div class="v">${num(p.minutes)}</div><div class="l">Minutes late in total</div></div>
+        <div class="stat"><div class="v">${p.median}</div><div class="l">Usual minutes late<br><span class="small muted">avg ${p.avg} · worst ${p.max}</span></div></div>
+        ${p.cut != null ? `<div class="stat bad"><div class="v money">${money(p.cut)}</div><div class="l">Cut for short time</div></div>` : ''}
+      </div>
+      ${p.tips.length ? `<h3 style="margin:.8rem 0 .3rem">What stands out</h3><ul class="list">${p.tips.map((t) => `<li><b>${esc(t.t)}</b><br><span class="small">💡 ${esc(t.fix)}</span></li>`).join('')}</ul>` : '<p class="small muted">Not enough days yet to see a pattern.</p>'}
+      <details style="margin-top:.6rem"><summary class="small">How late, by day and by shift start</summary>
+        <table class="pv-tab" style="margin-top:.4rem"><tbody>${rows.map(([l, n]) => `<tr><td>${l}</td><td style="width:55%">${bar(n, maxB)}</td><td>${n}</td></tr>`).join('')}</tbody></table>
+        <table class="pv-tab" style="margin-top:.6rem"><thead><tr><th>Day</th><th>Came</th><th>Late</th><th>Min</th></tr></thead><tbody>${days.map((x) => `<tr><td>${x.day}</td><td>${x.came}</td><td>${x.late}</td><td>${x.minutes}</td></tr>`).join('')}</tbody></table>
+        ${p.byStart.length > 1 ? `<table class="pv-tab" style="margin-top:.6rem"><thead><tr><th>Shift starts</th><th>Came</th><th>Late</th><th>Min</th></tr></thead><tbody>${p.byStart.map((x) => `<tr><td>${esc(x.start)}</td><td>${x.came}</td><td>${x.late}</td><td>${x.minutes}</td></tr>`).join('')}</tbody></table>` : ''}
+        <p class="small muted" style="margin-top:.4rem">After a day off: ${p.afterOff.late}/${p.afterOff.came} late · other days: ${p.normal.late}/${p.normal.came} · 1st half: ${p.firstHalf.late}/${p.firstHalf.came} · 2nd half: ${p.secondHalf.late}/${p.secondHalf.came}${p.early ? ` · left early ${p.early}× (${p.earlyMinutes} min)` : ''}${p.noOut ? ` · no punch-out ${p.noOut}×` : ''}${p.absents ? ` · absent ${p.absents}` : ''}</p>
+      </details>
+      <details style="margin-top:.4rem"><summary class="small">Every day (${p.days.length})</summary>
+        <table class="pv-tab" style="margin-top:.4rem"><thead><tr><th>Date</th><th>Shift</th><th>In</th><th>Late</th></tr></thead><tbody>${p.days.map((x) => `<tr><td>${esc(x.wd)} ${+x.date.slice(8)}</td><td>${esc(x.start || '')}</td><td>${x.in ? esc(fmtTime(x.in)) : '–'}</td><td class="${x.late > 15 ? 'bad-t' : x.late ? 'warn-t' : 'ok-t'}">${x.late ? x.late + ' min' : '✓'}</td></tr>`).join('')}</tbody></table>
+        ${p.notes.length ? `<p class="small" style="margin-top:.4rem"><b>Notes on late days:</b><br>${p.notes.map((n) => `${esc(fmtDate(n.date))}: ${esc(n.note)}`).join('<br>')}</p>` : '<p class="small muted" style="margin-top:.4rem">No reasons were written on late days – the app only knows the times, not why.</p>'}
+      </details>
+    </div>`;
+  };
+  el.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">⏰ Late insights</h2>${monthPicker('li')}</div>
+    <p class="small muted" style="margin:.4rem 0 0">Late = punched in more than ${d.grace} min after the shift start. Limit ${d.lateLimit} lates a month, then each late is a half day. Only you can see this.</p></div>
+    ${ppl.map(person).join('') || '<div class="card muted">No staff with attendance rules.</div>'}`;
+  bindMonthPicker(el, () => lateInsightsView(el));
 }
