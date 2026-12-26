@@ -368,6 +368,12 @@ function migrate(state) {
   fillSalaryPlans(state);
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
+  // punch in only at the office (500 ft around it); Gull can punch in from anywhere
+  if (!state.officeGeo2026) {
+    state.settings.office = state.settings.office || { lat: 32.5675654, lng: 72.1512163, radiusFt: 500 };
+    if (process.env.SKIP_COMPANY_DATA !== '1') { const g = state.users.find((u) => u.username === 'gull'); if (g) g.anyLocation = true; }
+    state.officeGeo2026 = true;
+  }
   // markups bonus: Rs 50 for every markup above the monthly target (instead of a fixed Rs 2,000)
   if (!state.bonus50) { state.markupsBonus = { mode: 'each', amount: 50 }; state.bonus50 = true; }
   // 24–25 Dec 2026 were official off days: holidays, and the leave marked on them no longer counts
@@ -659,7 +665,7 @@ async function saveDb() {
 }
 const findUser = (u) => { const n = String(u || '').toLowerCase().trim(); return db.users.find((x) => x.username === n) || (/\s/.test(n) ? db.users.find((x) => x.username === n.replace(/\s+/g, '')) : undefined); };
 const publicUser = (u) => ({
-  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
+  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
   about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
@@ -1091,6 +1097,25 @@ function workReminder(now = Date.now()) {
 /** Staff still punched in OUT_ALERT_MIN after their shift ended (forgot to punch out). */
 const OUT_ALERT_MIN = 60;
 const AUTO_OUT_MIN = 10;
+/** Metres between two points (haversine). */
+function distM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = Math.PI / 180, dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+/** Punch-in location check: within the office radius (+ up to 50 m for GPS accuracy). Returns what to store, or throws. */
+function checkPunchLocation(u, body) {
+  const o = db.settings.office;
+  if (!o || o.lat == null || o.off || u.anyLocation || noRules(u)) return null;
+  const lat = Number(body?.lat), lng = Number(body?.lng), acc = Math.max(0, Number(body?.accuracy) || 0);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Turn on location (GPS) and allow it for this app – you can only punch in at the office.');
+  const d = distM(lat, lng, o.lat, o.lng), radius = (Number(o.radiusFt) || 500) * 0.3048;
+  if (d > radius + Math.min(acc, 50)) {
+    const ft = Math.round(d / 0.3048);
+    bad(`You are about ${ft >= 5280 ? (ft / 5280).toFixed(1) + ' miles' : ft.toLocaleString('en-US') + ' ft'} from the office. Punch in only works within ${o.radiusFt || 500} ft of the office.${acc > 50 ? ' (Your GPS is not exact right now – step outside or wait a few seconds and try again.)' : ''}`);
+  }
+  return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, acc: Math.round(acc), m: Math.round(d) };
+}
 /** Forgot to punch out: 10 min after the shift ends, punch out at the shift's end time (working days only). */
 function autoPunchOut(now = Date.now()) {
   let n = 0;
@@ -3307,7 +3332,8 @@ async function api(req, res, url, body) {
       const sd = shiftDateFor(me, now);
       const k = recKey(me.username, sd);
       if (db.attendance[k]?.in) bad('You already punched in for this shift.');
-      db.attendance[k] = { ...(db.attendance[k] || {}), in: now, out: null };
+      const loc = checkPunchLocation(me, body);
+      db.attendance[k] = { ...(db.attendance[k] || {}), in: now, out: null, ...(loc ? { inLoc: loc } : {}) };
       await saveDb();
       return send(res, 200, { ok: true, date: sd, in: now });
     }
@@ -3896,6 +3922,7 @@ async function api(req, res, url, body) {
         if (body.active !== undefined) u.active = !!body.active;
         if (body.noAttendance !== undefined) u.noAttendance = !!body.noAttendance;
         if (body.minuteCut !== undefined) u.minuteCut = !!body.minuteCut;
+        if (body.anyLocation !== undefined) u.anyLocation = !!body.anyLocation;
         if (body.projects !== undefined) u.projects = validAssignments(body.projects);
         if (body.password) {
           if (String(body.password).length < 6) bad('Password must be at least 6 characters');
@@ -4244,6 +4271,11 @@ async function api(req, res, url, body) {
       }
       if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
       if (body.hourlyReminder !== undefined) s.hourlyReminder = !!body.hourlyReminder;
+      if (body.office !== undefined) {
+        const o = body.office || {}; const lat = Number(o.lat), lng = Number(o.lng), ft = Number(o.radiusFt);
+        if (o.off) s.office = { ...(s.office || {}), off: true };
+        else { if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Bad office location'); if (!(ft >= 50 && ft <= 50000)) bad('Distance must be 50 – 50,000 ft'); s.office = { lat, lng, radiusFt: Math.round(ft) }; }
+      }
       for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes', 'workReminderMinutes', 'adminPreShiftMinutes']) {
         if (body[k] !== undefined) { const v = Number(body[k]); if (!Number.isInteger(v) || v < 0 || v > 600) bad(`Bad ${k}`); s[k] = v; }
       }
@@ -4324,7 +4356,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

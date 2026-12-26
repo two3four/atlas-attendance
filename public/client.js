@@ -968,7 +968,7 @@ async function userToday(v) {
     rf.querySelectorAll('[data-cancelrep]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/user/reports/' + b.dataset.cancelrep, { method: 'DELETE' }); toast('Report cancelled'); renderView(); }));
   }
   const pin = document.getElementById('punchIn');
-  if (pin) pin.onclick = () => withBtn(pin, async () => { await api('/api/user/punch-in', { method: 'POST' }); toast('Punched in. Have a great day!'); renderView(); });
+  if (pin) pin.onclick = () => withBtn(pin, async () => { const loc = await getLocation(); await api('/api/user/punch-in', { method: 'POST', body: loc || {} }); toast('Punched in. Have a great day!'); renderView(); });
   const pout = document.getElementById('punchOut');
   if (pout) pout.onclick = () => {
     openModal(`<h2>Punch out now?</h2><p class="muted">Your shift ends at ${t12(d.shiftEnd)}.</p>
@@ -1039,6 +1039,14 @@ function glanceHTML(r) {
       </div>`; }).join('')}
     <div class="small muted" style="margin-top:.4rem">Tap a day for details. A dot on a green day = came late / left early.</div></div>`;
 }
+/** The phone's location for punch-in (null if not allowed / not available – the server decides if that's OK). */
+function getLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition((p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+      () => resolve(null), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
 function dayRows(days, { admin = false } = {}) {
   const shown = days.filter((d) => d.status !== 'upcoming').reverse();
   if (!shown.length) return '<p class="muted">No days recorded in this month yet.</p>';
@@ -1046,7 +1054,7 @@ function dayRows(days, { admin = false } = {}) {
     <div class="day">
       <div style="min-width:0">
         <div class="d">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="small muted">· ${esc(d.holiday)}</span>` : ''}</div>
-        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${d.extraMinutes ? ` · <span class="muted">+${dur(d.extraMinutes)} outside shift, not counted</span>` : ''}${d.halfReason ? ` · <span class="bad-t">half day: worked less than half the shift</span>` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}</div>
+        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${d.extraMinutes ? ` · <span class="muted">+${dur(d.extraMinutes)} outside shift, not counted</span>` : ''}${d.halfReason ? ` · <span class="bad-t">half day: worked less than half the shift</span>` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}${admin && d.inLoc ? ` · <span class="muted">📍 ${Math.round(d.inLoc.m / 0.3048)} ft from office</span>` : ''}</div>
         ${d.leave ? `<div class="t">Leave ${esc(d.leave.status)}: ${esc(d.leave.reason)}</div>` : ''}
         ${d.note ? `<div class="t">📝 ${esc(d.note)}</div>` : ''}
         ${(d.work || []).filter((w) => w.done !== null || w.target || w.hours).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}${w.hours ? ` · ${fmtHM(w.hours)} h` : ''}</div>`).join('')}
@@ -1305,6 +1313,7 @@ async function adminStaffDetail(v) {
         <div><label>Account</label><select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${u.active ? '' : 'selected'}>Disabled</option></select></div>
         <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="rules" ${u.noAttendance ? '' : 'checked'}> Attendance rules apply (punch in/out, late, absent, leave limits, salary cuts, reminders)</label></div>
         <div class="full"><label class="inline-check"><input type="checkbox" name="minuteCut" ${u.minuteCut ? 'checked' : ''}> Cut pay for short time at the hourly rate (minutes late in + minutes early out)</label></div>
+        <div class="full"><label class="inline-check"><input type="checkbox" name="anyLocation" ${u.anyLocation ? 'checked' : ''}> Can punch in from anywhere (not only at the office)</label></div>
         <div class="full"><label>Projects, project days &amp; targets</label>
           ${projects.length ? `<div class="sched">${projects.map((p) => { const a = asg(p.id); return `
             <div class="proj-row ${a ? '' : 'off'}" data-pid="${esc(p.id)}">
@@ -1363,7 +1372,7 @@ async function adminStaffDetail(v) {
     const projectsBody = [...f.querySelectorAll('.proj-row')].filter((row) => row.querySelector('[data-k=on]').checked).map((row) => ({
       projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null, days: readDays(row),
     }));
-    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules, minuteCut: !!d.minuteCut };
+    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules, minuteCut: !!d.minuteCut, anyLocation: !!d.anyLocation };
     if (r.moneyVisible) body.salary = Number(d.salary || 0);
     if (d.password) body.password = d.password;
     await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });
@@ -3308,6 +3317,10 @@ async function adminSettings(v) {
         <div><label>Counting starts from</label><input type="date" name="startDate" value="${esc(s.startDate)}"></div>
         <div><label>Paid leaves / month</label><input type="number" min="0" name="paidLeavesPerMonth" value="${s.paidLeavesPerMonth}" inputmode="numeric"></div>
         <div><label>Lates allowed before the 1-hour cut</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
+        <div class="full"><label>Office location (punch in only works near it)</label>
+          <div class="row" style="gap:.4rem"><input name="offLat" inputmode="decimal" placeholder="Latitude" value="${s.office?.lat ?? ''}"><input name="offLng" inputmode="decimal" placeholder="Longitude" value="${s.office?.lng ?? ''}"></div>
+          <div class="row" style="gap:.4rem;margin-top:.3rem"><input name="offFt" type="number" min="50" inputmode="numeric" value="${s.office?.radiusFt ?? 500}" style="width:7rem"><span class="small">ft around it</span><button type="button" class="ghost sm" id="offHere">📍 Use where I am</button></div>
+          <label class="inline-check small" style="margin-top:.3rem"><input type="checkbox" name="offOff" ${s.office?.off ? 'checked' : ''}> Turn off the location check for everyone</label></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
         <div><label>Admin alert if not punched in after (min)</label><input type="number" min="1" max="600" name="alertAfterMinutes" value="${s.alertAfterMinutes ?? 30}" inputmode="numeric"></div>
         <div><label>Tell admin before each shift starts (min, 0 = off)</label><input type="number" min="0" max="120" name="adminPreShiftMinutes" value="${s.adminPreShiftMinutes ?? 10}" inputmode="numeric"></div>
@@ -3332,9 +3345,12 @@ async function adminSettings(v) {
   v.querySelector('#copyCron').onclick = async () => { try { await navigator.clipboard.writeText(pi.cronUrl); toast('Link copied'); } catch { v.querySelector('#cronUrl').select(); } };
   v.querySelectorAll('[data-test]').forEach((b) => b.onclick = () => withBtn(b, async () => { const r = await api('/api/admin/push/test', { method: 'POST', body: { username: b.dataset.test } }); toast(r.sent ? `Test sent to ${r.sent} device(s)` : 'Could not reach that device'); }));
   const f = v.querySelector('#setForm');
-  f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => {
+  f.querySelector('#offHere').onclick = async (e) => { e.target.disabled = true; const loc = await getLocation(); e.target.disabled = false;
+    if (!loc) return toast('Could not get your location – allow location for this app', 'bad');
+    f.offLat.value = loc.lat.toFixed(7); f.offLng.value = loc.lng.toFixed(7); toast(`Location set (±${Math.round(loc.accuracy)} m). Press Save.`); };
+  f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:not([type=button])'), async () => {
     const d = formData(f);
-    const body = { companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), adminPreShiftMinutes: Number(d.adminPreShiftMinutes ?? 10), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
+    const body = { office: d.offOff ? { off: true } : { lat: Number(d.offLat), lng: Number(d.offLng), radiusFt: Number(d.offFt) }, companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), adminPreShiftMinutes: Number(d.adminPreShiftMinutes ?? 10), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
     const r = await api('/api/admin/settings', { method: 'PUT', body });
     Object.assign(S.settings, r); toast('Settings saved'); renderShell();
   }); };

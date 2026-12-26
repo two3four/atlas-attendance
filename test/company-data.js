@@ -34,6 +34,7 @@ const app = require('../server.js');
   { const ro = db.projects.find((p2) => p2.id === 'rosor');
     assert.equal(app.hourRateOn(ro, '2026-12-13'), 2430); assert.equal(app.hourRateOn(ro, '2026-12-14'), 2916); assert.equal(app.hourRateOn(ro, '2027-01-05'), 2916);
     db.hours['zubair|rosor|2026-12-13'] = 2; db.hours['zubair|rosor|2026-12-14'] = 3;
+    assert.equal(app.db.users.find((u) => u.username === "gull").anyLocation, true, "Gull can punch in from anywhere");
     assert.equal(app.hourIncome(ro, ['zubair'], '2026-12'), 2 * 2430 + 3 * 2916, 'each day at its own rate');
     assert.deepEqual(app.db.users.find((u) => u.username === "aliakbar").hourly, { hoursPerMonth: 240 }, "Ali paid by the hour");
     { const mo = app.localParts(Date.now(), app.db.settings.timezone).date.slice(0, 7); const parts = app.db.salaryPays[`raheel|${mo}`] || []; assert.ok(parts.some((x) => x.amount === 40000 && /dispatch/i.test(x.payer) && x.dueDate && x.dueDate.endsWith("-12") && x.dueDate.slice(0, 7) > mo), "dispatch 40k due on the 12th of next month"); assert.ok(parts.some((x) => x.amount === 90000 && x.payer === "Owner"), "owner pays 90k"); const ids = parts.map((x) => x.id).join(); app.fillSalaryPlans(app.db); assert.equal((app.db.salaryPays[`raheel|${mo}`] || []).map((x) => x.id).join(), ids, "same parts on every load"); }

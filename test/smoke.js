@@ -44,15 +44,22 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { schedule: sched.slice(0, 3) })).status, 400, 'schedule needs 7 days');
 
   // Punch in / out
-  assert.equal((await call('usman', 'POST', '/api/user/punch-in')).status, 200);
-  assert.equal((await call('usman', 'POST', '/api/user/punch-in')).status, 400, 'no double punch in');
+  // punch in only at the office (500 ft): no location / far away refused, near the office OK, Gull from anywhere
+  const office = { lat: 32.5675654, lng: 72.1512163 };
+  assert.deepEqual({ lat: app.db.settings.office.lat, lng: app.db.settings.office.lng, ft: app.db.settings.office.radiusFt }, { lat: office.lat, lng: office.lng, ft: 500 });
+  let pin = await call('usman', 'POST', '/api/user/punch-in'); assert.equal(pin.status, 400); assert.match(pin.d.error, /location/i);
+  pin = await call('usman', 'POST', '/api/user/punch-in', { lat: 32.5760, lng: 72.1512, accuracy: 10 }); assert.equal(pin.status, 400, 'about 3,100 ft away'); assert.match(pin.d.error, /ft from the office/);
+  assert.ok(Math.abs(app.distM(office.lat, office.lng, office.lat + 0.001, office.lng) - 111) < 1, 'distance maths');
+  assert.equal((await call('usman', 'POST', '/api/user/punch-in', { lat: office.lat + 0.0009, lng: office.lng, accuracy: 15 })).status, 200, '~330 ft away: inside 500 ft');
+  assert.equal(app.db.attendance[Object.keys(app.db.attendance).find((k) => k.startsWith("usman|"))].inLoc.m, 100);
+  assert.equal((await call('usman', 'POST', '/api/user/punch-in', office)).status, 400, 'no double punch in');
   assert.equal((await call('usman', 'POST', '/api/user/punch-out')).status, 200);
   assert.equal((await call('usman', 'POST', '/api/user/punch-out')).status, 400);
   // Admin resets the day -> user can punch in again
   const todayKey = Object.keys(app.db.attendance).find((k) => k.startsWith('usman|'));
   assert.equal((await call('admin', 'DELETE', '/api/admin/attendance', { username: 'usman', date: todayKey.split('|')[1] })).status, 200);
   assert.ok(!app.db.attendance[todayKey] || true);
-  assert.equal((await call('usman', 'POST', '/api/user/punch-in')).status, 200, 'punch in again after reset');
+  assert.equal((await call('usman', 'POST', '/api/user/punch-in', office)).status, 200, 'punch in again after reset');
 
   // Leave flow
   const db = app.db;
