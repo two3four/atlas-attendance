@@ -366,6 +366,8 @@ function migrate(state) {
     state.raheelPlan = true;
   }
   fillSalaryPlans(state);
+  // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
+  if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
   // markups bonus: Rs 50 for every markup above the monthly target (instead of a fixed Rs 2,000)
   if (!state.bonus50) { state.markupsBonus = { mode: 'each', amount: 50 }; state.bonus50 = true; }
   // 24–25 Dec 2026 were official off days: holidays, and the leave marked on them no longer counts
@@ -1088,6 +1090,24 @@ function workReminder(now = Date.now()) {
 
 /** Staff still punched in OUT_ALERT_MIN after their shift ended (forgot to punch out). */
 const OUT_ALERT_MIN = 60;
+const AUTO_OUT_MIN = 10;
+/** Forgot to punch out: 10 min after the shift ends, punch out at the shift's end time (working days only). */
+function autoPunchOut(now = Date.now()) {
+  let n = 0;
+  for (const u of db.users) {
+    if (u.role !== 'user' || !u.active || noRules(u)) continue;
+    for (const [k, r] of Object.entries(db.attendance)) {
+      const [name, date] = k.split('|');
+      if (name !== u.username || !r.in || r.out || isOffDay(u, date)) continue;
+      const { end } = shiftBounds(u, date);
+      if (now < end + AUTO_OUT_MIN * 60000 || r.in >= end || now - r.in > 48 * 3600000) continue;
+      r.out = end; r.autoOut = true;
+      if (!r.note) r.note = 'Auto punch-out at shift end';
+      n++;
+    }
+  }
+  return n;
+}
 function punchOutAlerts(now = Date.now()) {
   const out = [];
   for (const u of db.users) {
@@ -1267,8 +1287,18 @@ function computeMonth(u, month, now = Date.now()) {
     day.status = status;
     days.push(day);
   }
-  const salary = salaryFor(u, month);
-  const deduction = days.reduce((a, d) => a + d.deduction, 0);
+  let salary = salaryFor(u, month);
+  let deduction = days.reduce((a, d) => a + d.deduction, 0);
+  // paid by the hour (e.g. Ali Akbar): counted punch-in hours × monthly salary ÷ hours a month; never more than the monthly salary.
+  // No late/absent cuts – missing time is simply not paid.
+  let hourPay = null;
+  if (u.hourly?.hoursPerMonth) {
+    const full = fullSalaryFor(u, month), rate = full / u.hourly.hoursPerMonth, hours = t.workedMinutes / 60;
+    const earned = Math.min(full, hours * rate);
+    hourPay = { rate: round2(rate), hours: round2(hours), hoursPerMonth: u.hourly.hoursPerMonth, earned: round2(earned), capped: hours * rate > full, full };
+    for (const d of days) d.deduction = 0;
+    salary = earned; deduction = 0;
+  }
   return {
     month,
     user: publicUser(u),
@@ -1280,7 +1310,7 @@ function computeMonth(u, month, now = Date.now()) {
       lateLimit: s.lateLimit,
       latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
       deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut), lateHourCut: round2(t.lateHourCut), hourlyRate: perMinute ? round2(perMinute * 60) : null,
-      salary, deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)),
+      salary: round2(salary), deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)), hourPay,
     },
     work: workForMonth(u, month),
     days: days.map((d) => ({ ...d, work: d.status === 'upcoming' ? [] : workForDay(u, d.date), deduction: round2(d.deduction), statusLabel: STATUS_LABEL[d.status] || d.status })),
@@ -1659,6 +1689,7 @@ async function spaceGuard(now) {
 async function runNotifications(now = Date.now()) {
   const s = db.settings;
   try { autoFillHours(now); } catch (e) { console.error('auto hours:', e.message); }
+  try { autoPunchOut(now); } catch (e) { console.error('auto punch-out:', e.message); }
   if (db.lastBackupDay !== todayStr(now)) {
     try { await dailyBackup(now); db.lastBackupDay = todayStr(now); await spaceGuard(now); } catch (e) { console.error('backup / space guard:', e.message); }
   }
@@ -4293,7 +4324,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

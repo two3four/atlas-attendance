@@ -1202,7 +1202,7 @@ async function adminDashboard(v) {
         </div>
         ${(s.work || []).map((w) => `<div style="margin-top:.6rem"><div class="row between small"><span>🎯 ${esc(w.name)} this month</span><span><b>${num(w.done)}</b> / ${num(w.target)} · ${pctText(w.done, w.target)}</span></div>${progress(w.done, w.target)}</div>`).join('')}
         <div class="row between" style="margin-top:.7rem">
-          <span class="small muted">Salary ${mv ? money(t.salary) : HIDDEN} · cut <span style="color:var(--bad)">${mv ? money(t.deduction) : HIDDEN}</span></span>
+          <span class="small muted">${t.hourPay ? `⏱ ${num(t.hourPay.hours)} h × ${mv ? money(t.hourPay.rate) : HIDDEN}/h` : `Salary ${mv ? money(t.salary) : HIDDEN} · cut <span style="color:var(--bad)">${mv ? money(t.deduction) : HIDDEN}</span>`}</span>
           <b class="money">Net ${mv ? money(t.netSalary) : HIDDEN}</b>
         </div>
         ${mv && !t.salary ? '<div class="small" style="color:var(--warn)">⚠ Salary not set — open to add it.</div>' : ''}
@@ -1327,11 +1327,12 @@ async function adminStaffDetail(v) {
       ${statsBlock(t)}
       <div style="margin-top:.8rem">${moneyBar(r.moneyVisible)}</div>
       ${r.moneyVisible ? `<div style="margin-top:.8rem"><table class="calc"><tbody>
-        <tr><td>Monthly salary</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
-        <tr><td>Per day (salary ÷ 30)</td><td class="money" style="text-align:right">${money(r.perDay)}</td></tr>
+        <tr><td>${t.hourPay ? "Earned (hours × rate)" : "Monthly salary"}</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
+        ${t.hourPay ? '' : `<tr><td>Per day (salary ÷ 30)</td><td class="money" style="text-align:right">${money(r.perDay)}</td></tr>
         <tr><td>Absents (incl. ${t.unpaidLeaves} leave over limit) × ${money(r.perDay)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.absents * r.perDay)}</td></tr>
         ${t.lateHours ? `<tr><td>Lates over the limit (${t.lateHours} × 1 hour)</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.lateHourCut)}</td></tr>` : ''}
         <tr><td>Half days${t.lateHalfDays ? ` (${t.lateHalfDays} from lates)` : ''} × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
+        `}${t.hourPay ? `<tr><td colspan="2" class="small" style="color:var(--info,#2563eb)">⏱ Paid by the hour: ${money(t.hourPay.full)} ÷ ${t.hourPay.hoursPerMonth} h = <b>${money(t.hourPay.rate)}/h</b> × <b>${num(t.hourPay.hours)} h</b> worked = <b>${money(t.hourPay.earned)}</b>${t.hourPay.capped ? ' (capped at the monthly salary)' : ''}. No late/absent cuts – missing time is just not paid.</td></tr>` : ''}
         <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
       </tbody></table></div>` : `<p class="small muted">Deductions: <b>${t.deductionDays}</b> day(s) (${t.absents} absent, ${t.halfDays} half day). Amounts are hidden.</p>`}
       ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}

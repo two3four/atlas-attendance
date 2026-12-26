@@ -40,6 +40,23 @@ const app = require('../server.js');
   for (let d = 2; d <= 6; d++) { const date = `2026-11-0${d}`; db.attendance[`gull|${date}`] = { in: app.zonedToUtc(date, '09:30', db.settings.timezone), out: app.zonedToUtc(date, '17:00', db.settings.timezone) }; }
   const nov = app.computeMonth(gull, '2026-11', Date.UTC(2026, 11, 5));
   assert.equal(nov.totals.lateHalfDays, 5 - lim); assert.equal(nov.totals.lateHours, 0);
+  // paid by the hour: salary ÷ 240 h × counted hours, no late/absent cuts, never above the salary
+  const hz = db.users.find((u) => u.username === 'hamza');
+  hz.schedule = [0, 1, 2, 3, 4, 5, 6].map((i) => ({ on: i >= 1 && i <= 5, start: '17:00', end: '05:00' })); hz.breakMinutes = 30; hz.salary = 24000; hz.minuteCut = false; hz.startDate = null;
+  hz.hourly = { hoursPerMonth: 240 };
+  const tz = db.settings.timezone;
+  db.attendance['hamza|2030-04-01'] = { in: app.zonedToUtc('2030-04-01', '17:00', tz), out: app.zonedToUtc('2030-04-02', '05:00', tz) }; // 12 h − 30 min = 11.5 h
+  db.attendance['hamza|2030-04-02'] = { in: app.zonedToUtc('2030-04-02', '18:00', tz), out: app.zonedToUtc('2030-04-03', '03:00', tz) }; // late, 9 h − 30 min = 8.5 h
+  const hm = app.computeMonth(hz, '2030-04', Date.UTC(2030, 3, 10));
+  assert.equal(hm.totals.hourPay.rate, 100); assert.equal(hm.totals.hourPay.hours, 20);
+  assert.equal(hm.totals.netSalary, 2000, '20 h × Rs 100'); assert.equal(hm.totals.deduction, 0);
+  // auto punch-out 10 min after the shift end, at the shift end
+  db.attendance['hamza|2030-04-10'] = { in: app.zonedToUtc('2030-04-10', '17:02', tz) };
+  assert.equal(app.autoPunchOut(app.zonedToUtc('2030-04-11', '05:05', tz)), 0, 'not before 10 min');
+  assert.equal(app.autoPunchOut(app.zonedToUtc('2030-04-11', '05:11', tz)), 1);
+  assert.equal(db.attendance['hamza|2030-04-10'].out, app.zonedToUtc('2030-04-11', '05:00', tz)); assert.ok(db.attendance['hamza|2030-04-10'].autoOut);
+  db.attendance['hamza|2030-04-13'] = { in: app.zonedToUtc('2030-04-13', '17:00', tz) }; // Saturday = off day: left alone
+  app.autoPunchOut(app.zonedToUtc('2030-04-15', '12:00', tz)); assert.ok(!db.attendance['hamza|2030-04-13'].out);
   console.log('Late insight tests passed ✔');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
