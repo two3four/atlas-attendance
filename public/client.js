@@ -1345,6 +1345,8 @@ async function adminStaffDetail(v) {
         ${t.waived ? `<tr><td>Not deducted (allowed by admin)</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.waived)}</td></tr>` : ''}
         ${t.bonus ? `<tr><td>Bonus${t.bonusNote ? ' – ' + esc(t.bonusNote) : ''}</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.bonus)}</td></tr>` : ''}
         <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
+        ${r.clientPays ? `<tr><td class="small">Client pays (${esc(r.clientPays.names.join(', '))})</td><td class="money" style="text-align:right">${money(r.clientPays.amount)}</td></tr>
+        <tr><td class="small"><b>You keep</b> (client − ${esc(u.name.split(' ')[0])}'s pay)</td><td class="money" style="text-align:right;color:var(--ok)"><b>${money(r.clientPays.keep)}</b></td></tr>` : ''}
       </tbody></table></div>` : `<p class="small muted">Deductions: <b>${t.deductionDays}</b> day(s) (${t.absents} absent, ${t.halfDays} half day). Amounts are hidden.</p>`}
       ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}
     </div>

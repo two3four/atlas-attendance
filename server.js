@@ -367,6 +367,20 @@ function migrate(state) {
   }
   fillSalaryPlans(state);
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
+  // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
+  if (!state.aliDispatch1L && process.env.SKIP_COMPANY_DATA !== '1') {
+    const al = state.users.find((u) => u.username === 'aliakbar');
+    if (al) {
+      let d = state.projects.find((x) => x.id === 'dispatch-ali');
+      if (!d) { d = { id: 'dispatch-ali', name: 'Dispatch – weekdays (Ali)', unit: 'hours', targetMode: 'day', ratePerHour: 0, teamDailyTarget: 0, teamMonthlyTarget: null, includeAdmin: false, active: true, billing: 'hour', incomePerUnit: 0, incomePerHour: 0, monthlyIncome: 100000, valuePerHour: Math.round(100000 / 240 * 100) / 100 }; state.projects.push(d); }
+      const old = state.projects.find((x) => x.id !== d.id && /dispatch/i.test(x.name || '') && (al.projects || []).some((a) => a.projectId === x.id));
+      if (old) {
+        al.projects = al.projects.map((a) => (a.projectId === old.id ? { ...a, projectId: d.id } : a));
+        for (const bag of [state.hours, state.work]) if (bag) for (const k of Object.keys(bag)) if (k.startsWith(`aliakbar|${old.id}|`)) { bag[k.replace(`aliakbar|${old.id}|`, `aliakbar|${d.id}|`)] = bag[k]; delete bag[k]; }
+      } else if (!(al.projects || []).some((a) => a.projectId === d.id)) (al.projects = al.projects || []).push({ projectId: d.id, dailyTarget: null, monthlyTarget: null, days: [false, true, true, true, true, true, false] });
+    }
+    state.aliDispatch1L = true;
+  }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
@@ -3938,7 +3952,14 @@ async function api(req, res, url, body) {
     if (um) {
       const u = findUser(um[1]);
       if (!u || u.role !== 'user') throw new HttpError(404, 'User not found');
-      if (um[2] && m === 'GET') return send(res, 200, hideMonth(computeMonth(u, month, now)));
+      if (um[2] && m === 'GET') {
+        const r = hideMonth(computeMonth(u, month, now));
+        if (me.role === 'owner') { // client income for projects only this person works on (e.g. Ali's weekday dispatch Rs 1 lakh)
+          const own = db.projects.filter((pr) => pr.monthlyIncome && (u.projects || []).some((a) => a.projectId === pr.id) && projectMembers(pr.id).every((x) => x.username === u.username));
+          if (own.length) { const inc = own.reduce((a, pr) => a + pr.monthlyIncome, 0); r.clientPays = { amount: inc, names: own.map((pr) => pr.name), keep: r2(inc - r.totals.netSalary) }; }
+        }
+        return send(res, 200, r);
+      }
       if (!um[2] && m === 'PUT') {
         if (body.name !== undefined) { const n = String(body.name).trim(); if (!n) bad('Name required'); u.name = n; }
         if (body.schedule !== undefined) u.schedule = validSchedule(body.schedule);
