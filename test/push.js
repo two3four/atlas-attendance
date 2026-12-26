@@ -57,8 +57,10 @@ const b64u = (b) => Buffer.from(b).toString('base64url');
   assert.deepEqual(await run(T('2026-12-19', '00:50')), ['admin'], 'admin reminded again 1h later');
   assert.ok((await run(T('2026-12-19', '02:05'))).includes('usman'), 'shift ended, punch out');
   assert.deepEqual(await run(T('2026-12-19', '02:10')), [], 'not again within 15 min');
+  // 10 min after the shift end the app punched usman out at the shift end, so no more "still in" alerts
+  assert.equal(db.attendance[`usman|${D}`].out, T('2026-12-19', '02:00')); assert.ok(db.attendance[`usman|${D}`].autoOut, 'auto punch-out');
   const late = await run(T('2026-12-19', '03:10'));
-  assert.ok(late.includes('usman') && late.includes('admin'), 'still in: usman again + admin forgot-punch-out');
+  assert.ok(!late.includes('usman') && !late.includes('admin'), 'punched out automatically: no forgot-punch-out alerts');
   assert.ok(!late.includes('gull'), 'nothing for gull on her leave day');
   // cron endpoint needs the key
   const info = await call('admin', 'POST', '/api/admin/push/info');

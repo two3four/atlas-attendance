@@ -19,6 +19,7 @@ const app = require('../server.js');
   { const al = db.users.find((u) => u.username === 'aliakbar');
     assert.ok(al && al.name === 'Ali Akbar' && al.salary === 25000 && db.salaryMonth['aliakbar|2026-12'] == null && al.breakMinutes === 30 && al.noOutReminder && al.preShiftMinutes === 10);
     assert.deepEqual(al.schedule.map((d) => d.on), [false, true, true, true, true, true, false]); assert.equal(al.schedule[1].start, '17:00');
+    const hr0 = al.hourly; delete al.hourly; // salary rules below (proration, raise) – hourly pay is checked separately
     assert.equal(app.computeMonth(al, '2026-12').totals.salary, 14516.13, 'Dec: 25,000 × 18/31 days');
     assert.equal(al.salary, 25000); assert.deepEqual({ s: al.pendingRaise.salary, f: al.pendingRaise.from }, { s: 30000, f: '2027-01-13' });
     assert.equal(app.computeMonth(al, '2027-01').totals.salary, 25000, 'not approved: stays 25k');
@@ -27,7 +28,7 @@ const app = require('../server.js');
     assert.equal(app.computeMonth(al, '2027-01').totals.salary, Math.round(((12 * 25000 + 19 * 30000) / 31) * 100) / 100);
     assert.equal(app.computeMonth(al, '2027-02').totals.salary, 30000);
     assert.equal(app.computeMonth(al, '2026-12').totals.salary, 14516.13, 'December unchanged');
-    al.salary = 25000; delete al.pastSalaries;
+    al.salary = 25000; delete al.pastSalaries; al.hourly = hr0;
     assert.ok(require('crypto').scryptSync('aliakbar@0092', al.salt, 64).toString('hex') === al.hash, 'password');
     assert.ok(al.projects.length === 1 && /dispatch/i.test(db.projects.find((p2) => p2.id === al.projects[0].projectId).name), 'Dispatch only'); }
   { const ro = db.projects.find((p2) => p2.id === 'rosor');
