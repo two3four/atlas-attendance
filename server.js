@@ -353,6 +353,19 @@ function migrate(state) {
     }
     state.hamzaWeekend0506 = true;
   }
+  // Raheel every month: Rs 40,000 from the dispatch client (it comes on the 12th of the next month) + Rs 90,000 from the owner
+  if (!state.raheelPlan && process.env.SKIP_COMPANY_DATA !== '1') {
+    state.salaryPlans = state.salaryPlans || {};
+    state.salaryPlans.raheel = { from: '2026-12', parts: [
+      { amount: 40000, payer: 'Dispatch (third party)', note: 'Dispatch income', dueDayNextMonth: 12 },
+      { amount: 90000, payer: 'Owner', note: '' }] };
+    for (const [k, l] of Object.entries(state.salaryPays || {})) {
+      const [un, mo] = k.split('|'); if (un !== 'raheel') continue;
+      for (const x of l) if (x.amount === 40000 && /third party/i.test(x.payer) && !x.dueDate) { x.payer = 'Dispatch (third party)'; x.note = 'Dispatch income'; x.dueDate = `${nextMonthOf(mo)}-12`; }
+    }
+    state.raheelPlan = true;
+  }
+  fillSalaryPlans(state);
   // markups bonus: Rs 50 for every markup above the monthly target (instead of a fixed Rs 2,000)
   if (!state.bonus50) { state.markupsBonus = { mode: 'each', amount: 50 }; state.bonus50 = true; }
   // 24–25 Dec 2026 were official off days: holidays, and the leave marked on them no longer counts
@@ -1470,6 +1483,22 @@ function assertEditable(me, date, now = Date.now()) {
   if (date > todayStr(now)) bad('That date is in the future.');
 }
 
+function nextMonthOf(month) { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`; }
+/** Repeating salary splits (e.g. Raheel): each month from the plan's start gets its parts, with the same ids on every load. */
+function fillSalaryPlans(state, now = Date.now()) {
+  const cur = localParts(now, state.settings?.timezone || 'Asia/Karachi').date.slice(0, 7);
+  state.salaryPays = state.salaryPays || {};
+  for (const [un, plan] of Object.entries(state.salaryPlans || {})) {
+    if (!state.users.some((u) => u.username === un)) continue;
+    for (let mo = plan.from, i = 0; mo <= cur && i < 120; mo = nextMonthOf(mo), i++) {
+      const key = `${un}|${mo}`;
+      if ((state.salaryPays[key] || []).length || (state.salaryPlanSkip || {})[key]) continue;
+      state.salaryPays[key] = plan.parts.map((x, j) => ({
+        id: crypto.createHash('md5').update(`plan|${key}|${j}`).digest('hex').slice(0, 12), amount: x.amount, payer: x.payer, note: x.note || '',
+        status: 'due', paidAt: null, at: 0, ...(x.dueDayNextMonth ? { dueDate: `${nextMonthOf(mo)}-${pad(x.dueDayNextMonth)}` } : {}) }));
+    }
+  }
+}
 /** Salary payments for a month: each person's net salary split into parts (who pays, paid or due). */
 function salaryPayments(month, now = Date.now()) {
   const people = db.users.filter((u) => u.role === 'user' || u.role === 'admin');
@@ -1635,6 +1664,7 @@ async function runNotifications(now = Date.now()) {
   }
   let sent = await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
   sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
+  sent += await salaryPartReminders(now).catch((e) => { console.error('salary reminders:', e.message); return 0; });
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
     const date = shiftDateFor(u, now);
@@ -2456,6 +2486,19 @@ function loanOut(l) {
   return { ...l, total, paid, owed: r2(Math.max(0, total - paid)), hasApprox: l.given.some((x) => x.approx), since: first, wa: waDigits(l.phone) };
 }
 /** Once a day (owner's chosen hour): who still owes money – ask them. */
+/** Owner: a salary part with a date (e.g. Raheel's dispatch Rs 40,000 on the 12th) – remind on that day. */
+async function salaryPartReminders(now) {
+  const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
+  const today = todayStr(now);
+  if (!owners.length || localParts(now, db.settings.timezone).minutes < 11 * 60) return 0;
+  let sent = 0;
+  for (const [k, l] of Object.entries(db.salaryPays || {})) for (const x of l || []) {
+    if (x.status === 'paid' || x.dueDate !== today) continue;
+    const [un, mo] = k.split('|');
+    sent += await pushOnce(`salpart|${x.id}`, owners, { title: `💵 ${findUser(un)?.name || un}: Rs ${Math.round(x.amount).toLocaleString('en-PK')} due today`, body: `${x.payer}${x.note ? ' – ' + x.note : ''} for ${mo}. Tick it in Owner → Salary payments when paid.`, tag: 'salpart', url: '/#owner' }, now);
+  }
+  return sent;
+}
 async function loanReminders(now) {
   if (db.loanReminder === false) return 0;
   const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
@@ -3585,7 +3628,7 @@ async function api(req, res, url, body) {
       const salaryOverdue = [];
       for (const [k, l] of Object.entries(db.salaryPays)) {
         const [un, mo] = k.split('|'); if (!(mo < month)) continue;
-        const amt = r2((l || []).filter((x) => x.status !== 'paid').reduce((a, x) => a + x.amount, 0));
+        const amt = r2((l || []).filter((x) => x.status !== 'paid' && !(x.dueDate && x.dueDate > todayStr(now))).reduce((a, x) => a + x.amount, 0)); // not overdue before its date
         if (amt > 0) salaryOverdue.push({ username: un, name: findUser(un)?.name || un, month: mo, amount: amt });
       }
       salaryOverdue.sort((a, b) => (a.month < b.month ? -1 : 1));
@@ -3627,7 +3670,11 @@ async function api(req, res, url, body) {
         await saveDb();
         return send(res, 200, part);
       }
-      if (m === 'DELETE') { list.splice(list.indexOf(part), 1); await saveDb(); return send(res, 200, { ok: true }); }
+      if (m === 'DELETE') {
+        list.splice(list.indexOf(part), 1);
+        if (!list.length) { const key = Object.keys(db.salaryPays).find((k) => db.salaryPays[k] === list); if (key) (db.salaryPlanSkip ||= {})[key] = true; } // removed on purpose – don't fill it again
+        await saveDb(); return send(res, 200, { ok: true });
+      }
     }
     if (p === '/api/owner/profit-history' && m === 'GET') {
       // income, costs and profit per month for a range (owner reports)
@@ -4246,7 +4293,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { lateInsights, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

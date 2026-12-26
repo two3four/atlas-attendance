@@ -84,7 +84,7 @@ async function ownerMain(v) {
         ${x.parts.length ? x.parts.map((pt) => `<div class="pay-part">
             <label class="inline-check"><input type="checkbox" data-paypart="${pt.id}" ${pt.status === 'paid' ? 'checked' : ''}> <b>${money(pt.amount)}</b>&nbsp;· ${esc(pt.payer)}</label>
             <button class="ghost sm" style="color:var(--bad)" data-delpart="${pt.id}" aria-label="Remove part">✕</button>
-            <span class="small muted pay-meta">${pt.status === 'paid' && pt.paidAt ? '✓ paid ' + esc(new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(pt.paidAt)) : 'due'}${pt.note ? ' · ' + esc(pt.note) : ''}</span></div>`).join('')
+            <span class="small muted pay-meta">${pt.status === 'paid' && pt.paidAt ? '✓ paid ' + esc(new Intl.DateTimeFormat('en-GB', { timeZone: tz(), day: 'numeric', month: 'short' }).format(pt.paidAt)) : pt.dueDate ? 'comes ' + esc(fmtDate(pt.dueDate, { day: 'numeric', month: 'short' })) : 'due'}${pt.note ? ' · ' + esc(pt.note) : ''}</span></div>`).join('')
           : `<div class="pay-part"><label class="inline-check"><input type="checkbox" data-payfull="${esc(x.username)}" data-amt="${x.net}"> <b>${money(x.net)}</b>&nbsp;· Owner (full salary)</label><span></span><span class="small muted pay-meta">due</span></div>`}
         ${x.parts.length && x.unplanned ? `<div class="small" style="color:var(--warn)">Not planned yet: ${money(x.unplanned)}</div>` : ''}
         <button class="ghost sm" data-addpart="${esc(x.username)}" data-left="${x.parts.length ? x.unplanned : x.net}">+ Add / split payment</button>
