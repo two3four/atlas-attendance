@@ -34,6 +34,7 @@ const app = require('../server.js');
     assert.equal(app.hourRateOn(ro, '2026-12-13'), 2430); assert.equal(app.hourRateOn(ro, '2026-12-14'), 2916); assert.equal(app.hourRateOn(ro, '2027-01-05'), 2916);
     db.hours['zubair|rosor|2026-12-13'] = 2; db.hours['zubair|rosor|2026-12-14'] = 3;
     assert.equal(app.hourIncome(ro, ['zubair'], '2026-12'), 2 * 2430 + 3 * 2916, 'each day at its own rate');
+    assert.ok(["2026-12-24", "2026-12-25"].every((d) => app.db.settings.holidays.some((h) => h.date === d)), "24-25 Dec are holidays");
     delete db.hours['zubair|rosor|2026-12-13']; delete db.hours['zubair|rosor|2026-12-14']; }
   for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');
   const all = app.allExpenses();

@@ -353,6 +353,16 @@ function migrate(state) {
     }
     state.hamzaWeekend0506 = true;
   }
+  // 24–25 Dec 2026 were official off days: holidays, and the leave marked on them no longer counts
+  if (!state.off2425 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const H = [['2026-12-24', 'Official off'], ['2026-12-25', 'Quaid-e-Azam Day']];
+    state.settings.holidays = state.settings.holidays || [];
+    for (const [date, name] of H) if (!state.settings.holidays.some((h) => h.date === date)) state.settings.holidays.push({ date, name });
+    state.settings.holidays.sort((a, b) => a.date.localeCompare(b.date));
+    state.leaves = (state.leaves || []).filter((l) => !H.some(([d]) => d === l.date));
+    for (const [k, rec] of Object.entries(state.attendance || {})) if (H.some(([d]) => k.endsWith('|' + d)) && rec.override === 'leave') { delete rec.override; if (!rec.in && !rec.out && !rec.note) delete state.attendance[k]; }
+    state.off2425 = true;
+  }
   // Rosor: Rs 2,916 an hour from 14 Dec 2026 (Rs 2,430 before)
   if (!state.rosor2916 && process.env.SKIP_COMPANY_DATA !== '1') {
     const r = state.projects.find((x) => x.id === 'rosor');
