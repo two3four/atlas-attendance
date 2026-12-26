@@ -57,6 +57,18 @@ const app = require('../server.js');
   assert.equal(db.attendance['hamza|2030-04-10'].out, app.zonedToUtc('2030-04-11', '05:00', tz)); assert.ok(db.attendance['hamza|2030-04-10'].autoOut);
   db.attendance['hamza|2030-04-13'] = { in: app.zonedToUtc('2030-04-13', '17:00', tz) }; // Saturday = off day: left alone
   app.autoPunchOut(app.zonedToUtc('2030-04-15', '12:00', tz)); assert.ok(!db.attendance['hamza|2030-04-13'].out);
+  // salary slip: don't deduct some days, waive all, bonus
+  delete gull.minuteCut;
+  const before = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).totals;
+  const lateDay = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).days.find((d) => d.status === 'late_hour');
+  db.slips = { 'gull|2030-03': { waived: [lateDay.date], bonus: 1500, bonusNote: 'markups' } };
+  const sl = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).totals;
+  assert.ok(Math.abs(sl.waived - lateDay.deduction) < 0.02); assert.ok(Math.abs(sl.deduction - (before.deduction - lateDay.deduction)) < 0.02);
+  assert.ok(Math.abs(sl.netSalary - (before.netSalary + lateDay.deduction + 1500)) < 0.02, 'net = salary − deductions left + bonus');
+  db.slips['gull|2030-03'].waiveAll = true;
+  const sa = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).totals;
+  assert.equal(sa.deduction, 0); assert.equal(sa.netSalary, sa.salary + 1500);
+  delete db.slips;
   console.log('Late insight tests passed ✔');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

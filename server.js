@@ -1324,6 +1324,12 @@ function computeMonth(u, month, now = Date.now()) {
     for (const d of days) d.deduction = 0;
     salary = earned; deduction = 0;
   }
+  // salary slip: the admin/owner can choose not to deduct some days (or all), and add a bonus
+  const slip = db.slips?.[`${u.username}|${month}`] || {};
+  let waived = 0;
+  for (const d of days) if (d.deduction > 0 && (slip.waiveAll || (slip.waived || []).includes(d.date))) { d.waived = d.deduction; waived += d.deduction; d.deduction = 0; }
+  deduction -= waived;
+  const bonus = Math.max(0, Number(slip.bonus) || 0);
   return {
     month,
     user: publicUser(u),
@@ -1335,10 +1341,11 @@ function computeMonth(u, month, now = Date.now()) {
       lateLimit: s.lateLimit,
       latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
       deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut), lateHourCut: round2(t.lateHourCut), hourlyRate: perMinute ? round2(perMinute * 60) : null,
-      salary: round2(salary), deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)), hourPay,
+      salary: round2(salary), deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction) + bonus), hourPay,
+      waived: round2(waived), waiveAll: !!slip.waiveAll, bonus: round2(bonus), bonusNote: slip.bonusNote || '', slipNote: slip.note || '', slipBy: slip.by || null, slipAt: slip.at || null,
     },
     work: workForMonth(u, month),
-    days: days.map((d) => ({ ...d, work: d.status === 'upcoming' ? [] : workForDay(u, d.date), deduction: round2(d.deduction), statusLabel: STATUS_LABEL[d.status] || d.status })),
+    days: days.map((d) => ({ ...d, work: d.status === 'upcoming' ? [] : workForDay(u, d.date), deduction: round2(d.deduction), ...(d.waived ? { waived: round2(d.waived) } : {}), statusLabel: STATUS_LABEL[d.status] || d.status })),
   };
 }
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -3351,8 +3358,8 @@ async function api(req, res, url, body) {
       const r = computeMonth(me, month, now);
       // Staff see counts, not salary figures.
       delete r.perDay; r.user.salary = undefined;
-      for (const k of ['salary', 'deduction', 'netSalary']) delete r.totals[k];
-      r.days.forEach((d) => delete d.deduction);
+      for (const k of ['salary', 'deduction', 'netSalary', 'waived', 'bonus', 'bonusNote', 'slipNote', 'slipBy', 'minuteCut', 'lateHourCut', 'hourPay', 'hourlyRate']) delete r.totals[k];
+      r.days.forEach((d) => { delete d.deduction; delete d.waived; delete d.minuteCut; delete d.lateHourCut; });
       return send(res, 200, r);
     }
     /* ----- staff report work done; admin verifies and adds it ----- */
@@ -3845,6 +3852,7 @@ async function api(req, res, url, body) {
     if (me.role === 'admin') {
       const perm = (() => {
         if (p === '/api/admin/salary-unlock') return 'salaries';
+        if (p === '/api/admin/slip') return 'salaries';
         if (p.startsWith('/api/admin/users') && m !== 'GET') return 'staff';
         if (p.startsWith('/api/admin/projects') && m !== 'GET') return 'projects';
         if (p.startsWith('/api/admin/leaves/') && m === 'POST') return 'leaves';
@@ -3877,10 +3885,27 @@ async function api(req, res, url, body) {
       r.moneyVisible = moneyVisible;
       if (moneyVisible) return r;
       delete r.perDay; hideUser(r.user);
-      for (const k of ['salary', 'deduction', 'netSalary']) delete r.totals[k];
-      r.days.forEach((d) => delete d.deduction);
+      for (const k of ['salary', 'deduction', 'netSalary', 'waived', 'bonus', 'bonusNote', 'minuteCut', 'lateHourCut', 'hourPay', 'hourlyRate']) delete r.totals[k];
+      r.days.forEach((d) => { delete d.deduction; delete d.waived; delete d.minuteCut; delete d.lateHourCut; });
       return r;
     };
+    if (p === '/api/admin/slip' && m === 'PUT') { // salary slip: don't deduct chosen days / all, and a bonus
+      if (!moneyVisible) throw new HttpError(403, 'Enter your password to show salaries first');
+      const u = findUser(body.username); if (!u || u.role !== 'user') bad('Unknown person');
+      if (!isMonth(body.month)) bad('Bad month');
+      const k = `${u.username}|${body.month}`; db.slips = db.slips || {};
+      const cur0 = db.slips[k] || {};
+      const next = { ...cur0 };
+      if (body.waiveAll !== undefined) next.waiveAll = !!body.waiveAll;
+      if (body.waived !== undefined) { if (!Array.isArray(body.waived) || body.waived.some((d) => !isDate(d) || !d.startsWith(body.month))) bad('Bad days'); next.waived = [...new Set(body.waived)].sort(); }
+      if (body.bonus !== undefined) { const b = Number(String(body.bonus).replace(/[, ]/g, '')) || 0; if (!(b >= 0 && b <= 1e7)) bad('Bad bonus'); next.bonus = r2(b); }
+      if (body.bonusNote !== undefined) next.bonusNote = String(body.bonusNote).trim().slice(0, 120);
+      if (body.note !== undefined) next.note = String(body.note).trim().slice(0, 300);
+      next.by = me.name || me.username; next.at = now;
+      db.slips[k] = next;
+      await saveDb();
+      return send(res, 200, hideMonth(computeMonth(u, body.month, now)));
+    }
 
     if (p === '/api/admin/raise' && m === 'POST') {
       const u = findUser(body.username);

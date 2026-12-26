@@ -1342,14 +1342,18 @@ async function adminStaffDetail(v) {
         ${t.lateHours ? `<tr><td>Lates over the limit (${t.lateHours} × 1 hour)</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.lateHourCut)}</td></tr>` : ''}
         <tr><td>Half days${t.lateHalfDays ? ` (${t.lateHalfDays} from lates)` : ''} × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
         `}${t.hourPay ? `<tr><td colspan="2" class="small" style="color:var(--info,#2563eb)">⏱ Paid by the hour: ${money(t.hourPay.full)} ÷ ${t.hourPay.hoursPerMonth} h = <b>${money(t.hourPay.rate)}/h</b> × <b>${num(t.hourPay.hours)} h</b> worked = <b>${money(t.hourPay.earned)}</b>${t.hourPay.capped ? ' (capped at the monthly salary)' : ''}. No late/absent cuts – missing time is just not paid.</td></tr>` : ''}
+        ${t.waived ? `<tr><td>Not deducted (allowed by admin)</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.waived)}</td></tr>` : ''}
+        ${t.bonus ? `<tr><td>Bonus${t.bonusNote ? ' – ' + esc(t.bonusNote) : ''}</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.bonus)}</td></tr>` : ''}
         <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
       </tbody></table></div>` : `<p class="small muted">Deductions: <b>${t.deductionDays}</b> day(s) (${t.absents} absent, ${t.halfDays} half day). Amounts are hidden.</p>`}
       ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}
     </div>
+    ${r.moneyVisible ? '<div id="slipBox"></div>' : ''}
     <div class="card"><h2>Daily log</h2>${dayRows(r.days, { admin: true })}</div>
     <div class="card"><h2>Remove profile</h2><p class="small muted">Deletes ${esc(u.name)}'s login, attendance, leaves and project work records permanently. To only block login, set Account to Disabled instead.</p>
       <button class="danger block" id="delUser">Delete ${esc(u.name)}'s profile</button></div>`;
   bindMoneyBar(v);
+  if (r.moneyVisible) slipCard(v.querySelector('#slipBox'), r);
   bindMonthPicker(v, renderView);
   v.querySelectorAll('.proj-row [data-k=on]').forEach((c) => c.onchange = () => c.closest('.proj-row').classList.toggle('off', !c.checked));
   v.querySelector('#delUser').onclick = () => openModal(`<h2>Delete ${esc(u.name)}?</h2>
@@ -3366,3 +3370,87 @@ async function adminSettings(v) {
 }
 
 boot();
+
+
+/* ---------- salary slip (admin/owner): each deduction, "don't deduct" ticks, bonus, total ---------- */
+function slipReason(d) {
+  const bits = [d.statusLabel || d.status];
+  if (d.lateMinutes) bits.push(`late ${d.lateMinutes}m`);
+  if (d.earlyMinutes) bits.push(`left ${d.earlyMinutes}m early`);
+  if (d.halfReason) bits.push('worked < half shift');
+  return bits.join(' · ');
+}
+async function slipCard(el, r) {
+  if (!el) return;
+  const u = r.user, t = r.totals;
+  const lines = r.days.filter((d) => d.deduction > 0 || d.waived > 0);
+  let waiveAll = !!t.waiveAll; const waived = new Set(lines.filter((d) => d.waived > 0 && !t.waiveAll).map((d) => d.date));
+  let bonus = t.bonus || 0, bonusNote = t.bonusNote || '', note = t.slipNote || '';
+  // owner: suggest the markups bonus (Rs per markup above target)
+  let mk = null;
+  if (isOwner()) { try { const f = await api('/api/owner/markups-forecast?month=' + S.month); const x = f?.people?.find((y) => y.username === u.username); if (x && f.bonus?.amount) { const extra = Math.max(0, x.done - x.target); const b = f.bonus.mode === 'per10' ? Math.floor(extra / 10) * f.bonus.amount : extra * f.bonus.amount; if (b) mk = { extra, b }; } } catch {} }
+  const amt = (d) => d.deduction + (d.waived || 0);
+  const calc = () => {
+    const all = lines.reduce((a, d) => a + amt(d), 0);
+    const off = lines.filter((d) => waiveAll || waived.has(d.date)).reduce((a, d) => a + amt(d), 0);
+    return { all, off, cut: all - off, net: Math.max(0, t.salary - (all - off)) + (Number(bonus) || 0) };
+  };
+  const totHTML = () => { const c = calc(); return `<tr><td>${t.hourPay ? 'Earned' : 'Salary'}</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
+        <tr><td>Deductions${c.off ? ` <span class="small muted">(${money(c.off)} allowed, not deducted)</span>` : ''}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(c.cut)}</td></tr>
+        <tr><td>Bonus</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(Number(bonus) || 0)}</td></tr>
+        <tr><td><b>Total salary</b></td><td class="money" style="text-align:right;font-size:1.15rem"><b>${money(c.net)}</b></td></tr>`; };
+  const paint = () => {
+    
+    el.innerHTML = `<div class="card slip">
+      <div class="row between"><h2 style="margin:0">🧾 Salary slip</h2><span class="small muted">${esc(fmtMonth(S.month))}</span></div>
+      <table class="calc" style="margin-top:.6rem"><tbody>
+        <tr><td>${t.hourPay ? `Earned: ${num(t.hourPay.hours)} h × ${money(t.hourPay.rate)}` : 'Salary'}</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
+      </tbody></table>
+      <h3 style="margin:.7rem 0 .3rem">Deductions ${lines.length ? `<label class="inline-check small" style="float:right;font-weight:normal"><input type="checkbox" id="slAll" ${waiveAll ? 'checked' : ''}> Don't deduct anything</label>` : ''}</h3>
+      ${lines.length ? `<div class="slip-lines">${lines.map((d) => { const off = waiveAll || waived.has(d.date); return `<label class="slip-line ${off ? 'off' : ''}">
+          <input type="checkbox" data-wv="${d.date}" ${off ? 'checked' : ''} ${waiveAll ? 'disabled' : ''} aria-label="Don't deduct">
+          <span><b>${esc(fmtDate(d.date))}</b> <span class="small muted">${esc(slipReason(d))}</span></span>
+          <span class="money" style="${off ? 'text-decoration:line-through;color:var(--muted)' : 'color:var(--bad)'}">− ${money(amt(d))}</span></label>`; }).join('')}</div>
+        <div class="small muted" style="margin-top:.2rem">Tick a line = don't deduct it (you allow it).</div>` : '<p class="small muted">No deductions this month. 👍</p>'}
+      <h3 style="margin:.7rem 0 .3rem">Bonus</h3>
+      <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slBonus" inputmode="numeric" value="${bonus || ''}" placeholder="0" style="width:7rem"><input id="slBonusNote" placeholder="What for (e.g. markups, Eid)" value="${esc(bonusNote)}"></div>
+      ${mk ? `<button type="button" class="ghost sm" id="slMk" style="margin-top:.3rem">+ Markups bonus: ${num(mk.extra)} above target = ${money(mk.b)}</button>` : ''}
+      <div style="margin-top:.5rem"><input id="slNote" placeholder="Note on the slip (optional)" value="${esc(note)}"></div>
+      <table class="calc" style="margin-top:.7rem"><tbody id="slTot">${totHTML()}</tbody></table>
+      <div class="row" style="gap:.5rem;margin-top:.7rem"><button id="slSave" class="block">Save slip</button><button id="slPrint" class="secondary block" type="button">🖨 Print / share</button></div>
+      ${t.slipBy ? `<div class="small muted" style="margin-top:.3rem">Last saved by ${esc(t.slipBy)}${t.slipAt ? ' · ' + esc(new Date(t.slipAt).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })) : ''}</div>` : ''}
+    </div>`;
+    el.querySelector('#slAll')?.addEventListener('change', (e) => { waiveAll = e.target.checked; paint(); });
+    el.querySelectorAll('[data-wv]').forEach((c) => c.onchange = () => { if (c.checked) waived.add(c.dataset.wv); else waived.delete(c.dataset.wv); paint(); });
+    const B = el.querySelector('#slBonus');
+    B.oninput = () => { bonus = Number(B.value.replace(/[^\d.]/g, '')) || 0; el.querySelector('#slTot').innerHTML = totHTML(); };
+    el.querySelector('#slBonusNote').oninput = (e) => { bonusNote = e.target.value; };
+    el.querySelector('#slNote').oninput = (e) => { note = e.target.value; };
+    el.querySelector('#slMk')?.addEventListener('click', () => { bonus = (Number(bonus) || 0) + mk.b; bonusNote = bonusNote || `Markups: ${mk.extra} above target`; mk = null; paint(); });
+    el.querySelector('#slSave').onclick = (e) => withBtn(e.target, async () => {
+      bonus = Number(B.value.replace(/[^\d.]/g, '')) || 0;
+      await api('/api/admin/slip', { method: 'PUT', body: { username: u.username, month: S.month, waiveAll, waived: [...waived], bonus, bonusNote, note } });
+      toast('Salary slip saved'); renderView();
+    });
+    el.querySelector('#slPrint').onclick = () => {
+      const c2 = calc();
+      const rows = lines.map((d) => { const off = waiveAll || waived.has(d.date); return `<tr><td>${esc(fmtDate(d.date))}</td><td>${esc(slipReason(d))}</td><td style="text-align:right">${off ? '<s>' : ''}− ${money(amt(d))}${off ? '</s> (allowed)' : ''}</td></tr>`; }).join('');
+      const w = window.open('', '_blank');
+      if (!w) return toast('Allow pop-ups to print the slip', true);
+      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Salary slip – ${esc(u.name)} – ${esc(fmtMonth(S.month))}</title>
+        <style>body{font-family:system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#111}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin-top:12px}td,th{padding:6px 4px;border-bottom:1px solid #ddd;font-size:14px;text-align:left}.tot td{font-weight:700;font-size:16px;border-top:2px solid #111}.muted{color:#666;font-size:13px}</style></head><body>
+        <h1>Atlas Geo Mapping – Salary slip</h1><div class="muted">${esc(fmtMonth(S.month))}</div>
+        <p><b>${esc(u.name)}</b> (${esc(u.username)})</p>
+        <table><tr><td>${t.hourPay ? `Earned (${num(t.hourPay.hours)} h × ${money(t.hourPay.rate)})` : 'Salary'}</td><td style="text-align:right">${money(t.salary)}</td></tr>
+        <tr><td>Present ${t.present} · Late ${t.lates} · Half days ${t.halfDays} · Leave ${t.paidLeaves + t.unpaidLeaves} · Absent ${t.absents}</td><td></td></tr></table>
+        ${rows ? `<table><tr><th>Date</th><th>Deduction</th><th style="text-align:right">Amount</th></tr>${rows}</table>` : '<p class="muted">No deductions.</p>'}
+        <table><tr><td>Deductions</td><td style="text-align:right">− ${money(c2.cut)}</td></tr>
+        <tr><td>Bonus${bonusNote ? ' – ' + esc(bonusNote) : ''}</td><td style="text-align:right">+ ${money(Number(bonus) || 0)}</td></tr>
+        <tr class="tot"><td>Total salary</td><td style="text-align:right">${money(c2.net)}</td></tr></table>
+        ${note ? `<p class="muted">${esc(note)}</p>` : ''}<p class="muted">Made ${esc(new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }))}</p>
+        <script>setTimeout(()=>print(),300)<\/script></body></html>`);
+      w.document.close();
+    };
+  };
+  paint();
+}
