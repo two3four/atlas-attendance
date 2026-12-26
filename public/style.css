@@ -122,7 +122,7 @@ button.sm { padding: .4rem .7rem; font-size: .85rem; }
 /* Pills */
 .pill { display: inline-block; font-size: .75rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; background: var(--bg); color: var(--muted); white-space: nowrap; }
 .pill.present, .pill.worked_off, .pill.approved, .pill.leave_paid { background: var(--ok-soft); color: var(--ok); }
-.pill.late, .pill.pending { background: var(--warn-soft); color: var(--warn); }
+.pill.late, .pill.late_hour, .pill.pending { background: var(--warn-soft); color: var(--warn); }
 .pill.late_half, .pill.halfday { background: #fde7d3; color: #a24a00; }
 .pill.absent, .pill.leave_unpaid, .pill.rejected { background: var(--bad-soft); color: var(--bad); }
 .pill.off, .pill.upcoming { background: var(--bg); color: var(--muted); }

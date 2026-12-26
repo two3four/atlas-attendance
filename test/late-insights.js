@@ -26,6 +26,20 @@ const app = require('../server.js');
   assert.ok(g.tips.some((t) => t.k === 'big'), 'big lates spotted');
   assert.ok(g.tips.some((t) => t.k === 'limit'), 'late limit spotted');
   assert.ok(!r.people.some((p) => p.username === 'admin'), 'admins not listed');
+  // lates over the limit cut 1 hour of pay (from Dec 2026), not a half day
+  const m = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5));
+  const lim = db.settings.lateLimit;
+  assert.equal(m.totals.lateHours, 21 - lim); assert.equal(m.totals.lateHalfDays, 0); assert.equal(m.totals.halfDays, 0);
+  const d4 = m.days.filter((d) => d.status === 'late_hour')[0];
+  const perDay = m.perDay; assert.ok(Math.abs(d4.deduction - perDay / 8) < 0.02, 'one hour = a day\'s pay ÷ 8 shift hours');
+  // with the short-time cut: the hour at the hourly rate, plus the minutes late
+  gull.minuteCut = true; const m2 = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5));
+  const h = m2.totals.hourlyRate; const x = m2.days.find((d) => d.status === 'late_hour' && d.lateMinutes === 7);
+  assert.ok(Math.abs(x.deduction - (h + h * 7 / 60)) < 0.05, 'hour + 7 minutes');
+  // November 2026 (before the change) still uses half days
+  for (let d = 2; d <= 6; d++) { const date = `2026-11-0${d}`; db.attendance[`gull|${date}`] = { in: app.zonedToUtc(date, '09:30', db.settings.timezone), out: app.zonedToUtc(date, '17:00', db.settings.timezone) }; }
+  const nov = app.computeMonth(gull, '2026-11', Date.UTC(2026, 11, 5));
+  assert.equal(nov.totals.lateHalfDays, 5 - lim); assert.equal(nov.totals.lateHours, 0);
   console.log('Late insight tests passed ✔');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -958,7 +958,7 @@ async function markupsBonusCard(el) {
   const rs = (n) => `Rs ${Math.round(n).toLocaleString('en-PK')}`;
   const bonusOf = (extra) => (mode === 'per10' ? Math.floor(extra / 10) * amount : extra * amount);
   const paint = () => {
-    const rows = f.people.map((x) => { const extra = Math.max(0, x.projected - x.target); return { ...x, extra, bonus: bonusOf(extra) }; });
+    const rows = f.people.map((x) => { const extra = Math.max(0, x.projected - x.target), nowExtra = Math.max(0, x.done - x.target); return { ...x, extra, bonus: bonusOf(extra), nowExtra, nowBonus: bonusOf(nowExtra) }; });
     const teamProj = rows.reduce((a, x) => a + x.projected, 0) + (f.admin?.projected || 0);
     const income = teamProj * f.rate, bonusTotal = rows.reduce((a, x) => a + x.bonus, 0);
     const profit = income - f.salaryMonth, after = profit - bonusTotal;
@@ -974,7 +974,7 @@ async function markupsBonusCard(el) {
         <select id="bnMode"><option value="each" ${mode === 'each' ? 'selected' : ''}>per markup above target</option><option value="per10" ${mode === 'per10' ? 'selected' : ''}>per 10 markups above target</option></select>
         <button type="button" class="sm" id="bnSave">Save</button></div>
       <table class="pv-tab"><thead><tr><th>Person</th><th>Done / target</th><th>Month end</th><th>Bonus</th></tr></thead><tbody>
-        ${rows.map((x) => `<tr><td>${esc(x.name.split(' ')[0])}<br><span class="muted small">${num(x.perDay)}/day</span></td><td>${num(x.done)} / ${num(x.target)}</td><td><b>${num(x.projected)}</b><br><span class="small ${x.extra ? 'ok-t' : 'muted'}">${x.extra ? '+' + num(x.extra) + ' above' : 'not above'}</span></td><td><b>${x.bonus ? rs(x.bonus) : '–'}</b></td></tr>`).join('')}
+        ${rows.map((x) => `<tr><td>${esc(x.name.split(' ')[0])}<br><span class="muted small">${num(x.perDay)}/day</span></td><td>${num(x.done)} / ${num(x.target)}</td><td><b>${num(x.projected)}</b><br><span class="small ${x.extra ? 'ok-t' : 'muted'}">${x.extra ? '+' + num(x.extra) + ' above' : 'not above'}</span></td><td><b>${x.bonus ? rs(x.bonus) : '–'}</b><br><span class="small ${x.nowBonus ? 'ok-t' : 'muted'}">${x.nowBonus ? `earned now ${rs(x.nowBonus)}` : `${num(Math.max(0, x.target - x.done))} to go`}</span></td></tr>`).join('')}
       </tbody></table>
       ${amount ? `<div class="small" style="margin-top:.4rem">Bonuses <b>${rs(bonusTotal)}</b> for ${num(extraTotal)} extra markups (worth ${rs(extraTotal * f.rate)}) → you keep <b class="${after >= 0 ? 'ok-t' : 'bad-t'}">${rs(after)}</b> profit; staff get <b>${extraTotal * f.rate ? Math.round((bonusTotal / (extraTotal * f.rate)) * 100) : 0}%</b> of the extra.</div>` : '<div class="small muted" style="margin-top:.4rem">Type a bonus amount to see what each person would get and the profit left.</div>'}
       <div class="small muted" style="margin-top:.3rem">Targets here are each person's 350-minimum share. Nothing is shown to staff until you announce it.</div></div>`;

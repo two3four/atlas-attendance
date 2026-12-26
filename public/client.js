@@ -894,7 +894,7 @@ async function userToday(v) {
   if (lateNow) {
     const next = t.lates + 1;
     warn = next > t.lateLimit
-      ? `<div class="notice bad">You are late. This will be late #${next} this month and will be counted as a <b>half day</b>.</div>`
+      ? `<div class="notice bad">You are late. This will be late #${next} this month and will cut <b>1 hour</b> of pay.</div>`
       : `<div class="notice warn">You are late. This will be late #${next} of ${t.lateLimit} allowed this month.</div>`;
   }
   let button;
@@ -947,7 +947,7 @@ async function userToday(v) {
     ${S.me.noAttendance ? '' : `<div class="card">
       <div class="row between"><h2>This month</h2><span class="muted small">${esc(fmtMonth(mon.month))}</span></div>
       ${statsBlock(t)}
-      <p class="small muted" style="margin-bottom:0">After ${t.lateLimit} late arrivals, every further late counts as a half day. ${t.paidLeavesAllowed} leave days per month are allowed; extra leave days count as absent.</p>
+      <p class="small muted" style="margin-bottom:0">After ${t.lateLimit} late arrivals, every further late cuts 1 hour of pay. ${t.paidLeavesAllowed} leave days per month are allowed; extra leave days count as absent.</p>
     </div>`}`;
   const tick = () => {
     const n = now();
@@ -1022,7 +1022,7 @@ async function userLeave(v) {
 }
 
 /* ---------- attendance at a glance: one row per person, a square per day, counts and salary cut ---------- */
-const GL = { present: ['g-ok', 'Present'], worked_off: ['g-ok', 'Worked (off day)'], late: ['g-late', 'Late'], late_half: ['g-half', 'Late – half day'], halfday: ['g-half', 'Half day'],
+const GL = { present: ['g-ok', 'Present'], worked_off: ['g-ok', 'Worked (off day)'], late: ['g-late', 'Late'], late_half: ['g-half', 'Late – half day'], late_hour: ['g-late', 'Late – 1 hour cut'], halfday: ['g-half', 'Half day'],
   leave_paid: ['g-leave', 'Paid leave'], leave_unpaid: ['g-unpaid', 'Unpaid leave'], absent: ['g-abs', 'Absent'], off: ['g-off', 'Off'], pending: ['g-pend', 'Today'], upcoming: ['g-up', ''], free: ['g-off', 'No rules'] };
 function glanceHTML(r) {
   const rows = r.staff.filter((s) => !s.user.noAttendance && s.user.active !== false && s.strip?.length);
@@ -1052,7 +1052,7 @@ function dayRows(days, { admin = false } = {}) {
         ${(d.work || []).filter((w) => w.done !== null || w.target || w.hours).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}${w.hours ? ` · ${fmtHM(w.hours)} h` : ''}</div>`).join('')}
       </div>
       <div style="text-align:right">
-        ${pill(d.status, d.statusLabel + (d.status === 'late' ? ` #${d.lateNumber}` : ''))}
+        ${pill(d.status, d.statusLabel + (d.status === 'late' || d.status === 'late_hour' ? ` #${d.lateNumber}` : ''))}
         ${admin && d.deduction ? `<div class="small money" style="color:var(--bad)">−${money(d.deduction)}</div>` : ''}
         ${admin ? `<div><button class="ghost sm" data-edit="${d.date}">Edit</button>${d.in || d.override || d.note && d.note !== 'Leave request pending' ? `<button class="ghost sm" style="color:var(--bad)" data-reset="${d.date}">Reset</button>` : ''}</div>` : ''}
       </div>
@@ -1330,7 +1330,8 @@ async function adminStaffDetail(v) {
         <tr><td>Monthly salary</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
         <tr><td>Per day (salary ÷ 30)</td><td class="money" style="text-align:right">${money(r.perDay)}</td></tr>
         <tr><td>Absents (incl. ${t.unpaidLeaves} leave over limit) × ${money(r.perDay)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.absents * r.perDay)}</td></tr>
-        <tr><td>Half days (${t.lateHalfDays} from lates) × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
+        ${t.lateHours ? `<tr><td>Lates over the limit (${t.lateHours} × 1 hour)</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.lateHourCut)}</td></tr>` : ''}
+        <tr><td>Half days${t.lateHalfDays ? ` (${t.lateHalfDays} from lates)` : ''} × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
         <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
       </tbody></table></div>` : `<p class="small muted">Deductions: <b>${t.deductionDays}</b> day(s) (${t.absents} absent, ${t.halfDays} half day). Amounts are hidden.</p>`}
       ${t.pendingLeaves ? `<div class="notice warn small" style="margin-top:.6rem">${t.pendingLeaves} leave request(s) still pending this month.</div>` : ''}
@@ -3305,7 +3306,7 @@ async function adminSettings(v) {
         <div><label>Time zone</label><input name="timezone" value="${esc(s.timezone)}"></div>
         <div><label>Counting starts from</label><input type="date" name="startDate" value="${esc(s.startDate)}"></div>
         <div><label>Paid leaves / month</label><input type="number" min="0" name="paidLeavesPerMonth" value="${s.paidLeavesPerMonth}" inputmode="numeric"></div>
-        <div><label>Lates allowed before half day</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
+        <div><label>Lates allowed before the 1-hour cut</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
         <div><label>Admin alert if not punched in after (min)</label><input type="number" min="1" max="600" name="alertAfterMinutes" value="${s.alertAfterMinutes ?? 30}" inputmode="numeric"></div>
         <div><label>Tell admin before each shift starts (min, 0 = off)</label><input type="number" min="0" max="120" name="adminPreShiftMinutes" value="${s.adminPreShiftMinutes ?? 10}" inputmode="numeric"></div>

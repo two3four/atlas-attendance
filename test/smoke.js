@@ -76,7 +76,7 @@ const app = require('../server.js');
   punch('2026-12-02', '09:20');           // late 1
   punch('2026-12-03', '09:10');           // late 2
   punch('2026-12-04', '09:30');           // late 3
-  punch('2026-12-07', '09:05');           // late 4 -> half day
+  punch('2026-12-07', '09:05');           // late 4 -> 1 hour cut (from Dec 2026)
   // 12-08 leave 1, 12-09 leave 2, 12-10 leave 3 (over quota -> absent), 12-11 nothing -> absent
   for (const d of ['2026-12-08', '2026-12-09', '2026-12-10']) db.leaves.push({ id: 'x' + d.slice(-2), username: 'hamza', date: d, reason: 'r', status: 'approved', createdAt: 0 });
   const nowTs = app.zonedToUtc('2026-12-12', '12:00', tz); // Saturday
@@ -84,13 +84,14 @@ const app = require('../server.js');
   const t = r.totals;
   console.log(r.days.filter((d) => d.status !== 'upcoming').map((d) => `${d.date} ${d.status}`).join('\n'));
   assert.equal(t.lates, 4);
-  assert.equal(t.lateHalfDays, 1);
+  assert.equal(t.lateHalfDays, 0); assert.equal(t.lateHours, 1);
   assert.equal(t.paidLeaves, 2);
   assert.equal(t.unpaidLeaves, 1);
   assert.equal(t.absents, 2);
   assert.equal(r.perDay, 1000);
-  assert.equal(t.deduction, 2500);
-  assert.equal(t.netSalary, 27500);
+  const hour = 1000 / 9; // a day's pay ÷ 9 shift hours (9:00–18:00)
+  assert.ok(Math.abs(t.deduction - (2000 + hour)) < 0.02, 'two absents + one hour');
+  assert.ok(Math.abs(t.netSalary - (28000 - hour)) < 0.02);
 
   // Night shift 22:00 -> 02:00 every day
   h.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '22:00', end: '02:00' }));

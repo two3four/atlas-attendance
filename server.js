@@ -353,6 +353,8 @@ function migrate(state) {
     }
     state.hamzaWeekend0506 = true;
   }
+  // markups bonus: Rs 50 for every markup above the monthly target (instead of a fixed Rs 2,000)
+  if (!state.bonus50) { state.markupsBonus = { mode: 'each', amount: 50 }; state.bonus50 = true; }
   // 24–25 Dec 2026 were official off days: holidays, and the leave marked on them no longer counts
   if (!state.off2425 && process.env.SKIP_COMPANY_DATA !== '1') {
     const H = [['2026-12-24', 'Official off'], ['2026-12-25', 'Quaid-e-Azam Day']];
@@ -790,7 +792,7 @@ function openRecord(u, now = Date.now()) {
 }
 
 const STATUS_LABEL = {
-  present: 'Present', late: 'Late', late_half: 'Late (half day)', halfday: 'Half day',
+  present: 'Present', late: 'Late', late_half: 'Late (half day)', late_hour: 'Late (1 hour cut)', halfday: 'Half day',
   absent: 'Absent', leave_paid: 'Leave (paid)', leave_unpaid: 'Leave (counted absent)',
   off: 'Off day', worked_off: 'Worked on off day', free: 'No attendance rules', pending: 'Not punched yet', upcoming: 'Upcoming',
 };
@@ -1126,6 +1128,8 @@ const dueRaises = (now = Date.now()) => db.users.filter((u) => u.active !== fals
   .map((u) => ({ username: u.username, name: u.name, salary: u.pendingRaise.salary, from: u.pendingRaise.from, current: Number(u.salary) || 0, reason: u.pendingRaise.reason || '' }));
 
 const HALF_DAY_RULE_FROM = '2026-12-01';
+// from 1 Dec 2026: a late over the monthly limit cuts 1 hour of pay (it used to be a half day)
+const LATE_HOUR_FROM = '2026-12-01';
 /** For people on the short-time rule (Usman, Gull, Hamza) only time INSIDE the shift counts:
  *  punching in early or out late adds nothing. Others: the full punch time. */
 function countedSpan(u, date, rec) {
@@ -1142,7 +1146,7 @@ function computeMonth(u, month, now = Date.now()) {
   const leaves = db.leaves.filter((l) => l.username === u.username && l.date.startsWith(month));
   const days = [];
   const t = {
-    present: 0, lates: 0, lateHalfDays: 0, halfDays: 0, absents: 0,
+    present: 0, lates: 0, lateHalfDays: 0, lateHours: 0, lateHourCut: 0, halfDays: 0, absents: 0,
     paidLeaves: 0, unpaidLeaves: 0, offDays: 0, workedMinutes: 0, pendingLeaves: 0, shortMinutes: 0, earlyMinutes: 0, minuteCut: 0,
   };
   const nDays = daysInMonth(month);
@@ -1212,11 +1216,16 @@ function computeMonth(u, month, now = Date.now()) {
     if (status === 'late') {
       t.lates++;
       day.lateNumber = t.lates;
-      if (t.lates > s.lateLimit) status = 'late_half';
+      if (t.lates > s.lateLimit) status = date >= LATE_HOUR_FROM ? 'late_hour' : 'late_half';
     }
     switch (status) {
       case 'present': case 'worked_off': t.present++; break;
       case 'late': t.present++; break;
+      case 'late_hour': { // 1 hour of pay: the hourly rate (short-time people) or a day's pay ÷ that day's shift hours
+        t.present++; t.lateHours++;
+        const hr = perMinute ? perMinute * 60 : perDay / Math.max(1, shiftMinutes(daySched(u, date)) / 60);
+        day.deduction = hr; day.lateHourCut = hr; t.lateHourCut += hr; break;
+      }
       case 'late_half': t.present++; t.lateHalfDays++; t.halfDays++; day.deduction = perDay / 2; break;
       case 'halfday': t.present++; t.halfDays++; day.deduction = perDay / 2; break; // short-time people: replaced below by the actual time missed
       case 'leave_paid': t.paidLeaves++; break;
@@ -1227,7 +1236,7 @@ function computeMonth(u, month, now = Date.now()) {
     }
     // short time cut at the hourly rate (monthly salary ÷ the month's shift hours): minutes late in + minutes early out.
     // Not on half days (already cut), off days, or when there is no punch out. Staying later is not paid extra.
-    if (u.minuteCut && rec?.in && rec?.out && (status === 'present' || status === 'late' || (status === 'halfday' && day.halfReason))) {
+    if (u.minuteCut && rec?.in && rec?.out && (status === 'present' || status === 'late' || status === 'late_hour' || (status === 'halfday' && day.halfReason))) {
       const { start, end } = shiftBounds(u, date);
       const early = Math.max(0, Math.floor((end - rec.out) / 60000));
       day.earlyMinutes = early > s.graceMinutes ? early : 0;
@@ -1257,7 +1266,7 @@ function computeMonth(u, month, now = Date.now()) {
       paidLeavesLeft: Math.max(0, s.paidLeavesPerMonth - t.paidLeaves),
       lateLimit: s.lateLimit,
       latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
-      deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut), hourlyRate: perMinute ? round2(perMinute * 60) : null,
+      deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut), lateHourCut: round2(t.lateHourCut), hourlyRate: perMinute ? round2(perMinute * 60) : null,
       salary, deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction)),
     },
     work: workForMonth(u, month),
@@ -2222,13 +2231,12 @@ function memberValues(month, now) {
 /** Project value board: each project's income vs the salaries of the people working on it.
  *  A person's salary is shared between their projects in proportion to the value they made on each
  *  (equally between their projects if they made nothing yet). Admin markups count as Raheel's work. */
-/** Owner: markups month-end forecast per person (working days only) and a bonus for markups above target. */
 /** Owner: why and when people are late in a month – patterns per person and simple suggestions. */
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function prevMonthOf(month) { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${pad(m - 1)}`; }
 function lateStats(u, month, now) {
   const r = computeMonth(u, month, now);
-  const work = r.days.filter((d) => ['present', 'late', 'late_half', 'halfday', 'absent', 'leave_paid', 'leave_unpaid'].includes(d.status));
+  const work = r.days.filter((d) => ['present', 'late', 'late_half', 'late_hour', 'halfday', 'absent', 'leave_paid', 'leave_unpaid'].includes(d.status));
   const came = work.filter((d) => d.in);
   const lates = came.filter((d) => d.lateMinutes > 0);
   const mins = lates.map((d) => d.lateMinutes).sort((a, b) => a - b);
@@ -2275,7 +2283,7 @@ function lateInsights(month, now) {
     const h1 = half(1, 15), h2 = half(16, 31);
     if (h1.came >= 3 && h2.came >= 3 && h2.late / h2.came > h1.late / h1.came + 0.3) tips.push({ k: 'trend', t: `Getting later through the month (first half ${h1.late}/${h1.came}, second half ${h2.late}/${h2.came}).`, fix: 'Talk now, before it becomes the normal. A mid-month check-in helps.' });
     if (best >= 4) tips.push({ k: 'run', t: `${best} late days in a row at one point.`, fix: 'A run like this usually has one cause (schedule change, home issue). Ask directly.' });
-    if (lates.length > s.lateLimit) tips.push({ k: 'limit', t: `Crossed the ${s.lateLimit}-late limit – ${r.totals.lateHalfDays} late day(s) counted as half days.`, fix: 'Make sure they can see their late count on the Today screen early in the month.' });
+    if (lates.length > s.lateLimit) tips.push({ k: 'limit', t: `Crossed the ${s.lateLimit}-late limit – ${r.totals.lateHours ? `${r.totals.lateHours} late(s) cut 1 hour each` : ''}${r.totals.lateHours && r.totals.lateHalfDays ? ', ' : ''}${r.totals.lateHalfDays ? `${r.totals.lateHalfDays} counted as half days` : ''}.`, fix: 'Make sure they can see their late count on the Today screen early in the month.' });
     if (early.length >= 3) tips.push({ k: 'early', t: `Left early ${early.length} times (${early.reduce((a, d) => a + d.earlyMinutes, 0)} min).`, fix: 'The punch-out reminder and the hourly cut should cover this; mention it with the lates.' });
     if (noOut.length >= 2) tips.push({ k: 'noout', t: `Forgot to punch out ${noOut.length} times.`, fix: 'Keep punch-out reminders on for them.' });
     if (!lates.length && came.length >= 3) tips.push({ k: 'good', t: 'On time every day so far. 👍', fix: 'Say thanks – it keeps it going.' });
@@ -2291,6 +2299,7 @@ function lateInsights(month, now) {
   });
   return { month, lateLimit: s.lateLimit, grace: s.graceMinutes, people: out };
 }
+/** Owner: markups month-end forecast per person (working days only) and a bonus for markups above target. */
 function markupsForecast(month, now) {
   const pr = projectById('markups') || db.projects.find((x) => /markup/i.test(x.name));
   if (!pr) return null;
