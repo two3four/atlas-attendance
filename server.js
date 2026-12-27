@@ -2660,6 +2660,23 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
   const income = r2(inc());
   return { month, salaries, expenses, cost, rows, income, profit: r2(income - cost), goal: r2(monthlyGoal), shortfall: r2(Math.max(0, gap)), markups: mk ? { qty: mk.qty, cover: mk.base, extra: mk.qty - mk.base, rate: mk.rate, capacity: mk.capacity } : null };
 }
+/** Markups coverage: for each weekday, the times nobody (or 3+ people) is on a Markups shift. Markups come one at a time,
+ *  so 2 people are enough – what matters is that every minute is covered. */
+function markupsCoverage(pid) {
+  const members = projectMembers(pid).filter((u) => u.role === 'user' && !noRules(u));
+  const slot = 30, N = 1440 / slot, cnt = Array.from({ length: 7 }, () => new Array(N).fill(0));
+  for (const u of members) {
+    const a = u.projects.find((x) => x.projectId === pid), sch = scheduleOf(u);
+    for (let wd = 0; wd < 7; wd++) {
+      const d = sch[wd]; if (!d?.on || (a?.days && !a.days[wd])) continue;
+      const st = toMin(d.start), en = toMin(d.end), len = en > st ? en - st : 1440 - st + en;
+      for (let m = st; m < st + len; m += slot) { const day = (wd + Math.floor(m / 1440)) % 7; cnt[day][Math.floor((m % 1440) / slot)]++; }
+    }
+  }
+  const W = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], hm = (i) => `${pad(Math.floor((i * slot) / 60) % 24)}:${pad((i * slot) % 60)}`;
+  const runs = (test) => { const out = []; for (let wd = 0; wd < 7; wd++) { let i = 0; while (i < N) { if (!test(cnt[wd][i])) { i++; continue; } let j = i; while (j < N && test(cnt[wd][j])) j++; out.push(`${W[wd]} ${hm(i)}–${j === N ? '24:00' : hm(j)}`); i = j; } } return out; };
+  return { people: members.length, gaps: runs((c) => c === 0), crowded: runs((c) => c >= 3) };
+}
 /** Owner's adviser: from this month's numbers – hire or not, room to spend, new project / client needed or not. */
 function adviser(pv, g, now) {
   const T = g.targets, out = [], rs = (n) => `Rs ${Math.round(n).toLocaleString('en-PK')}`;
@@ -2670,32 +2687,32 @@ function adviser(pv, g, now) {
   // markups people: what one person brings and costs
   const mkPeople = mpr ? projectMembers(mpr.id).filter((u) => u.role === 'user') : [];
   const fc = mpr ? markupsForecast(month, now) : null;
-  const perPerson = fc?.people?.length ? fc.people.reduce((a, x) => a + (x.projected || 0), 0) / fc.people.length : (mkRow?.histAvg || 0) / Math.max(1, mkPeople.length);
   const avgSal = mkPeople.length ? mkPeople.reduce((a, u) => a + (Number(u.salary) || 0), 0) / mkPeople.length : 15000;
-  const hireNet = mkRow ? perPerson * mkRow.rate - avgSal : 0;
   const roomPeople = mkPeople.filter((u) => cap[u.username]?.status === 'room');
-  // 1) can the markups team do what the month needs?
+  // 1) Markups: work comes in one at a time – more people do not make more markups; check the pace and the coverage
   if (mkRow && isCur && mkRow.needPerDay != null && mkRow.daysLeft) {
-    const pace = (fc?.people || []).reduce((a, x) => a + (x.perDay || 0), 0);
-    if (mkRow.needPerDay > pace * 1.1) {
-      const missing = Math.round((mkRow.needPerDay - pace) * mkRow.daysLeft);
-      if (roomPeople.length) out.push({ k: 'warn', t: 'Give more markups before hiring', d: `The team needs ${mkRow.needPerDay}/day but does about ${Math.round(pace)}/day. ${roomPeople.map((u) => u.name).join(', ')} still ${roomPeople.length === 1 ? 'has' : 'have'} room in the day – give them more markups first.` });
-      else out.push({ k: 'act', t: 'Markups team is full – hire', d: `About ${missing.toLocaleString('en-PK')} markups will be missing this month and nobody has room left. One person does about ${Math.round(perPerson)} markups a month (${rs(perPerson * mkRow.rate)}) for about ${rs(avgSal)} salary → each new markups person adds about ${rs(hireNet)} profit a month. Hire ${Math.max(1, Math.ceil(missing / Math.max(1, perPerson)))}.` });
-    } else if (pace > 0) out.push({ k: 'good', t: 'Markups team is on pace', d: `Needs ${mkRow.needPerDay}/day, doing about ${Math.round(pace)}/day. No hiring needed for Markups.` });
+    const pace = (fc?.people || []).reduce((a, x) => a + (x.perDay || 0), 0) + (fc?.admin && pv.daysSoFar ? fc.admin.done / pv.daysSoFar : 0);
+    if (mkRow.needPerDay > pace * 1.1) out.push({ k: 'warn', t: 'Fewer markups coming in than needed', d: `The plan needs about ${mkRow.needPerDay} markups a day but about ${Math.round(pace)} a day are coming in. Markups come one at a time, so more people will not help – the gap has to come from the other projects or a new client.` });
+    else if (pace > 0) out.push({ k: 'good', t: 'Markups on pace', d: `Needs about ${mkRow.needPerDay}/day, about ${Math.round(pace)}/day are coming in and done.` });
+  }
+  if (mkRow) {
+    const cv = markupsCoverage(mkRow.id);
+    if (cv.gaps.length) out.push({ k: 'warn', t: 'Times with nobody on Markups', d: `From the shifts, nobody is on Markups at: ${cv.gaps.slice(0, 8).join(', ')}${cv.gaps.length > 8 ? ` and ${cv.gaps.length - 8} more` : ''}. If markups come in then, they wait (and may go to someone else). Raheel's own markups are not in this check.` });
+    else if (cv.people) out.push({ k: 'good', t: 'Markups covered every minute', d: 'From the shifts, someone is on Markups at every time of the week.' });
+    if (cv.crowded.length) out.push({ k: 'warn', t: '3 or more people on Markups at once', d: `At ${cv.crowded.slice(0, 6).join(', ')}${cv.crowded.length > 6 ? ' and more' : ''} 3+ people are on Markups. With one markup at a time, 2 are enough – the extra person could work on another project then.` });
   }
   // 2) even at full capacity the month is short → more people or a new project
   const daysLeftM = pv.daysInMonth - pv.daysSoFar;
   if (T.shortfall > 0 && isCur && daysLeftM < 12) {
     out.push({ k: 'warn', t: `About ${rs(T.shortfall)} short this month`, d: `Even with every project at what it can do, this month will end about ${rs(T.shortfall)} under the goal. It is too late to hire for this month – the gap moves to the coming months (their goals go up a little). Check the next month's plan to see if it needs more people.` });
   } else if (T.shortfall > 0) {
-    const n = hireNet > 0 ? Math.ceil(T.shortfall / hireNet) : null;
-    out.push({ k: 'act', t: 'Not enough capacity for the goal', d: `Even with every project at its best month, ${rs(T.shortfall)} is missing. Options: ${n ? `hire about ${n} markups ${n === 1 ? 'person' : 'people'} (each adds ~${rs(hireNet)} profit) ` : ''}or bring a new project / client worth about ${rs(T.shortfall)} a month.` });
+    out.push({ k: 'act', t: 'Not enough work for the goal', d: `Even with every project at what it can do, ${rs(T.shortfall)} a month is missing. More people on the same projects will not fix it (Markups come one at a time, Samih depends on the client). You need a new project or client worth about ${rs(T.shortfall)} a month – and someone with free time to do it${roomPeople.length ? ` (${roomPeople.map((u) => u.name).join(', ')} ${roomPeople.length === 1 ? 'has' : 'have'} room now)` : ', or a new person for it'}.` });
   }
   // 3) room to spend (new staff or a new project) while still on goal
   const spare = T.profit - T.goal;
   if (spare > T.goal * 0.05 && !T.shortfall && (!isCur || g.onTrack)) {
     const k = Math.floor(spare / Math.max(1, avgSal));
-    out.push({ k: 'good', t: 'Room to grow', d: `At these targets profit beats the goal by ${rs(spare)} a month. You could afford ${k ? `about ${k} more staff (at ~${rs(avgSal)} each)` : 'small extra costs'} and still reach the goal${hireNet > 0 ? ` – and a markups person pays for themself (~${rs(hireNet)} net) if there is enough markups work` : ''}. ${isCur ? 'This month is on pace, so it is real.' : 'Spend only once the targets are actually being hit.'}` });
+    out.push({ k: 'good', t: 'Room to grow', d: `At these targets profit beats the goal by ${rs(spare)} a month. You could afford ${k ? `about ${k} more staff (at ~${rs(avgSal)} each)` : 'small extra costs'} and still reach the goal – best used to start a new project or client (not more people on Markups). ${isCur ? 'This month is on pace, so it is real.' : 'Spend only once the targets are actually being hit.'}` });
   }
   // 4) client-driven projects below their normal level
   if (isCur) for (const x of T.rows) {
@@ -4659,7 +4676,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

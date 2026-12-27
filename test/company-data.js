@@ -60,6 +60,8 @@ const app = require('../server.js');
       const mid = app.projectTargets(pvMid, g.monthly), ms = mid.rows.find((x) => x.id === "samih"), mm = mid.rows.find((x) => x.id === "markups");
       assert.equal(ms.qty, 56); assert.deepEqual(ms.clientNote, { normal: 172, pace: 56 });
       assert.ok(mm.qty > t.rows.find((x) => x.id === "markups").qty, "Markups target goes up to cover Samih's gap");
+      // Markups coverage: times with nobody on a Markups shift, and 3+ at once
+      const cv = app.markupsCoverage("markups"); assert.ok(Array.isArray(cv.gaps) && Array.isArray(cv.crowded) && cv.people > 0);
       mkp.incomePerUnit = r0; }
     { const ro = app.db.projects.find((x) => x.id === "rosor"); assert.deepEqual(ro.prepaid.map((x) => [x.from, x.to, x.hours]), [["2026-12-27", "2027-01-02", 35]]);
       assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 35, "whole prepaid week is in December (Dec runs to Sun 3 Jan)"); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 0);

@@ -1100,6 +1100,6 @@ function targetsHTML(T, short, rs, g) {
     </tbody></table></div>
     ${T.shortfall > 0 ? `<div class="notice bad small" style="margin-top:.4rem">⚠️ Even with every project at what it can do, the month is short by <b>${rs(T.shortfall)}</b>. It moves to the months after.</div>` : ''}
     ${mk ? `<div class="notice small" style="margin-top:.4rem"><b>Markups: ${num(mk.cover)} markups pay every salary (${rs(T.salaries)})</b>${mk.extra > 0 ? ` + ${num(mk.extra)} more for the goal = <b>${num(mk.qty)}</b>` : ''}. Everything the other projects earn pays the office and is profit.<br>
-      <span class="muted">Next month's Markups target is worked out the same way from next month's salaries. Extra work goes to Markups first, then to the other projects up to what each has shown it can do (best month). The per-day numbers update with every entry.</span></div>` : ''}
+      <span class="muted">Next month's Markups target is worked out the same way from next month's salaries. Extra goes to Markups first – but only up to the most markups that have come in a month (one at a time, so more people do not add more) – then to the other projects up to what each can do. Samih follows the client's work. The per-day numbers update with every entry.</span></div>` : ''}
   </details>`;
 }
