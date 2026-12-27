@@ -2684,7 +2684,8 @@ function markupsCoverage(pid) {
   const group = (list) => {
     const by = new Map();
     for (const x of list) { const [d, r] = [x.slice(0, 3), x.slice(4)]; if (!by.has(r)) by.set(r, []); by.get(r).push(W.indexOf(d)); }
-    return [...by.entries()].map(([r, ds]) => { ds.sort((a, b) => a - b); const cons = ds.every((d, i) => !i || d === ds[i - 1] + 1); return `${r} ${ds.length > 2 && cons ? `${W[ds[0]]}–${W[ds[ds.length - 1]]}` : ds.map((d) => W[d]).join(', ')}`; });
+    return [...by.entries()].map(([r, ds0]) => { const night = toMin(r.slice(0, 5)) < toMin(win.start) && toMin(win.end) < toMin(win.start); // after midnight: belongs to the evening before
+      const ds = night ? ds0.map((d) => (d + 6) % 7) : ds0; if (night) r = `${r} (night of)`; ds.sort((a, b) => a - b); const cons = ds.every((d, i) => !i || d === ds[i - 1] + 1); return `${r} ${ds.length > 2 && cons ? `${W[ds[0]]}–${W[ds[ds.length - 1]]}` : ds.map((d) => W[d]).join(', ')}`; });
   };
   return { people: members.length, window: win, gaps: group(runs((c) => c === 0)), crowded: group(runs((c) => c >= 3)) };
 }
