@@ -2728,7 +2728,7 @@ function adviser(pv, g, now) {
   // 2) even at full capacity the month is short → more people or a new project
   const daysLeftM = pv.daysInMonth - pv.daysSoFar;
   if (T.shortfall > 0 && isCur && daysLeftM < 12) {
-    out.push({ k: 'warn', t: `About ${rs(T.shortfall)} short this month`, d: `Even with every project at what it can do, this month will end about ${rs(T.shortfall)} under the goal. It is too late to hire for this month – the gap moves to the coming months (their goals go up a little). Check the next month's plan to see if it needs more people.` });
+    out.push({ k: 'warn', t: `About ${rs(T.shortfall)} short this month`, d: `Even with every project at what it can do, this month will end about ${rs(T.shortfall)} under the goal. ${g.inWindow ? 'It is too late to change much this month – the gap moves to the coming months of the goal year (their goals go up a little).' : `This month is before the goal year (starts ${g.startMonth}), so the gap does not carry over – the goal year starts fresh.`}` });
   } else if (T.shortfall > 0) {
     out.push({ k: 'act', t: 'Not enough work for the goal', d: `Even with every project at what it can do, ${rs(T.shortfall)} a month is missing. More people on the same projects will not fix it (Markups come one at a time, Samih depends on the client). You need a new project or client worth about ${rs(T.shortfall)} a month – and someone with free time to do it${roomPeople.length ? ` (${roomPeople.map((u) => u.name).join(', ')} ${roomPeople.length === 1 ? 'has' : 'have'} room now)` : ', or a new person for it'}.` });
   }
@@ -2742,7 +2742,7 @@ function adviser(pv, g, now) {
   if (isCur) for (const x of T.rows) {
     if (x.fixed || x.auto || !x.histAvg) continue;
     const pace = pv.daysSoFar ? (x.qtySoFar / pv.daysSoFar) * pv.daysInMonth : 0;
-    if (x.client) { if (x.clientNote) out.push({ k: 'warn', t: `${x.name}: less work from the client`, d: `The client sent work for about ${x.clientNote.pace} h this month vs a normal ${x.clientNote.normal} h – about ${rs((x.clientNote.normal - x.clientNote.pace) * x.rate)} less. Samih depends on the client, so this gap has been moved to Markups (and the other projects with room).${T.shortfall > 0 ? ' What they cannot cover shows as short and moves to the next months.' : ''}` }); continue; }
+    if (x.client) { if (x.clientNote) out.push({ k: 'warn', t: `${x.name}: less work from the client`, d: `The client sent work for about ${x.clientNote.pace} h this month vs a normal ${x.clientNote.normal} h – about ${rs((x.clientNote.normal - x.clientNote.pace) * x.rate)} less. Samih depends on the client, so this gap has been moved to Markups (and the other projects with room).${T.shortfall > 0 ? ' What they cannot cover shows as short' + (g.inWindow ? ' and moves to the next months.' : '.') : ''}` }); continue; }
     if (pace < x.histAvg * 0.7) out.push({ k: 'warn', t: `${x.name} work has dropped`, d: `On pace for about ${Math.round(pace)} ${x.perHour ? 'h' : x.unit} vs a normal ${x.histAvg} – about ${rs((x.histAvg - pace) * x.rate)} less income. Ask the client for more work, or line up a new project to fill the gap.` });
   }
   // 5) too much income from one client
