@@ -47,14 +47,19 @@ const app = require('../server.js');
     { const g = app.db.profitGoal; assert.deepEqual([g.yearly, g.monthly, g.startMonth], [13000000, 1083333, "2027-01"], "2027 goal 1.3 crore");
       const mkp = app.db.projects.find((x) => x.id === "markups"), r0 = mkp.incomePerUnit; mkp.incomePerUnit = 340;
       const t = app.projectTargets({ month: "2027-01", projects: [], daysSoFar: 0, daysInMonth: 31 }, g.monthly);
-      assert.equal(t.rows.find((x) => x.id === "rosor").qty, 180, "Rosor: Jul–Nov average"); assert.equal(t.rows.find((x) => x.id === "samih").qty, 172); assert.equal(t.rows.find((x) => x.id === "baba-gutter").qty, 68);
+      assert.equal(t.rows.find((x) => x.id === "rosor").qty, 150, "Rosor 150 h a month"); assert.equal(app.db.profitGoal.caps.rosor, 150); assert.ok(app.db.profitGoal.clientDriven.samih); assert.equal(t.rows.find((x) => x.id === "samih").qty, 172); assert.equal(t.rows.find((x) => x.id === "baba-gutter").qty, 68);
       assert.ok(t.markups.cover * 340 >= t.salaries && (t.markups.cover - 1) * 340 < t.salaries, "Markups covers every salary");
       assert.ok(t.profit >= g.monthly, "targets reach the monthly goal");
       // a much bigger goal: Markups first up to what it can do (749), then the others up to their best month, the rest is short
       const big = app.projectTargets({ month: "2027-01", projects: [], daysSoFar: 0, daysInMonth: 28 }, 3000000);
       const bm = big.rows.find((x) => x.id === "markups"), br = big.rows.find((x) => x.id === "rosor");
-      assert.equal(bm.qty, 749, "Markups pushed to its best month"); assert.ok(br.qty > 180 && br.qty <= 235.5, "Rosor raised, never above its best month");
+      assert.equal(bm.qty, 749, "Markups pushed to its best month"); assert.equal(br.qty, 150, "Rosor never above 150 h"); assert.equal(big.rows.find((x) => x.id === "samih").qty, 172, "Samih (client work) never pushed");
       assert.ok(big.shortfall > 0, "what even full capacity cannot reach is shown as short");
+      // mid-month Samih gets less client work (20 h in 10 of 28 days → ~56 h): his target follows it and Markups takes the gap
+      const pvMid = { month: "2027-01", daysSoFar: 10, daysInMonth: 28, projects: [{ id: "samih", income: 0, people: [{ work: [{ qty: 20 }] }] }] };
+      const mid = app.projectTargets(pvMid, g.monthly), ms = mid.rows.find((x) => x.id === "samih"), mm = mid.rows.find((x) => x.id === "markups");
+      assert.equal(ms.qty, 56); assert.deepEqual(ms.clientNote, { normal: 172, pace: 56 });
+      assert.ok(mm.qty > t.rows.find((x) => x.id === "markups").qty, "Markups target goes up to cover Samih's gap");
       mkp.incomePerUnit = r0; }
     { const ro = app.db.projects.find((x) => x.id === "rosor"); assert.deepEqual(ro.prepaid.map((x) => [x.from, x.to, x.hours]), [["2026-12-27", "2027-01-02", 35]]);
       assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 35, "whole prepaid week is in December (Dec runs to Sun 3 Jan)"); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 0);

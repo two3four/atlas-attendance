@@ -1090,7 +1090,7 @@ function targetsHTML(T, short, rs, g) {
     ${flex}
     <div class="table-wrap"><table class="calc" style="margin-top:.3rem"><thead><tr><th>Project</th><th style="text-align:right">Target</th><th style="text-align:right">Done</th><th style="text-align:right">Per day now</th></tr></thead><tbody>
     ${T.rows.map((x) => x.fixed ? `<tr><td><b>${esc(x.name)}</b><div class="muted">fixed ${short(x.income)}</div></td><td style="text-align:right">—</td><td style="text-align:right">${short(x.incomeSoFar)}</td><td></td></tr>`
-      : `<tr><td><b>${esc(x.name)}</b><div class="muted">${short(x.income)} · can do ${num(x.capacity)} ${u(x)}${x.histAvg != null ? ` · 2026 avg ${num(x.histAvg)}` : ''}</div></td>
+      : `<tr><td><b>${esc(x.name)}</b><div class="muted">${short(x.income)} · ${x.client ? 'depends on client work' : `can do ${num(x.capacity)} ${u(x)}`}${x.histAvg != null ? ` · 2026 avg ${num(x.histAvg)}` : ''}${x.clientNote ? `<br><span class="bad-t">client sent less: normal ${num(x.clientNote.normal)}</span>` : ''}</div></td>
       <td style="text-align:right"><b>${num(x.qty)} ${u(x)}</b>${x.extra > 0 ? `<div class="bad-t">+${num(x.extra)} for the goal</div>` : ''}</td>
       <td style="text-align:right">${num(x.qtySoFar)}<div class="muted">${num(x.left)} left</div></td>
       <td style="text-align:right">${x.needPerDay != null ? `<b class="${x.needPerDay > x.perDay * 1.15 ? 'bad-t' : 'ok-t'}">${num(x.needPerDay)}</b>/day<div class="muted">${x.daysLeft} day${x.daysLeft === 1 ? '' : 's'} left</div>` : '<span class="muted">month done</span>'}</td></tr>`).join('')}

@@ -470,6 +470,15 @@ function migrate(state) {
     g.targets = { ...(g.targets || {}), rosor: { qty: avg(g.history.rosor) }, samih: { qty: avg(g.history.samih) }, 'baba-gutter': { qty: avg(g.history['baba-gutter']) }, markups: { auto: true } };
     state.goalHistory2026 = true;
   }
+  // Rosor: 150 h a month is the normal (and most) work; Samih depends on the client's work – never pushed
+  if (!state.rosor150 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const g = (state.profitGoal = state.profitGoal || {});
+    g.targets = { ...(g.targets || {}), rosor: { qty: 150 } };
+    g.capacity = { ...(g.capacity || {}), rosor: 150 };
+    g.caps = { ...(g.caps || {}), rosor: 150 };
+    g.clientDriven = { ...(g.clientDriven || {}), samih: true };
+    state.rosor150 = true;
+  }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
@@ -2611,9 +2620,15 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
     const perHour = pr.billing === 'hour', rate = perHour ? pr.incomePerHour || 0 : pr.incomePerUnit || 0; if (!rate) continue;
     const a = H[id], best = a ? Math.max(...a) : null;
     // what the project can do in a month: owner's setting, else its best month (never below the normal target)
-    const base = t.auto ? Math.ceil(salaries / rate) : t.qty;
-    const capacity = Math.max(base, Number(g.capacity?.[id]) || best || Math.round(base * 1.3));
-    rows.push({ id, name: pr.name, auto: !!t.auto, perHour, unit: perHour ? 'hours' : pr.unit, rate, base, qty: base, capacity, histAvg: avgOf(a), histLast: a ? a[a.length - 1] : null, histBest: best,
+    let base = t.auto ? Math.ceil(salaries / rate) : t.qty;
+    const client = !!g.clientDriven?.[id];
+    let clientNote = null;
+    if (client && pv.daysSoFar >= 7 && pv.daysSoFar < pv.daysInMonth) { // follow the work the client actually sends this month
+      const done = qtyDone(id), pace = Math.round((done / pv.daysSoFar) * pv.daysInMonth);
+      if (pace < base) { clientNote = { normal: base, pace }; base = Math.max(Math.round(done * 10) / 10, pace); }
+    }
+    const capacity = client ? base : Math.max(base, Number(g.capacity?.[id]) || best || Math.round(base * 1.3));
+    rows.push({ id, name: pr.name, auto: !!t.auto, client, clientNote, perHour, unit: perHour ? 'hours' : pr.unit, rate, base, qty: base, capacity, histAvg: avgOf(a), histLast: a ? a[a.length - 1] : null, histBest: best,
       qtySoFar: Math.round(qtyDone(id) * 10) / 10, incomeSoFar: got?.income || 0 });
   }
   // the goal decides how much more than the normal targets is needed: Markups (can push) first, then the others by their spare room
@@ -2683,6 +2698,7 @@ function adviser(pv, g, now) {
   if (isCur) for (const x of T.rows) {
     if (x.fixed || x.auto || !x.histAvg) continue;
     const pace = pv.daysSoFar ? (x.qtySoFar / pv.daysSoFar) * pv.daysInMonth : 0;
+    if (x.client) { if (x.clientNote) out.push({ k: 'warn', t: `${x.name}: less work from the client`, d: `The client sent work for about ${x.clientNote.pace} h this month vs a normal ${x.clientNote.normal} h – about ${rs((x.clientNote.normal - x.clientNote.pace) * x.rate)} less. Samih depends on the client, so this gap has been moved to Markups (and the other projects with room).${T.shortfall > 0 ? ' What they cannot cover shows as short and moves to the next months.' : ''}` }); continue; }
     if (pace < x.histAvg * 0.7) out.push({ k: 'warn', t: `${x.name} work has dropped`, d: `On pace for about ${Math.round(pace)} ${x.perHour ? 'h' : x.unit} vs a normal ${x.histAvg} – about ${rs((x.histAvg - pace) * x.rate)} less income. Ask the client for more work, or line up a new project to fill the gap.` });
   }
   // 5) too much income from one client
