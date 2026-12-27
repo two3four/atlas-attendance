@@ -1175,12 +1175,32 @@ function staffShiftLine(s) {
   return `${base}${nx}`;
 }
 
+/** Today's work plan per project (from the owner's targets) – admin confirms with "Got it". No money shown. */
+async function planCard(el) {
+  let r; try { r = await api('/api/admin/plan'); } catch { return; }
+  if (!r.rows?.length) { el.innerHTML = ''; return; }
+  const n = (x) => (Math.round(x * 10) / 10).toLocaleString();
+  const u = (x) => (x.perHour ? ' h' : '');
+  const ackLine = r.ack ? `<div class="ok-t">✓ Confirmed by ${esc(r.ack.by)} at ${fmtTime(r.ack.at)}</div>` : isOwner() ? '<div class="warn-t">⏳ Admin has not confirmed today\'s plan yet</div>' : '<button class="sm" id="planAck">✓ Got it – we will follow today\'s plan</button>';
+  el.innerHTML = `<div class="card"><h2>🎯 Work plan – this month</h2>
+    <p class="muted small">What each project needs to reach the owner's target. "Needed per day" = what is left ÷ working days left – it updates with every entry. Press "Got it" each day so the owner knows you have seen it.</p>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Month target</th><th>Done</th><th>Needed per day</th><th>Today so far</th></tr></thead><tbody>
+    ${r.rows.map((x) => { const need = x.needPerDay; const okT = need > 0 && x.today >= need; return `<tr><td><b>${esc(x.name)}</b>${x.client ? '<br><span class="muted small">depends on client work</span>' : ''}${x.clientLess ? `<br><span class="bad-t small">client sending less (normal ${n(x.clientLess.normal)})</span>` : ''}</td>
+      <td>${n(x.target)}${u(x)}</td><td>${n(x.done)}${u(x)}<br><span class="muted small">${n(x.left)} left</span></td>
+      <td><b>${need != null ? n(need) + u(x) : '—'}</b><br><span class="muted small">${x.daysLeft} days left${x.dailyMax ? ` · most ${n(x.dailyMax)}/day` : ''}</span></td>
+      <td class="${okT ? 'ok-t' : ''}">${n(x.today)}${u(x)}${okT ? ' ✓' : ''}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <div style="margin-top:.6rem">${ackLine}</div></div>`;
+  const b = el.querySelector('#planAck');
+  if (b) b.onclick = async () => { b.disabled = true; try { await api('/api/admin/plan/ack', { method: 'POST', body: {} }); planCard(el); } catch (e) { b.disabled = false; alert(e.message); } };
+}
 async function adminDashboard(v) {
   const r = await api('/api/admin/overview?month=' + S.month);
   S.clockOffset = r.serverTime - Date.now();
   updateBadge(r.pendingLeaves);
   const isCur = S.month === curMonth();
   const mv = r.moneyVisible;
+  if (isCur) setTimeout(() => { const el = document.getElementById('planCard'); if (el) planCard(el); }, 0);
   const totalNet = r.staff.reduce((a, s) => a + (s.totals.netSalary || 0), 0);
   const totalDed = r.staff.reduce((a, s) => a + (s.totals.deduction || 0), 0);
   const inNow = r.staff.filter((s) => s.today.in && !s.today.out).length;
@@ -1197,6 +1217,7 @@ async function adminDashboard(v) {
       ${moneyBar(mv)}
       <div class="row" style="margin-top:.75rem"><a class="btn secondary sm" href="/api/admin/export?month=${esc(S.month)}">⬇ Download monthly report (CSV)</a></div>
     </div>
+    ${isCur ? '<div id="planCard"></div>' : ''}
     ${(r.raises || []).map((x) => `<div class="card notice ok raise-card"><b>🎉 ${esc(x.name)} has completed 30 days</b>
       <div class="small" style="margin:.25rem 0 .5rem">${x.salary ? `New salary <b>${money(x.salary)}</b> (now ${money(x.current)})` : 'His salary raise'} from <b>${esc(fmtDate(x.from))}</b> – starts only after you approve.</div>
       <div class="row" style="gap:.5rem"><button class="sm" data-raise="${esc(x.username)}" data-act="approve">✅ Approve</button><button class="ghost sm" data-raise="${esc(x.username)}" data-act="later">Later</button></div></div>`).join('')}

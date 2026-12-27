@@ -63,6 +63,19 @@ const app = require('../server.js');
       // Markups coverage: times with nobody on a Markups shift, and 3+ at once
       const cv = app.markupsCoverage("markups"); assert.ok(Array.isArray(cv.gaps) && Array.isArray(cv.crowded) && cv.people > 0);
       mkp.incomePerUnit = r0; }
+    { // admin's daily work plan: Mon 4 Jan 2027 – card data, 6 PM push, next-morning summary
+      const mkp2 = app.db.projects.find((x) => x.id === "markups"), r1 = mkp2.incomePerUnit; mkp2.incomePerUnit = 340;
+      const tz = app.db.settings.timezone, six = app.zonedToUtc("2027-01-04", "18:30", tz);
+      const wp = app.workPlan(six); assert.equal(wp.month, "2027-01");
+      const wm = wp.rows.find((x) => x.id === "markups"); assert.ok(wm && wm.needPerDay > 0 && wm.target >= 668, "Markups in the plan");
+      assert.ok(!wp.rows.some((x) => "income" in x || "rate" in x), "no money in the admin plan");
+      app.db.pushLog = app.db.pushLog || {};
+      await app.planNotifications(app.zonedToUtc("2027-01-04", "17:00", tz)); assert.ok(!app.db.pushLog["plan|2027-01-04"], "not before 6 PM");
+      await app.planNotifications(six); assert.ok(app.db.pushLog["plan|2027-01-04"], "plan sent at 6 PM"); assert.ok(app.db.planDay["2027-01-04"].length);
+      await app.planNotifications(app.zonedToUtc("2027-01-05", "09:00", tz)); assert.ok(app.db.pushLog["plansum|2027-01-04"], "morning summary");
+      await app.planNotifications(app.zonedToUtc("2027-01-09", "18:30", tz)); assert.ok(!app.db.pushLog["plan|2027-01-09"], "no plan on Saturday");
+      mkp2.incomePerUnit = r1;
+    }
     { const ro = app.db.projects.find((x) => x.id === "rosor"); assert.deepEqual(ro.prepaid.map((x) => [x.from, x.to, x.hours]), [["2026-12-27", "2027-01-02", 35]]);
       assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 35, "whole prepaid week is in December (Dec runs to Sun 3 Jan)"); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 0);
       const zub = app.db.users.find((u) => ro && (u.projects || []).some((x) => x.projectId === "rosor"));

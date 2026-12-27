@@ -1878,6 +1878,7 @@ async function runNotifications(now = Date.now()) {
   let sent = await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
   sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
   sent += await salaryPartReminders(now).catch((e) => { console.error('salary reminders:', e.message); return 0; });
+  sent += await planNotifications(now).catch((e) => { console.error('plan notifications:', e.message); return 0; });
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
     const date = shiftDateFor(u, now);
@@ -2639,7 +2640,7 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
     if (x.fixed) continue;
     const members = projectMembers(x.id);
     const mkDays = x.auto ? (g.markupsWindow?.days || [1, 2, 3, 4, 5]) : null; // markups only come Mon–Fri
-    const isWork = (d) => (!mkDays || mkDays.includes(weekday(d))) && members.some((u) => { const a = u.projects.find((y) => y.projectId === x.id); return a && worksOnProject(u, a, d) && !onApprovedLeave(u, d); });
+    const isWork = (d) => (!mkDays || mkDays.includes(weekday(d))) && (!members.length || members.some((u) => { const a = u.projects.find((y) => y.projectId === x.id); return a && worksOnProject(u, a, d) && !onApprovedLeave(u, d); }));
     const doneToday = dates.includes(today) ? members.reduce((a, u) => a + (doneFor(u.username, x.id, today) || 0) + (x.perHour ? db.hours[workKey(u.username, x.id, today)] || 0 : 0), 0) : 0;
     x.daysLeft = dates.filter((d) => (d > today || (d === today && !doneToday)) && isWork(d)).length;
     x.allDays = dates.filter(isWork).length || dates.length;
@@ -2699,6 +2700,46 @@ function markupsCoverage(pid) {
       const ds = night ? ds0.map((d) => (d + 6) % 7) : ds0; if (night) r = `${r} (night of)`; ds.sort((a, b) => a - b); const cons = ds.every((d, i) => !i || d === ds[i - 1] + 1); return `${r} ${ds.length > 2 && cons ? `${W[ds[0]]}–${W[ds[ds.length - 1]]}` : ds.map((d) => W[d]).join(', ')}`; });
   };
   return { people: members.length, window: win, gaps: group(runs((c) => c === 0)), crowded: group(runs((c) => c >= 3)) };
+}
+/** Admin's work plan: each project's target for the month, done, and what is needed per day – no money. */
+function workPlan(now = Date.now()) {
+  const today = todayStr(now), month = monthOf(today);
+  const T = projectValues(month, now).goal?.targets; if (!T) return null;
+  const doneOn = (x, date) => {
+    const pr = projectById(x.id); let v = 0;
+    for (const u of projectMembers(x.id)) v += x.perHour ? db.hours[workKey(u.username, x.id, date)] || 0 : doneFor(u.username, x.id, date) || 0;
+    if (!x.perHour && pr?.includeAdmin) v += adminDone(x.id, date) || 0;
+    return Math.round(v * 10) / 10;
+  };
+  const rows = T.rows.filter((x) => !x.fixed).map((x) => ({ id: x.id, name: x.name, unit: x.unit, perHour: x.perHour, target: x.qty, done: x.qtySoFar, left: x.left,
+    needPerDay: x.needPerDay, daysLeft: x.daysLeft, normalPerDay: x.perDay, dailyMax: x.dailyMax || null, client: !!x.client, clientLess: x.clientNote ? { normal: x.clientNote.normal, pace: x.clientNote.pace } : null, today: doneOn(x, today) }));
+  return { month, today, rows, ack: db.planAck?.[today] || null, doneOn };
+}
+const planText = (rows, k = 'needPerDay') => rows.filter((x) => x[k]).map((x) => `${x.name} ${x[k]}${x.perHour ? ' h' : ''}`).join(' · ');
+/** 6 PM (start of markups time) on working days: today's plan to the admin; next morning: yesterday's work vs the plan to admin + owner. */
+async function planNotifications(now = Date.now()) {
+  const lp = localParts(now, db.settings.timezone), today = lp.date;
+  const win = db.profitGoal?.markupsWindow || { days: [1, 2, 3, 4, 5], start: '18:00', end: '03:00' };
+  const admins = db.users.filter((u) => u.role === 'admin' && u.active !== false).map((u) => u.username);
+  const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
+  let sent = 0;
+  db.planDay = db.planDay || {};
+  if (admins.length && win.days.includes(weekday(today)) && lp.minutes >= toMin(win.start) && lp.minutes < toMin(win.start) + 180 && !db.pushLog[`plan|${today}`]) {
+    const wp = workPlan(now);
+    if (wp?.rows.length) {
+      db.planDay[today] = wp.rows.map((x) => ({ id: x.id, name: x.name, perHour: x.perHour, need: x.needPerDay }));
+      for (const k of Object.keys(db.planDay).sort().slice(0, -60)) delete db.planDay[k];
+      sent += await pushOnce(`plan|${today}`, admins, { title: "🎯 Today's work plan", body: `${planText(wp.rows)}. Tap and press "Got it".`, tag: 'plan', url: '/' }, now);
+    }
+  }
+  const prev = addDays(today, -1), plan = db.planDay[prev];
+  if (plan && lp.minutes >= 3 * 60 + 30 && lp.minutes < 12 * 60 && !db.pushLog[`plansum|${prev}`]) {
+    const wp = workPlan(now);
+    const parts = plan.filter((x) => x.need).map((x) => { const row = wp?.rows.find((y) => y.id === x.id); const d = row ? wp.doneOn(row, prev) : 0; return `${d >= x.need * 0.95 ? '✅' : '⚠️'} ${x.name} ${d}/${x.need}${x.perHour ? ' h' : ''}`; });
+    const ack = db.planAck?.[prev];
+    if (parts.length) sent += await pushOnce(`plansum|${prev}`, [...admins, ...owners], { title: 'Yesterday vs the plan', body: `${parts.join(' · ')}${ack ? '' : ' · plan not confirmed'}`, tag: 'plansum', url: '/' }, now);
+  }
+  return sent;
 }
 /** Owner's adviser: from this month's numbers – hire or not, room to spend, new project / client needed or not. */
 function adviser(pv, g, now) {
@@ -4201,6 +4242,18 @@ async function api(req, res, url, body) {
       r.days.forEach((d) => { delete d.deduction; delete d.waived; delete d.minuteCut; delete d.lateHourCut; });
       return r;
     };
+    if (p === '/api/admin/plan' && m === 'GET') {
+      const wp = workPlan(now); if (!wp) return send(res, 200, { rows: [] });
+      const { doneOn, ...out } = wp; void doneOn;
+      return send(res, 200, out);
+    }
+    if (p === '/api/admin/plan/ack' && m === 'POST') {
+      if (me.role !== 'admin') bad('Only the admin confirms the plan');
+      db.planAck = db.planAck || {}; const d = todayStr(now);
+      db.planAck[d] = { by: me.name || me.username, username: me.username, at: now };
+      for (const k of Object.keys(db.planAck).sort().slice(0, -60)) delete db.planAck[k];
+      await saveDb(); return send(res, 200, { ack: db.planAck[d] });
+    }
     if (p === '/api/admin/slip' && m === 'PUT') { // salary slip: don't deduct chosen days / all, and a bonus
       if (!moneyVisible) throw new HttpError(403, 'Enter your password to show salaries first');
       const u = findUser(body.username); if (!u || u.role !== 'user') bad('Unknown person');
@@ -4700,7 +4753,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
