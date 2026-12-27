@@ -2684,13 +2684,16 @@ function adviser(pv, g, now) {
     } else if (pace > 0) out.push({ k: 'good', t: 'Markups team is on pace', d: `Needs ${mkRow.needPerDay}/day, doing about ${Math.round(pace)}/day. No hiring needed for Markups.` });
   }
   // 2) even at full capacity the month is short → more people or a new project
-  if (T.shortfall > 0) {
+  const daysLeftM = pv.daysInMonth - pv.daysSoFar;
+  if (T.shortfall > 0 && isCur && daysLeftM < 12) {
+    out.push({ k: 'warn', t: `About ${rs(T.shortfall)} short this month`, d: `Even with every project at what it can do, this month will end about ${rs(T.shortfall)} under the goal. It is too late to hire for this month – the gap moves to the coming months (their goals go up a little). Check the next month's plan to see if it needs more people.` });
+  } else if (T.shortfall > 0) {
     const n = hireNet > 0 ? Math.ceil(T.shortfall / hireNet) : null;
     out.push({ k: 'act', t: 'Not enough capacity for the goal', d: `Even with every project at its best month, ${rs(T.shortfall)} is missing. Options: ${n ? `hire about ${n} markups ${n === 1 ? 'person' : 'people'} (each adds ~${rs(hireNet)} profit) ` : ''}or bring a new project / client worth about ${rs(T.shortfall)} a month.` });
   }
   // 3) room to spend (new staff or a new project) while still on goal
   const spare = T.profit - T.goal;
-  if (spare > 0 && !T.shortfall && (!isCur || g.onTrack)) {
+  if (spare > T.goal * 0.05 && !T.shortfall && (!isCur || g.onTrack)) {
     const k = Math.floor(spare / Math.max(1, avgSal));
     out.push({ k: 'good', t: 'Room to grow', d: `At these targets profit beats the goal by ${rs(spare)} a month. You could afford ${k ? `about ${k} more staff (at ~${rs(avgSal)} each)` : 'small extra costs'} and still reach the goal${hireNet > 0 ? ` – and a markups person pays for themself (~${rs(hireNet)} net) if there is enough markups work` : ''}. ${isCur ? 'This month is on pace, so it is real.' : 'Spend only once the targets are actually being hit.'}` });
   }
