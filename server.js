@@ -2589,45 +2589,110 @@ function projectValues(month, now, noGoal) {
     return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), people: p0.people.sort((a, b) => b.value - a.value) };
   }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
   const out = { month, daysSoFar, daysInMonth: dim, capacityRows: rows.map((r) => ({ username: r.username, capacity: r.capacity })), projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
-  if (!noGoal) out.goal = profitGoal(out, now);
+  if (!noGoal) { out.goal = profitGoal(out, now); try { out.goal.advice = adviser(out, out.goal, now); } catch (e) { console.error("adviser:", e.message); } }
   return out;
 }
 /** Monthly target per project (owner): fixed projects at their amount, hour projects at their target hours,
  *  Markups sized to cover all salaries + office expenses + room for more, plus whatever the goal still needs. */
-function projectTargets(pv, monthlyGoal) {
+function projectTargets(pv, monthlyGoal, now = Date.now()) {
   const g = db.profitGoal || {}, T = g.targets; if (!T) return null;
-  const month = pv.month;
+  const month = pv.month, H = g.history || {};
   const people = db.users.filter((u) => (u.role === 'user' || u.role === 'admin') && u.active !== false && !(u.startDate && monthOf(u.startDate) > month));
   const salaries = r2(people.reduce((a, u) => a + (Number(salaryFor(u, month)) || 0), 0));
   const expenses = r2((db.recurring || []).filter((t) => (!t.startMonth || t.startMonth <= month) && (!t.endMonth || t.endMonth >= month)).reduce((a, t) => a + (Number(t.amount) || 0), 0));
-  const cost = r2(salaries + expenses), room = r2(cost * (Number(g.roomPct) || 0) / 100);
+  const cost = r2(salaries + expenses);
+  const avgOf = (a) => (a && a.length > 1 ? Math.round(a.slice(1).reduce((p, q) => p + q, 0) / (a.length - 1)) : null);
+  const qtyDone = (id) => { const got = pv.projects.find((x) => x.id === id); return got ? got.people.reduce((a, y) => a + y.work.reduce((b, w) => b + (w.qty || 0), 0), 0) : 0; };
   const rows = [];
   for (const [id, t] of Object.entries(T)) {
-    const pr = projectById(id); if (!pr || pr.active === false || t.auto) continue;
+    const pr = projectById(id); if (!pr || pr.active === false) continue;
     const got = pv.projects.find((x) => x.id === id);
-    const doneQty = got ? got.people.reduce((a, y) => a + y.work.reduce((b, w) => b + (w.qty || 0), 0), 0) : 0;
     if (t.fixed) { const rv = projectRevenue(pr, month); if (!rv.fixed) continue; rows.push({ id, name: pr.name, fixed: true, income: rv.fixed, incomeSoFar: got?.income || 0 }); continue; }
-    const rate = pr.billing === 'hour' ? pr.incomePerHour || 0 : pr.incomePerUnit || 0;
-    rows.push({ id, name: pr.name, unit: pr.billing === 'hour' ? 'hours' : pr.unit, qty: t.qty, rate, income: r2(t.qty * rate), qtySoFar: Math.round(doneQty * 10) / 10, incomeSoFar: got?.income || 0 });
+    const perHour = pr.billing === 'hour', rate = perHour ? pr.incomePerHour || 0 : pr.incomePerUnit || 0; if (!rate) continue;
+    const a = H[id], best = a ? Math.max(...a) : null;
+    // what the project can do in a month: owner's setting, else its best month (never below the normal target)
+    const base = t.auto ? Math.ceil(salaries / rate) : t.qty;
+    const capacity = Math.max(base, Number(g.capacity?.[id]) || best || Math.round(base * 1.3));
+    rows.push({ id, name: pr.name, auto: !!t.auto, perHour, unit: perHour ? 'hours' : pr.unit, rate, base, qty: base, capacity, histAvg: avgOf(a), histLast: a ? a[a.length - 1] : null, histBest: best,
+      qtySoFar: Math.round(qtyDone(id) * 10) / 10, incomeSoFar: got?.income || 0 });
   }
-  const others = r2(rows.reduce((a, x) => a + x.income, 0));
-  let mk = null;
-  const mid = Object.keys(T).find((id) => T[id].auto), mpr = mid && projectById(mid);
-  if (mpr && mpr.incomePerUnit) {
-    const rate = mpr.incomePerUnit, got = pv.projects.find((x) => x.id === mid);
-    const need = (profitGoal) => Math.max(0, Math.ceil((profitGoal + cost + room - others) / rate));
-    const doneQty = got ? got.people.reduce((a, y) => a + y.work.reduce((b, w) => b + (w.qty || 0), 0), 0) : 0;
-    const cover = Math.ceil((cost + room) / rate), q = Math.max(cover, need(monthlyGoal));
-    mk = { id: mid, name: mpr.name, unit: mpr.unit, rate, qty: q, income: r2(q * rate),
-      cover, level11: need(11000000 / 12), qtySoFar: Math.round(doneQty * 10) / 10, incomeSoFar: got?.income || 0 };
-    rows.unshift({ ...mk, auto: true });
+  // the goal decides how much more than the normal targets is needed: Markups (can push) first, then the others by their spare room
+  const inc = () => rows.reduce((a, x) => a + (x.fixed ? x.income : x.qty * x.rate), 0);
+  let gap = monthlyGoal + cost - inc();
+  const mk = rows.find((x) => x.auto);
+  if (gap > 0 && mk) { const add = Math.min(mk.capacity - mk.qty, Math.ceil(gap / mk.rate)); mk.qty += Math.max(0, add); gap = monthlyGoal + cost - inc(); }
+  for (let round = 0; round < 4 && gap > 1; round++) {
+    const open = rows.filter((x) => !x.fixed && !x.auto && x.qty < x.capacity); if (!open.length) break;
+    const room = open.reduce((a, x) => a + (x.capacity - x.qty) * x.rate, 0); if (room <= 0) break;
+    const want = gap;
+    for (const x of open) { const share = want * ((x.capacity - x.qty) * x.rate) / room; x.qty = Math.min(x.capacity, Math.round((x.qty + share / x.rate) * 10) / 10); }
+    gap = monthlyGoal + cost - inc();
   }
-  const H = g.history;
-  if (H) for (const x of rows) { const a = H[x.id]; if (a) { x.histAvg = Math.round(a.slice(1).reduce((p, q) => p + q, 0) / (a.length - 1)); x.histLast = a[a.length - 1]; x.histBest = Math.max(...a); } }
-  const daysSoFar = pv.daysSoFar || 0, dim = pv.daysInMonth || 30;
-  for (const x of rows) if (x.qty) { x.pace = daysSoFar ? Math.round((x.qtySoFar / daysSoFar) * dim) : 0; x.perDay = Math.round((x.qty / dim) * 10) / 10; }
-  const income = r2(rows.reduce((a, x) => a + x.income, 0));
-  return { month, salaries, expenses, cost, room, roomPct: Number(g.roomPct) || 0, rows, income, profit: r2(income - cost), markups: mk };
+  // each day: what is still needed ÷ the project's working days left this month
+  const today = todayStr(now), dates = monthDates(month);
+  for (const x of rows) {
+    if (x.fixed) continue;
+    x.income = r2(x.qty * x.rate); x.extra = Math.round((x.qty - x.base) * 10) / 10;
+    const members = projectMembers(x.id);
+    const isWork = (d) => members.some((u) => { const a = u.projects.find((y) => y.projectId === x.id); return a && worksOnProject(u, a, d) && !onApprovedLeave(u, d); });
+    const doneToday = dates.includes(today) ? members.reduce((a, u) => a + (doneFor(u.username, x.id, today) || 0) + (x.perHour ? db.hours[workKey(u.username, x.id, today)] || 0 : 0), 0) : 0;
+    const left = dates.filter((d) => (d > today || (d === today && !doneToday)) && isWork(d)).length;
+    const allDays = dates.filter(isWork).length || dates.length;
+    x.daysLeft = left; x.left = Math.max(0, Math.round((x.qty - x.qtySoFar) * 10) / 10);
+    x.perDay = Math.round((x.qty / allDays) * 10) / 10;
+    x.needPerDay = left ? Math.round((x.left / left) * 10) / 10 : null;
+  }
+  const income = r2(inc());
+  return { month, salaries, expenses, cost, rows, income, profit: r2(income - cost), goal: r2(monthlyGoal), shortfall: r2(Math.max(0, gap)), markups: mk ? { qty: mk.qty, cover: mk.base, extra: mk.qty - mk.base, rate: mk.rate, capacity: mk.capacity } : null };
+}
+/** Owner's adviser: from this month's numbers – hire or not, room to spend, new project / client needed or not. */
+function adviser(pv, g, now) {
+  const T = g.targets, out = [], rs = (n) => `Rs ${Math.round(n).toLocaleString('en-PK')}`;
+  if (!T) return out;
+  const month = pv.month, isCur = pv.daysSoFar > 0 && pv.daysSoFar < pv.daysInMonth;
+  const cap = Object.fromEntries((pv.capacityRows || []).map((r) => [r.username, r.capacity]));
+  const mkRow = T.rows.find((x) => x.auto), mpr = mkRow && projectById(mkRow.id);
+  // markups people: what one person brings and costs
+  const mkPeople = mpr ? projectMembers(mpr.id).filter((u) => u.role === 'user') : [];
+  const fc = mpr ? markupsForecast(month, now) : null;
+  const perPerson = fc?.people?.length ? fc.people.reduce((a, x) => a + (x.projected || 0), 0) / fc.people.length : (mkRow?.histAvg || 0) / Math.max(1, mkPeople.length);
+  const avgSal = mkPeople.length ? mkPeople.reduce((a, u) => a + (Number(u.salary) || 0), 0) / mkPeople.length : 15000;
+  const hireNet = mkRow ? perPerson * mkRow.rate - avgSal : 0;
+  const roomPeople = mkPeople.filter((u) => cap[u.username]?.status === 'room');
+  // 1) can the markups team do what the month needs?
+  if (mkRow && isCur && mkRow.needPerDay != null && mkRow.daysLeft) {
+    const pace = (fc?.people || []).reduce((a, x) => a + (x.perDay || 0), 0);
+    if (mkRow.needPerDay > pace * 1.1) {
+      const missing = Math.round((mkRow.needPerDay - pace) * mkRow.daysLeft);
+      if (roomPeople.length) out.push({ k: 'warn', t: 'Give more markups before hiring', d: `The team needs ${mkRow.needPerDay}/day but does about ${Math.round(pace)}/day. ${roomPeople.map((u) => u.name).join(', ')} still ${roomPeople.length === 1 ? 'has' : 'have'} room in the day – give them more markups first.` });
+      else out.push({ k: 'act', t: 'Markups team is full – hire', d: `About ${missing.toLocaleString('en-PK')} markups will be missing this month and nobody has room left. One person does about ${Math.round(perPerson)} markups a month (${rs(perPerson * mkRow.rate)}) for about ${rs(avgSal)} salary → each new markups person adds about ${rs(hireNet)} profit a month. Hire ${Math.max(1, Math.ceil(missing / Math.max(1, perPerson)))}.` });
+    } else if (pace > 0) out.push({ k: 'good', t: 'Markups team is on pace', d: `Needs ${mkRow.needPerDay}/day, doing about ${Math.round(pace)}/day. No hiring needed for Markups.` });
+  }
+  // 2) even at full capacity the month is short → more people or a new project
+  if (T.shortfall > 0) {
+    const n = hireNet > 0 ? Math.ceil(T.shortfall / hireNet) : null;
+    out.push({ k: 'act', t: 'Not enough capacity for the goal', d: `Even with every project at its best month, ${rs(T.shortfall)} is missing. Options: ${n ? `hire about ${n} markups ${n === 1 ? 'person' : 'people'} (each adds ~${rs(hireNet)} profit) ` : ''}or bring a new project / client worth about ${rs(T.shortfall)} a month.` });
+  }
+  // 3) room to spend (new staff or a new project) while still on goal
+  const spare = T.profit - T.goal;
+  if (spare > 0 && !T.shortfall && (!isCur || g.onTrack)) {
+    const k = Math.floor(spare / Math.max(1, avgSal));
+    out.push({ k: 'good', t: 'Room to grow', d: `At these targets profit beats the goal by ${rs(spare)} a month. You could afford ${k ? `about ${k} more staff (at ~${rs(avgSal)} each)` : 'small extra costs'} and still reach the goal${hireNet > 0 ? ` – and a markups person pays for themself (~${rs(hireNet)} net) if there is enough markups work` : ''}. ${isCur ? 'This month is on pace, so it is real.' : 'Spend only once the targets are actually being hit.'}` });
+  }
+  // 4) client-driven projects below their normal level
+  if (isCur) for (const x of T.rows) {
+    if (x.fixed || x.auto || !x.histAvg) continue;
+    const pace = pv.daysSoFar ? (x.qtySoFar / pv.daysSoFar) * pv.daysInMonth : 0;
+    if (pace < x.histAvg * 0.7) out.push({ k: 'warn', t: `${x.name} work has dropped`, d: `On pace for about ${Math.round(pace)} ${x.perHour ? 'h' : x.unit} vs a normal ${x.histAvg} – about ${rs((x.histAvg - pace) * x.rate)} less income. Ask the client for more work, or line up a new project to fill the gap.` });
+  }
+  // 5) too much income from one client
+  const incomes = pv.projects.map((x) => ({ name: x.name, v: Math.max(0, x.income) })), total = incomes.reduce((a, x) => a + x.v, 0);
+  const top = incomes.sort((a, b) => b.v - a.v)[0];
+  if (top && total > 0 && top.v / total > 0.4) out.push({ k: 'warn', t: `${top.name} is ${Math.round((top.v / total) * 100)}% of income`, d: `If ${top.name} slows down, profit falls fast. A new project or client would make the business safer.` });
+  // 6) people whose work brings less than their salary
+  const vb = memberValues(month, now).rows.filter((r) => r.salary > 0 && r.value < r.salary && pv.daysSoFar >= 7);
+  for (const r of vb) out.push({ k: 'warn', t: `${r.name}: work worth less than salary`, d: `Work so far ${rs(r.value)} vs salary so far ${rs(r.salary)}. Check if they have enough work, or move them to a project that needs people.` });
+  return out;
 }
 /** Owner's profit goal (default Rs 10 lakh a month, Rs 1 crore a year): pace, gap and the push each project needs. */
 function profitGoal(pv, now) {
@@ -2635,6 +2700,21 @@ function profitGoal(pv, now) {
   const { daysSoFar, daysInMonth: dim, month } = pv;
   if (db.profitGoal?.prevMonthly && db.profitGoal?.startMonth && month < db.profitGoal.startMonth) monthly = db.profitGoal.prevMonthly; // e.g. Dec 2026: old goal
   const profit = r2(pv.totalIncome - pv.totalSalary);
+  // goal year: 12 months from the owner's start month (default: the month it was first used)
+  const start = db.profitGoal?.startMonth || monthOf(todayStr(now));
+  const addM = (mo, n) => { const [yy, mm] = mo.split('-').map(Number); const t = yy * 12 + (mm - 1) + n; return `${Math.floor(t / 12)}-${pad((t % 12) + 1)}`; };
+  const yearEnd = addM(start, 11);
+  const inWindow = month >= start && month <= yearEnd;
+  // flexible year: this month's goal = what the year still needs ÷ months left (a weak month puts its gap on the months after it)
+  let priorProfit = 0, monthsBefore = 0; const yearMonths = [];
+  if (inWindow) {
+    for (let mo = start; mo < month; mo = addM(mo, 1)) {
+      const pv2 = projectValues(mo, now, true), pr2 = r2(pv2.totalIncome - pv2.totalSalary);
+      priorProfit += pr2; monthsBefore++; yearMonths.push({ month: mo, profit: pr2 });
+    }
+  }
+  const baseMonthly = monthly;
+  if (inWindow && db.profitGoal?.flexYear !== false) monthly = r2(Math.max(monthly, Math.max(0, yearly - priorProfit) / (12 - monthsBefore))); // never below the monthly goal
   const frac = daysSoFar / dim || 0;
   const left = Math.max(1, dim - daysSoFar);
   const pace = daysSoFar ? r2((profit / daysSoFar) * dim) : 0;
@@ -2692,24 +2772,13 @@ function profitGoal(pv, now) {
     x.whoCan = projectMembers(x.id).map((u) => ({ name: u.name, c: capOf[u.username]?.capacity })).filter((y) => y.c && y.c.status === 'room')
       .map((y) => ({ name: y.name, spare: x.perHour ? y.c.spareHoursPerDay : y.c.spareMarkupsPerDay })).filter((y) => y.spare > 0).sort((a, b) => b.spare - a.spare);
   }
-  // goal year: 12 months from the owner's start month (default: the month it was first used)
-  const start = db.profitGoal?.startMonth || monthOf(todayStr(now));
-  const addM = (mo, n) => { const [yy, mm] = mo.split('-').map(Number); const t = yy * 12 + (mm - 1) + n; return `${Math.floor(t / 12)}-${pad((t % 12) + 1)}`; };
-  const yearEnd = addM(start, 11);
-  let yearSoFar = 0, monthsDone = 0;
-  const inWindow = month >= start && month <= yearEnd;
-  if (inWindow) {
-    for (let mo = start; mo <= month; mo = addM(mo, 1)) {
-      monthsDone++;
-      if (mo === month) { yearSoFar += profit; continue; }
-      const pv2 = projectValues(mo, now, true); yearSoFar += pv2.totalIncome - pv2.totalSalary;
-    }
-  }
+  const yearSoFar = inWindow ? priorProfit + profit : 0, monthsDone = inWindow ? monthsBefore + 1 : 0;
   const monthsLeft = inWindow ? 12 - monthsDone : 0;
   // full-year projection: months done + this month at its pace + the remaining months at this pace
   const projection = inWindow ? r2(yearSoFar - profit + (daysSoFar ? pace : profit) + monthsLeft * (daysSoFar ? pace : profit)) : null;
   return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects,
-    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, daily: db.profitGoal?.daily || {}, shortfall, targets: projectTargets(pv, monthly) };
+    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, daily: db.profitGoal?.daily || {}, shortfall, targets: projectTargets(pv, monthly, now),
+    flexYear: inWindow && db.profitGoal?.flexYear !== false, baseMonthly, priorProfit: r2(priorProfit), monthsBefore, yearMonths, advice: [] };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {

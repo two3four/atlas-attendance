@@ -670,7 +670,7 @@ function goalCardHTML(r) {
   const pctP = g.monthly ? Math.max(0, Math.min(100, (g.pace / g.monthly) * 100)) : 0;
   const pctY = g.yearly ? Math.max(0, Math.min(100, (g.yearSoFar / g.yearly) * 100)) : 0;
   return `<div class="goal-card">
-    <div class="row between"><b>🎯 Profit goal ${esc(lakh(g.monthly))} / month</b><button class="ghost sm" data-goaledit>Edit</button></div>
+    <div class="row between"><b>🎯 Profit goal ${esc(lakh(g.monthly))}${g.flexYear ? ' this month' : ' / month'}</b><button class="ghost sm" data-goaledit>Edit</button></div>
     <div class="row between small" style="margin-top:.3rem"><span>Made so far <b>${pm(g.profit)}</b></span><span>${Math.round(pctM)}%</span></div>
     <div class="bar goal"><i style="width:${pctM}%"></i><span class="pace" style="left:${pctP}%" title="Where the current pace ends"></span></div>
     ${isCur ? `<div class="small">At this pace: <b class="${g.onTrack ? 'ok-t' : 'bad-t'}">${pm(g.pace)}</b> by month end ${g.onTrack ? '✅ on track' : `– short by <b>${pm(g.gap)}</b>`}.<br>Needed from now: <b>${pm(g.needPerDay)}/day</b> for ${g.daysLeft} day${g.daysLeft === 1 ? '' : 's'}.</div>` : ''}
@@ -678,7 +678,10 @@ function goalCardHTML(r) {
     <div class="bar goal y"><i style="width:${pctY}%"></i><span class="pace" style="left:${g.yearly ? Math.max(0, Math.min(100, (g.projection / g.yearly) * 100)) : 0}%"></span></div>
     ${g.projection != null ? `<div class="small">Full year at this pace: <b class="${g.projection >= g.yearly ? 'ok-t' : 'bad-t'}">${esc(big(g.projection))}</b>${g.projection >= g.yearly ? ' ✅' : ` – short by ${esc(big(g.yearly - g.projection))}`} · ${g.monthsLeft} month${g.monthsLeft === 1 ? '' : 's'} left after this one</div>` : ''}`
       : `<div class="small muted" style="margin-top:.5rem">This month is outside the goal year (${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}).</div>`}
-    ${targetsHTML(g.targets, short, rs)}
+    ${targetsHTML(g.targets, short, rs, g)}
+    ${g.advice?.length ? `<details class="small" style="margin-top:.6rem" open><summary><b>🧠 Adviser</b> – hire, spend, new project?</summary>
+      ${g.advice.map((x) => `<div class="notice small ${x.k === 'act' ? 'bad' : x.k === 'good' ? 'ok' : ''}" style="margin-top:.35rem">${x.k === 'act' ? '🔴' : x.k === 'good' ? '🟢' : '🟡'} <b>${esc(x.t)}</b><br>${esc(x.d)}</div>`).join('')}
+      <div class="muted" style="margin-top:.3rem">Worked out from this month's targets, each person's spare room, each project against its 2026 average, and work value vs salary. Updates with every entry.</div></details>` : ''}
     ${isCur && g.projects.length ? `<details class="small" style="margin-top:.5rem" open><summary><b>Plan per project</b> – updates with every work entry</summary>
       ${g.projects.filter((x) => x.rate || x.soFar).map((x) => {
         const u = x.unit === 'hours' ? 'h' : x.unit;
@@ -1063,24 +1066,27 @@ async function lateInsightsView(el) {
   bindMonthPicker(el, () => lateInsightsView(el));
 }
 
-/** Owner: monthly target per project for the goal year (Markups covers all costs + room, then the rest of the goal). */
-function targetsHTML(T, short, rs) {
+/** Owner: monthly target per project for the goal year. Markups covers every salary; the year goal is flexible
+ *  (a weak month moves its gap to the months after); extra work goes to projects that still have room. */
+function targetsHTML(T, short, rs, g) {
   if (!T || !T.rows?.length) return '';
   const u = (x) => (x.unit === 'hours' ? 'h' : esc(x.unit || ''));
   const mk = T.markups;
+  const flex = g && g.flexYear ? `<div class="small" style="margin:.3rem 0">📅 <b>This month's goal ${short(g.monthly)}</b> = year goal ${short(g.yearly)} − made so far ${short(g.priorProfit)} in ${g.monthsBefore} month${g.monthsBefore === 1 ? '' : 's'}, spread over the ${12 - g.monthsBefore} month${12 - g.monthsBefore === 1 ? '' : 's'} left${g.monthly > g.baseMonthly + 1 ? ` <span class="bad-t">(+${short(g.monthly - g.baseMonthly)} carried from earlier months)</span>` : g.monthly < g.baseMonthly - 1 ? ` <span class="ok-t">(${short(g.baseMonthly - g.monthly)} less – earlier months did better)</span>` : ''}.</div>` : '';
   return `<details class="small" style="margin-top:.6rem" open><summary><b>🎯 Monthly target per project</b> (${esc(fmtMonth(T.month))})</summary>
-    <div class="table-wrap"><table class="calc" style="margin-top:.3rem"><thead><tr><th>Project</th><th style="text-align:right">Target</th><th style="text-align:right">Income</th><th style="text-align:right">Done so far</th></tr></thead><tbody>
-    ${T.rows.map((x) => `<tr><td><b>${esc(x.name)}</b>${x.qty ? `<div class="muted">${num(x.perDay)} ${u(x)}/day${x.pace ? ` · pace ${num(x.pace)}` : ''}${x.histAvg != null ? `<br>2026 avg ${num(x.histAvg)} · Nov ${num(x.histLast)} · best ${num(x.histBest)}` : ''}</div>` : '<div class="muted">fixed</div>'}</td>
-      <td style="text-align:right">${x.qty ? `${num(x.qty)} ${u(x)}` : '—'}</td>
-      <td class="money" style="text-align:right">${short(x.income)}</td>
-      <td style="text-align:right">${x.qty ? `<span class="${x.pace >= x.qty ? 'ok-t' : ''}">${num(x.qtySoFar)} ${u(x)}</span>` : short(x.incomeSoFar)}</td></tr>`).join('')}
-    <tr><td><b>Total income</b></td><td></td><td class="money" style="text-align:right"><b>${short(T.income)}</b></td><td></td></tr>
-    <tr><td>Salaries (everyone) + office expenses</td><td></td><td class="money" style="text-align:right">− ${short(T.cost)}</td><td></td></tr>
-    <tr><td><b>Profit at target</b> <span class="muted">(${short(T.profit * 12)} a year)</span></td><td></td><td class="money ok-t" style="text-align:right"><b>${short(T.profit)}</b></td><td></td></tr>
+    ${flex}
+    <div class="table-wrap"><table class="calc" style="margin-top:.3rem"><thead><tr><th>Project</th><th style="text-align:right">Target</th><th style="text-align:right">Done</th><th style="text-align:right">Per day now</th></tr></thead><tbody>
+    ${T.rows.map((x) => x.fixed ? `<tr><td><b>${esc(x.name)}</b><div class="muted">fixed ${short(x.income)}</div></td><td style="text-align:right">—</td><td style="text-align:right">${short(x.incomeSoFar)}</td><td></td></tr>`
+      : `<tr><td><b>${esc(x.name)}</b><div class="muted">${short(x.income)} · can do ${num(x.capacity)} ${u(x)}${x.histAvg != null ? ` · 2026 avg ${num(x.histAvg)}` : ''}</div></td>
+      <td style="text-align:right"><b>${num(x.qty)} ${u(x)}</b>${x.extra > 0 ? `<div class="bad-t">+${num(x.extra)} for the goal</div>` : ''}</td>
+      <td style="text-align:right">${num(x.qtySoFar)}<div class="muted">${num(x.left)} left</div></td>
+      <td style="text-align:right">${x.needPerDay != null ? `<b class="${x.needPerDay > x.perDay * 1.15 ? 'bad-t' : 'ok-t'}">${num(x.needPerDay)}</b>/day<div class="muted">${x.daysLeft} day${x.daysLeft === 1 ? '' : 's'} left</div>` : '<span class="muted">month done</span>'}</td></tr>`).join('')}
+    <tr><td><b>Total income</b></td><td></td><td></td><td class="money" style="text-align:right"><b>${short(T.income)}</b></td></tr>
+    <tr><td>Salaries ${short(T.salaries)} + office ${short(T.expenses)}</td><td></td><td></td><td class="money" style="text-align:right">− ${short(T.cost)}</td></tr>
+    <tr><td><b>Profit at these targets</b></td><td></td><td></td><td class="money ${T.profit >= T.goal ? 'ok-t' : 'bad-t'}" style="text-align:right"><b>${short(T.profit)}</b></td></tr>
     </tbody></table></div>
-    ${mk ? `<div class="notice small" style="margin-top:.4rem"><b>Markups target ${num(mk.qty)} a month</b> (${num(Math.round(mk.qty / 26))} a working day for the team):<br>
-      • <b>${num(mk.cover)}</b> markups pay every salary (${rs(T.salaries)}) + office expenses (${rs(T.expenses)}) + ${T.roomPct}% room for more (${rs(T.room)}) – everything else is profit.<br>
-      • So the other projects' income is all profit.<br>
-      <span class="muted">Rosor, Samih and Baba Gutter are set at their Jul – Nov 2026 average (your sheet). The Markups number rises by itself if salaries or expenses go up.</span></div>` : ''}
+    ${T.shortfall > 0 ? `<div class="notice bad small" style="margin-top:.4rem">⚠️ Even with every project at what it can do, the month is short by <b>${rs(T.shortfall)}</b>. It moves to the months after.</div>` : ''}
+    ${mk ? `<div class="notice small" style="margin-top:.4rem"><b>Markups: ${num(mk.cover)} markups pay every salary (${rs(T.salaries)})</b>${mk.extra > 0 ? ` + ${num(mk.extra)} more for the goal = <b>${num(mk.qty)}</b>` : ''}. Everything the other projects earn pays the office and is profit.<br>
+      <span class="muted">Next month's Markups target is worked out the same way from next month's salaries. Extra work goes to Markups first, then to the other projects up to what each has shown it can do (best month). The per-day numbers update with every entry.</span></div>` : ''}
   </details>`;
 }
