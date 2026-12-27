@@ -44,6 +44,12 @@ const app = require('../server.js');
       const rev = (mo) => all.reduce((a, pr) => a + app.projectRevenue(pr, mo).expected, 0);
       assert.equal(app.projectRevenue(da, "2026-12").fixed, 0, "Ali's 1 lakh not in December"); assert.equal(app.projectRevenue(da, "2027-01").fixed, 100000, "from January");
       assert.equal(app.projectRevenue(all.find((x) => x.id === "dispatch"), "2026-03").fixed, 0, "no fixed income before the app's first month"); void rev; }
+    { const g = app.db.profitGoal; assert.deepEqual([g.yearly, g.monthly, g.startMonth], [13000000, 1083333, "2027-01"], "2027 goal 1.3 crore");
+      const mkp = app.db.projects.find((x) => x.id === "markups"), r0 = mkp.incomePerUnit; mkp.incomePerUnit = 340;
+      const t = app.projectTargets({ month: "2027-01", projects: [], daysSoFar: 0, daysInMonth: 31 }, g.monthly);
+      assert.equal(t.rows.find((x) => x.id === "rosor").qty, 180, "Rosor: Jul–Nov average"); assert.equal(t.rows.find((x) => x.id === "samih").qty, 172); assert.equal(t.rows.find((x) => x.id === "baba-gutter").qty, 68);
+      assert.ok(t.markups.cover * 340 >= t.cost + t.room && (t.markups.cover - 1) * 340 < t.cost + t.room, "cover = salaries + expenses + room");
+      assert.ok(t.profit >= g.monthly, "targets reach the monthly goal"); mkp.incomePerUnit = r0; }
     assert.deepEqual(app.db.users.find((u) => u.username === "aliakbar").hourly, { hoursPerMonth: 240 }, "Ali paid by the hour");
     { const mo = app.localParts(Date.now(), app.db.settings.timezone).date.slice(0, 7); const parts = app.db.salaryPays[`raheel|${mo}`] || []; assert.ok(parts.some((x) => x.amount === 40000 && /dispatch/i.test(x.payer) && x.dueDate && x.dueDate.endsWith("-15") && x.dueDate.slice(0, 7) > mo), "dispatch 40k due on the 15th of next month"); assert.ok(parts.some((x) => x.amount === 90000 && x.payer === "Owner"), "owner pays 90k"); const ids = parts.map((x) => x.id).join(); app.fillSalaryPlans(app.db); assert.equal((app.db.salaryPays[`raheel|${mo}`] || []).map((x) => x.id).join(), ids, "same parts on every load"); }
     assert.deepEqual(app.db.markupsBonus, { mode: "each", amount: 50 }, "Rs 50 per markup above target");

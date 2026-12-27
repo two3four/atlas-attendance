@@ -678,6 +678,7 @@ function goalCardHTML(r) {
     <div class="bar goal y"><i style="width:${pctY}%"></i><span class="pace" style="left:${g.yearly ? Math.max(0, Math.min(100, (g.projection / g.yearly) * 100)) : 0}%"></span></div>
     ${g.projection != null ? `<div class="small">Full year at this pace: <b class="${g.projection >= g.yearly ? 'ok-t' : 'bad-t'}">${esc(big(g.projection))}</b>${g.projection >= g.yearly ? ' ✅' : ` – short by ${esc(big(g.yearly - g.projection))}`} · ${g.monthsLeft} month${g.monthsLeft === 1 ? '' : 's'} left after this one</div>` : ''}`
       : `<div class="small muted" style="margin-top:.5rem">This month is outside the goal year (${esc(monthTxt(g.startMonth))} – ${esc(monthTxt(g.yearEnd))}).</div>`}
+    ${targetsHTML(g.targets, short, rs)}
     ${isCur && g.projects.length ? `<details class="small" style="margin-top:.5rem" open><summary><b>Plan per project</b> – updates with every work entry</summary>
       ${g.projects.filter((x) => x.rate || x.soFar).map((x) => {
         const u = x.unit === 'hours' ? 'h' : x.unit;
@@ -1060,4 +1061,26 @@ async function lateInsightsView(el) {
     <p class="small muted" style="margin:.4rem 0 0">Late = punched in more than ${d.grace} min after the shift start. Limit ${d.lateLimit} lates a month, then each late cuts 1 hour of pay. Only you can see this.</p></div>
     ${ppl.map(person).join('') || '<div class="card muted">No staff with attendance rules.</div>'}`;
   bindMonthPicker(el, () => lateInsightsView(el));
+}
+
+/** Owner: monthly target per project for the goal year (Markups covers all costs + room, then the rest of the goal). */
+function targetsHTML(T, short, rs) {
+  if (!T || !T.rows?.length) return '';
+  const u = (x) => (x.unit === 'hours' ? 'h' : esc(x.unit || ''));
+  const mk = T.markups;
+  return `<details class="small" style="margin-top:.6rem" open><summary><b>🎯 Monthly target per project</b> (${esc(fmtMonth(T.month))})</summary>
+    <div class="table-wrap"><table class="calc" style="margin-top:.3rem"><thead><tr><th>Project</th><th style="text-align:right">Target</th><th style="text-align:right">Income</th><th style="text-align:right">Done so far</th></tr></thead><tbody>
+    ${T.rows.map((x) => `<tr><td><b>${esc(x.name)}</b>${x.qty ? `<div class="muted">${num(x.perDay)} ${u(x)}/day${x.pace ? ` · pace ${num(x.pace)}` : ''}${x.histAvg != null ? `<br>2026 avg ${num(x.histAvg)} · Nov ${num(x.histLast)} · best ${num(x.histBest)}` : ''}</div>` : '<div class="muted">fixed</div>'}</td>
+      <td style="text-align:right">${x.qty ? `${num(x.qty)} ${u(x)}` : '—'}</td>
+      <td class="money" style="text-align:right">${short(x.income)}</td>
+      <td style="text-align:right">${x.qty ? `<span class="${x.pace >= x.qty ? 'ok-t' : ''}">${num(x.qtySoFar)} ${u(x)}</span>` : short(x.incomeSoFar)}</td></tr>`).join('')}
+    <tr><td><b>Total income</b></td><td></td><td class="money" style="text-align:right"><b>${short(T.income)}</b></td><td></td></tr>
+    <tr><td>Salaries (everyone) + office expenses</td><td></td><td class="money" style="text-align:right">− ${short(T.cost)}</td><td></td></tr>
+    <tr><td><b>Profit at target</b> <span class="muted">(${short(T.profit * 12)} a year)</span></td><td></td><td class="money ok-t" style="text-align:right"><b>${short(T.profit)}</b></td><td></td></tr>
+    </tbody></table></div>
+    ${mk ? `<div class="notice small" style="margin-top:.4rem"><b>Markups target ${num(mk.qty)} a month</b> (${num(Math.round(mk.qty / 26))} a working day for the team):<br>
+      • <b>${num(mk.cover)}</b> markups pay every salary (${rs(T.salaries)}) + office expenses (${rs(T.expenses)}) + ${T.roomPct}% room for more (${rs(T.room)}) – everything else is profit.<br>
+      • So the other projects' income is all profit.<br>
+      <span class="muted">Rosor, Samih and Baba Gutter are set at their Jul – Nov 2026 average (your sheet). The Markups number rises by itself if salaries or expenses go up.</span></div>` : ''}
+  </details>`;
 }

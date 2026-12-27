@@ -421,6 +421,25 @@ function migrate(state) {
   }
   // the client's Rs 1 lakh for Ali's weekday dispatch starts on 1 January 2027
   if (!state.aliIncomeJan && process.env.SKIP_COMPANY_DATA !== '1') { const d = state.projects.find((x) => x.id === 'dispatch-ali'); if (d) d.incomeFrom = '2027-01'; state.aliIncomeJan = true; }
+  // owner's 2027 goal: Rs 1.3 crore profit (≈ 10.83 lakh a month). Project targets from December 2026's pace;
+  // Markups must cover every salary + office expenses + 10% room, then bring the rest of the goal.
+  if (!state.goal2027 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const g = (state.profitGoal = state.profitGoal || {});
+    g.prevMonthly = g.monthly ?? 1000000;
+    g.monthly = 1083333; g.yearly = 13000000; g.startMonth = '2027-01'; g.roomPct = 10;
+    const disp = state.projects.find((x) => /dispatch/i.test(x.name || '') && x.id !== 'dispatch-ali');
+    g.targets = { rosor: { qty: 140 }, samih: { qty: 50 }, 'baba-gutter': { qty: 55 }, markups: { auto: true }, 'dispatch-ali': { fixed: true }, ...(disp ? { [disp.id]: { fixed: true } } : {}) };
+    state.goal2027 = true;
+  }
+  // project history from the owner's sheet (Jun – Nov 2026): targets = the Jul – Nov average (June was a part month)
+  if (!state.goalHistory2026 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const g = (state.profitGoal = state.profitGoal || {});
+    g.history = { months: ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'],
+      markups: [234, 749, 250, 380, 300, 300], rosor: [140, 235.5, 183, 184, 160, 138], samih: [93, 162.3, 187, 251, 155, 106], 'baba-gutter': [90, 98.5, 60, 77, 69, 33.5] };
+    const avg = (a) => Math.round(a.slice(1).reduce((x, y) => x + y, 0) / (a.length - 1));
+    g.targets = { ...(g.targets || {}), rosor: { qty: avg(g.history.rosor) }, samih: { qty: avg(g.history.samih) }, 'baba-gutter': { qty: avg(g.history['baba-gutter']) }, markups: { auto: true } };
+    state.goalHistory2026 = true;
+  }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
@@ -2532,10 +2551,48 @@ function projectValues(month, now, noGoal) {
   if (!noGoal) out.goal = profitGoal(out, now);
   return out;
 }
+/** Monthly target per project (owner): fixed projects at their amount, hour projects at their target hours,
+ *  Markups sized to cover all salaries + office expenses + room for more, plus whatever the goal still needs. */
+function projectTargets(pv, monthlyGoal) {
+  const g = db.profitGoal || {}, T = g.targets; if (!T) return null;
+  const month = pv.month;
+  const people = db.users.filter((u) => (u.role === 'user' || u.role === 'admin') && u.active !== false && !(u.startDate && u.startDate.slice(0, 7) > month));
+  const salaries = r2(people.reduce((a, u) => a + (Number(salaryFor(u, month)) || 0), 0));
+  const expenses = r2((db.recurring || []).filter((t) => (!t.startMonth || t.startMonth <= month) && (!t.endMonth || t.endMonth >= month)).reduce((a, t) => a + (Number(t.amount) || 0), 0));
+  const cost = r2(salaries + expenses), room = r2(cost * (Number(g.roomPct) || 0) / 100);
+  const rows = [];
+  for (const [id, t] of Object.entries(T)) {
+    const pr = projectById(id); if (!pr || pr.active === false || t.auto) continue;
+    const got = pv.projects.find((x) => x.id === id);
+    const doneQty = got ? got.people.reduce((a, y) => a + y.work.reduce((b, w) => b + (w.qty || 0), 0), 0) : 0;
+    if (t.fixed) { const rv = projectRevenue(pr, month); if (!rv.fixed) continue; rows.push({ id, name: pr.name, fixed: true, income: rv.fixed, incomeSoFar: got?.income || 0 }); continue; }
+    const rate = pr.billing === 'hour' ? pr.incomePerHour || 0 : pr.incomePerUnit || 0;
+    rows.push({ id, name: pr.name, unit: pr.billing === 'hour' ? 'hours' : pr.unit, qty: t.qty, rate, income: r2(t.qty * rate), qtySoFar: Math.round(doneQty * 10) / 10, incomeSoFar: got?.income || 0 });
+  }
+  const others = r2(rows.reduce((a, x) => a + x.income, 0));
+  let mk = null;
+  const mid = Object.keys(T).find((id) => T[id].auto), mpr = mid && projectById(mid);
+  if (mpr && mpr.incomePerUnit) {
+    const rate = mpr.incomePerUnit, got = pv.projects.find((x) => x.id === mid);
+    const need = (profitGoal) => Math.max(0, Math.ceil((profitGoal + cost + room - others) / rate));
+    const doneQty = got ? got.people.reduce((a, y) => a + y.work.reduce((b, w) => b + (w.qty || 0), 0), 0) : 0;
+    const cover = Math.ceil((cost + room) / rate), q = Math.max(cover, need(monthlyGoal));
+    mk = { id: mid, name: mpr.name, unit: mpr.unit, rate, qty: q, income: r2(q * rate),
+      cover, level11: need(11000000 / 12), qtySoFar: Math.round(doneQty * 10) / 10, incomeSoFar: got?.income || 0 };
+    rows.unshift({ ...mk, auto: true });
+  }
+  const H = g.history;
+  if (H) for (const x of rows) { const a = H[x.id]; if (a) { x.histAvg = Math.round(a.slice(1).reduce((p, q) => p + q, 0) / (a.length - 1)); x.histLast = a[a.length - 1]; x.histBest = Math.max(...a); } }
+  const daysSoFar = pv.daysSoFar || 0, dim = pv.daysInMonth || 30;
+  for (const x of rows) if (x.qty) { x.pace = daysSoFar ? Math.round((x.qtySoFar / daysSoFar) * dim) : 0; x.perDay = Math.round((x.qty / dim) * 10) / 10; }
+  const income = r2(rows.reduce((a, x) => a + x.income, 0));
+  return { month, salaries, expenses, cost, room, roomPct: Number(g.roomPct) || 0, rows, income, profit: r2(income - cost), markups: mk };
+}
 /** Owner's profit goal (default Rs 10 lakh a month, Rs 1 crore a year): pace, gap and the push each project needs. */
 function profitGoal(pv, now) {
-  const monthly = db.profitGoal?.monthly ?? 1000000, yearly = db.profitGoal?.yearly ?? 10000000;
+  let monthly = db.profitGoal?.monthly ?? 1000000; const yearly = db.profitGoal?.yearly ?? 10000000;
   const { daysSoFar, daysInMonth: dim, month } = pv;
+  if (db.profitGoal?.prevMonthly && db.profitGoal?.startMonth && month < db.profitGoal.startMonth) monthly = db.profitGoal.prevMonthly; // e.g. Dec 2026: old goal
   const profit = r2(pv.totalIncome - pv.totalSalary);
   const frac = daysSoFar / dim || 0;
   const left = Math.max(1, dim - daysSoFar);
@@ -2611,7 +2668,7 @@ function profitGoal(pv, now) {
   // full-year projection: months done + this month at its pace + the remaining months at this pace
   const projection = inWindow ? r2(yearSoFar - profit + (daysSoFar ? pace : profit) + monthsLeft * (daysSoFar ? pace : profit)) : null;
   return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects,
-    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, daily: db.profitGoal?.daily || {}, shortfall };
+    yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, daily: db.profitGoal?.daily || {}, shortfall, targets: projectTargets(pv, monthly) };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {
@@ -4473,7 +4530,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
