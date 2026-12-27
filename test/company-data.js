@@ -53,7 +53,7 @@ const app = require('../server.js');
       // a much bigger goal: Markups first up to what it can do (749), then the others up to their best month, the rest is short
       const big = app.projectTargets({ month: "2027-01", projects: [], daysSoFar: 0, daysInMonth: 28 }, 3000000);
       const bm = big.rows.find((x) => x.id === "markups"), br = big.rows.find((x) => x.id === "rosor");
-      assert.equal(bm.qty, 749, "Markups pushed to its best month"); assert.equal(br.qty, 150, "Rosor never above 150 h"); assert.equal(big.rows.find((x) => x.id === "samih").qty, 172, "Samih (client work) never pushed");
+      assert.equal(bm.qty, 740, "Markups pushed to its most: best day 37 × 20 working days in Jan 2027"); assert.equal(app.db.profitGoal.daily.markups, 37); assert.equal(br.qty, 150, "Rosor never above 150 h"); assert.equal(big.rows.find((x) => x.id === "samih").qty, 172, "Samih (client work) never pushed");
       assert.ok(big.shortfall > 0, "what even full capacity cannot reach is shown as short");
       // mid-month Samih gets less client work (20 h in 10 of 28 days → ~56 h): his target follows it and Markups takes the gap
       const pvMid = { month: "2027-01", daysSoFar: 10, daysInMonth: 28, projects: [{ id: "samih", income: 0, people: [{ work: [{ qty: 20 }] }] }] };

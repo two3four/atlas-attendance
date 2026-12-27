@@ -479,6 +479,8 @@ function migrate(state) {
     g.clientDriven = { ...(g.clientDriven || {}), samih: true };
     state.rosor150 = true;
   }
+  // Markups: best day so far is 37 – the most in a day
+  if (!state.mk37 && process.env.SKIP_COMPANY_DATA !== '1') { const g = (state.profitGoal = state.profitGoal || {}); g.daily = { ...(g.daily || {}), markups: 37 }; state.mk37 = true; }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
@@ -2631,6 +2633,20 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
     rows.push({ id, name: pr.name, auto: !!t.auto, client, clientNote, perHour, unit: perHour ? 'hours' : pr.unit, rate, base, qty: base, capacity, histAvg: avgOf(a), histLast: a ? a[a.length - 1] : null, histBest: best,
       qtySoFar: Math.round(qtyDone(id) * 10) / 10, incomeSoFar: got?.income || 0 });
   }
+  // working days left this month for each project (today counts until work is entered)
+  const today = todayStr(now), dates = monthDates(month);
+  for (const x of rows) {
+    if (x.fixed) continue;
+    const members = projectMembers(x.id);
+    const mkDays = x.auto ? (g.markupsWindow?.days || [1, 2, 3, 4, 5]) : null; // markups only come Mon–Fri
+    const isWork = (d) => (!mkDays || mkDays.includes(weekday(d))) && members.some((u) => { const a = u.projects.find((y) => y.projectId === x.id); return a && worksOnProject(u, a, d) && !onApprovedLeave(u, d); });
+    const doneToday = dates.includes(today) ? members.reduce((a, u) => a + (doneFor(u.username, x.id, today) || 0) + (x.perHour ? db.hours[workKey(u.username, x.id, today)] || 0 : 0), 0) : 0;
+    x.daysLeft = dates.filter((d) => (d > today || (d === today && !doneToday)) && isWork(d)).length;
+    x.allDays = dates.filter(isWork).length || dates.length;
+    // the most in a day (e.g. Markups: best day 37) limits what the month can still reach
+    const dmax = Number(g.daily?.[x.id]) || 0;
+    if (dmax) { x.dailyMax = dmax; const reach = Math.floor(x.qtySoFar + dmax * x.daysLeft); x.reach = reach; if (!x.client) x.capacity = Math.max(Math.min(x.capacity, reach), Math.min(x.base, reach)); if (x.base > reach) x.cannotCover = true; }
+  }
   // the goal decides how much more than the normal targets is needed: Markups (can push) first, then the others by their spare room
   const inc = () => rows.reduce((a, x) => a + (x.fixed ? x.income : x.qty * x.rate), 0);
   let gap = monthlyGoal + cost - inc();
@@ -2644,21 +2660,16 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
     gap = monthlyGoal + cost - inc();
   }
   // each day: what is still needed ÷ the project's working days left this month
-  const today = todayStr(now), dates = monthDates(month);
   for (const x of rows) {
     if (x.fixed) continue;
     x.income = r2(x.qty * x.rate); x.extra = Math.round((x.qty - x.base) * 10) / 10;
-    const members = projectMembers(x.id);
-    const isWork = (d) => members.some((u) => { const a = u.projects.find((y) => y.projectId === x.id); return a && worksOnProject(u, a, d) && !onApprovedLeave(u, d); });
-    const doneToday = dates.includes(today) ? members.reduce((a, u) => a + (doneFor(u.username, x.id, today) || 0) + (x.perHour ? db.hours[workKey(u.username, x.id, today)] || 0 : 0), 0) : 0;
-    const left = dates.filter((d) => (d > today || (d === today && !doneToday)) && isWork(d)).length;
-    const allDays = dates.filter(isWork).length || dates.length;
-    x.daysLeft = left; x.left = Math.max(0, Math.round((x.qty - x.qtySoFar) * 10) / 10);
-    x.perDay = Math.round((x.qty / allDays) * 10) / 10;
+    const left = x.daysLeft;
+    x.left = Math.max(0, Math.round((x.qty - x.qtySoFar) * 10) / 10);
+    x.perDay = Math.round((x.qty / x.allDays) * 10) / 10;
     x.needPerDay = left ? Math.round((x.left / left) * 10) / 10 : null;
   }
   const income = r2(inc());
-  return { month, salaries, expenses, cost, rows, income, profit: r2(income - cost), goal: r2(monthlyGoal), shortfall: r2(Math.max(0, gap)), markups: mk ? { qty: mk.qty, cover: mk.base, extra: mk.qty - mk.base, rate: mk.rate, capacity: mk.capacity } : null };
+  return { month, salaries, expenses, cost, rows, income, profit: r2(income - cost), goal: r2(monthlyGoal), shortfall: r2(Math.max(0, gap)), markups: mk ? { qty: mk.qty, cover: mk.base, extra: mk.qty - mk.base, rate: mk.rate, capacity: mk.capacity, dailyMax: mk.dailyMax || null, reach: mk.reach ?? null, cannotCover: !!mk.cannotCover } : null };
 }
 /** Markups coverage: for each weekday, the times nobody (or 3+ people) is on a Markups shift. Markups come one at a time,
  *  so 2 people are enough – what matters is that every minute is covered. */
@@ -2701,6 +2712,7 @@ function adviser(pv, g, now) {
   const fc = mpr ? markupsForecast(month, now) : null;
   const avgSal = mkPeople.length ? mkPeople.reduce((a, u) => a + (Number(u.salary) || 0), 0) / mkPeople.length : 15000;
   const roomPeople = mkPeople.filter((u) => cap[u.username]?.status === 'room');
+  if (T.markups?.cannotCover) out.push({ k: 'act', t: 'Markups cannot cover all salaries', d: `Even at the best day (${T.markups.dailyMax} markups) every working day left, Markups reaches about ${T.markups.reach} this month – not the ${T.markups.cover} needed to pay every salary (${rs(T.salaries)}). The rest of the salaries comes from the other projects.` });
   // 1) Markups: work comes in one at a time – more people do not make more markups; check the pace and the coverage
   if (mkRow && isCur && mkRow.needPerDay != null && mkRow.daysLeft) {
     const pace = (fc?.people || []).reduce((a, x) => a + (x.perDay || 0), 0) + (fc?.admin && pv.daysSoFar ? fc.admin.done / pv.daysSoFar : 0);
