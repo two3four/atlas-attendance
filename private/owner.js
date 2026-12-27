@@ -100,13 +100,14 @@ async function ownerMain(v) {
           <div class="bill-unit"><label>Rs per ${esc(p.unit.replace(/s$/, ''))}</label><input type="number" name="incomePerUnit" min="0" step="0.01" value="${p.incomePerUnit || ''}" placeholder="0"></div>
           <div class="bill-hour"><label>Rs per hour</label><input type="number" name="incomePerHour" min="0" step="0.01" value="${p.incomePerHour || ''}" placeholder="0"></div>
           <div><label>Fixed per month (Rs)</label><input type="number" name="monthlyIncome" min="0" step="1" value="${p.monthlyIncome || ''}" placeholder="0"></div>
+          <div><label>Fixed income starts from</label><input type="month" name="incomeFrom" value="${p.incomeFrom || ''}"></div>
           <div class="bill-hour"><label>Value per hour (Rs) <span class="small muted">value board only</span></label><input type="number" name="valuePerHour" min="0" step="0.01" value="${p.valuePerHour || ''}" placeholder="same as Rs per hour"></div></div>
         <button class="secondary sm" style="margin-top:.4rem">Save</button></form>`).join('') || '<p class="muted">No projects yet.</p>'}
     </div>
     <div class="card" data-sec="income"><h2>🧮 Profit calculator</h2>
       <p class="small muted" style="margin-top:0">Try numbers to predict profit. Uses each project's rate. Nothing is saved.</p>
       <div class="calc-rows">${c.projects.map((p) => `<div class="calc-row" data-cp="${esc(p.id)}">
-        <div><b>${esc(p.name)}</b><div class="small muted">${p.billing === 'hour' ? `Rs ${num(p.incomePerHour)}/hour` : `Rs ${num(p.incomePerUnit)}/${esc(p.unit.replace(/s$/, ''))}`}${p.monthlyIncome ? ` + Rs ${num(p.monthlyIncome)}/month` : ''}</div></div>
+        <div><b>${esc(p.name)}</b><div class="small muted">${p.billing === 'hour' ? `Rs ${num(p.incomePerHour)}/hour` : `Rs ${num(p.incomePerUnit)}/${esc(p.unit.replace(/s$/, ''))}`}${p.monthlyIncome ? ` + Rs ${num(p.monthlyIncome)}/month${p.incomeFrom ? ' from ' + esc(fmtMonth(p.incomeFrom)) : ''}` : ''}</div></div>
         <label><span>${p.billing === 'hour' ? 'hours (11:20)' : esc(p.unit)}</span>${p.billing === 'hour' ? `<input ${HM_ATTR} data-q>` : '<input type="number" min="0" step="0.5" data-q placeholder="0">'}</label>
         <label><span>months</span><input type="number" min="0" step="1" data-mo placeholder="1"></label>
         <b class="money" data-amt>Rs 0</b></div>`).join('')}</div>
@@ -238,7 +239,7 @@ async function ownerMain(v) {
   v.querySelectorAll('.proj-inc').forEach((f) => {
     const sync = () => { const h = f.querySelector('[name=billing]').value === 'hour'; f.querySelector('.bill-unit').classList.toggle('hidden', h); f.querySelectorAll('.bill-hour').forEach((x) => x.classList.toggle('hidden', !h)); };
     f.querySelector('[name=billing]').onchange = sync; sync();
-    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, billing: x.billing, incomePerUnit: Number(x.incomePerUnit || 0), incomePerHour: Number(x.incomePerHour || 0), monthlyIncome: Number(x.monthlyIncome || 0), valuePerHour: Number(x.valuePerHour || 0) } }); toast('Income saved'); renderView(); }); };
+    f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button'), async () => { const x = formData(f); await api('/api/owner/project-income', { method: 'PUT', body: { projectId: f.dataset.pid, billing: x.billing, incomePerUnit: Number(x.incomePerUnit || 0), incomePerHour: Number(x.incomePerHour || 0), monthlyIncome: Number(x.monthlyIncome || 0), incomeFrom: x.incomeFrom || '', valuePerHour: Number(x.valuePerHour || 0) } }); toast('Income saved'); renderView(); }); };
   });
   v.querySelectorAll('[data-role]').forEach((b) => b.onclick = () => {
     const toAdmin = b.dataset.to === 'admin'; const who = people.find((p) => p.username === b.dataset.role);

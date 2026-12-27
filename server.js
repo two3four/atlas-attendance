@@ -387,6 +387,8 @@ function migrate(state) {
     }
     state.aliDispatch1L = true;
   }
+  // the client's Rs 1 lakh for Ali's weekday dispatch starts on 1 January 2027
+  if (!state.aliIncomeJan && process.env.SKIP_COMPANY_DATA !== '1') { const d = state.projects.find((x) => x.id === 'dispatch-ali'); if (d) d.incomeFrom = '2027-01'; state.aliIncomeJan = true; }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
@@ -1538,6 +1540,12 @@ function hourIncome(pr, usernames, month) {
   }
   return v;
 }
+/** First month the app has numbers for: the earliest month the owner typed figures for, or the counting start. */
+function firstDataMonth() {
+  const typed = Object.entries(db.monthFigures || {}).filter(([, f]) => f && Object.keys(f).length).map(([k]) => k).sort()[0];
+  const st = (db.settings.startDate || '9999').slice(0, 7);
+  return typed && typed < st ? typed : st;
+}
 function projectRevenue(pr, month) {
   let units = 0, hours = 0;
   for (const u of projectMembers(pr.id)) { const w = workForMonth(u, month).find((x) => x.projectId === pr.id); units += w?.done || 0; hours += w?.hours || 0; }
@@ -1549,7 +1557,8 @@ function projectRevenue(pr, month) {
     ? (pr.pastRates?.length ? hourIncome(pr, projectMembers(pr.id).map((u) => u.username), month) + (Number(mf?.hours) || 0) * hourRateOn(pr, `${month}-${pad(daysInMonth(month))}`) : hours * (pr.incomePerHour || 0))
     : units * (pr.incomePerUnit || 0);
   // fixed monthly income (e.g. Dispatch 40k) only counts once the owner ticks it as received (months before Dec 2026: counted)
-  const fixed = pr.monthlyIncome || 0;
+  // not before the project's income starts (e.g. Ali's dispatch from Jan 2027) or before the app has any figures
+  const fixed = (pr.incomeFrom && month < pr.incomeFrom) || month < firstDataMonth() ? 0 : pr.monthlyIncome || 0;
   const rec = db.fixedReceived?.[`${pr.id}|${month}`];
   const fixedReceived = fixed ? (rec != null ? !!rec : month < '2026-12') : false;
   return { units: r2(units), hours: Math.round(hours * 60) / 60, fixed, fixedReceived, revenue: r2(variable + (fixedReceived ? fixed : 0)), expected: r2(variable + fixed) };
@@ -3697,7 +3706,7 @@ async function api(req, res, url, body) {
         c2.total = r2(c2.total + e.amount);
         if (e.status === 'paid') c2.paid = r2(c2.paid + e.amount); else c2.due = r2(c2.due + e.amount);
       }
-      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, valuePerHour: pr.valuePerHour || 0, ...projectRevenue(pr, month) }));
+      const projects = db.projects.map((pr) => ({ id: pr.id, name: pr.name, unit: pr.unit, billing: pr.billing || 'unit', incomePerUnit: pr.incomePerUnit || 0, incomePerHour: pr.incomePerHour || 0, monthlyIncome: pr.monthlyIncome || 0, incomeFrom: pr.incomeFrom || null, valuePerHour: pr.valuePerHour || 0, ...projectRevenue(pr, month) }));
       const sp2 = salaryPayments(month, now);
       const es = expenseSummary(month, now);
       const extraExp = Number(mfig.expenses) || 0;
@@ -3765,7 +3774,8 @@ async function api(req, res, url, body) {
       // income, costs and profit per month for a range (owner reports)
       const from = url.searchParams.get('from'), to = url.searchParams.get('to') || todayStr(now).slice(0, 7);
       if (!isMonth(from) || !isMonth(to) || from > to) bad('Bad range');
-      const months = monthsBetween(from, to);
+      const first = firstDataMonth();
+      const months = monthsBetween(from < first && to >= first ? first : from, to); // nothing before the app's first month
       if (months.length > 36) bad('Pick up to 36 months');
       const all = allExpenses(now);
       const rows = months.map((mo) => {
@@ -3841,6 +3851,7 @@ async function api(req, res, url, body) {
       const pr = projectById(body.projectId);
       if (!pr) bad('Unknown project');
       if (body.billing !== undefined) pr.billing = body.billing === 'hour' ? 'hour' : 'unit';
+      if (body.incomeFrom !== undefined) { if (body.incomeFrom && !isMonth(body.incomeFrom)) bad('Bad month'); pr.incomeFrom = body.incomeFrom || null; }
       for (const k of ['incomePerUnit', 'incomePerHour', 'monthlyIncome', 'valuePerHour']) if (body[k] !== undefined) { const v = Number(body[k] || 0); if (!(v >= 0) || v > 1e9) bad('Bad amount'); pr[k] = v; }
       await saveDb();
       return send(res, 200, { ok: true });
@@ -4409,7 +4420,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
