@@ -63,6 +63,16 @@ const app = require('../server.js');
       // Markups coverage: times with nobody on a Markups shift, and 3+ at once
       const cv = app.markupsCoverage("markups"); assert.ok(Array.isArray(cv.gaps) && Array.isArray(cv.crowded) && cv.people > 0);
       mkp.incomePerUnit = r0; }
+    { // Raheel's management credit: Rs 15,000 of Ali's dispatch value from Jan 2027, salaries unchanged
+      const c = app.db.mgmtCredits.find((x) => x.username === "raheel"); assert.equal(c.amount, 15000); assert.equal(c.projectId, "dispatch-ali");
+      const t0 = Date.UTC(2027, 0, 20); app.db.hours["aliakbar|dispatch-ali|2027-01-05"] = 100;
+      const mv = app.memberValues("2027-01", t0), ra = mv.rows.find((x) => x.username === "raheel"), al = mv.rows.find((x) => x.username === "aliakbar");
+      const m = ra.projects.find((x) => x.mgmt); assert.equal(m.value, 15000);
+      assert.ok(Math.abs(al.projects.find((x) => x.id === "dispatch-ali").value - (100 * 416.67 - 15000)) < 1, "taken from Ali's dispatch value");
+      const pv = app.projectValues("2027-01", t0, true), pa = pv.projects.find((x) => x.id === "dispatch-ali");
+      assert.equal(pa.people.find((x) => x.username === "raheel").salaryFull, 0, "no Raheel salary moved to Ali's project");
+      delete app.db.hours["aliakbar|dispatch-ali|2027-01-05"];
+    }
     { // admin's daily work plan: Mon 4 Jan 2027 – card data, 6 PM push, next-morning summary
       const mkp2 = app.db.projects.find((x) => x.id === "markups"), r1 = mkp2.incomePerUnit; mkp2.incomePerUnit = 340;
       const tz = app.db.settings.timezone, six = app.zonedToUtc("2027-01-04", "18:30", tz);

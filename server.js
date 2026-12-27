@@ -485,6 +485,11 @@ function migrate(state) {
     if (d) { state.salaryAlloc = { ...(state.salaryAlloc || {}), raheel: { [d.id]: 40000 } }; }
     state.raheelAlloc = true;
   }
+  // Raheel trains Ali and manages his dispatch: Rs 15,000 a month of Ali's dispatch value counts as Raheel's (salaries unchanged)
+  if (!state.raheelMgmt && process.env.SKIP_COMPANY_DATA !== '1') {
+    state.mgmtCredits = [...(state.mgmtCredits || []), { username: 'raheel', from: 'aliakbar', projectId: 'dispatch-ali', amount: 15000, label: 'Management & training (Ali dispatch)', fromMonth: '2027-01' }];
+    state.raheelMgmt = true;
+  }
   // Markups: best day so far is 37 – the most in a day
   if (!state.mk37 && process.env.SKIP_COMPANY_DATA !== '1') { const g = (state.profitGoal = state.profitGoal || {}); g.daily = { ...(g.daily || {}), markups: 37 }; state.mk37 = true; }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
@@ -2453,7 +2458,7 @@ function memberValues(month, now) {
   const today = todayStr(now), dim = daysInMonth(month);
   const daysSoFar = month === monthOf(today) ? dayNum(month, today) : month < monthOf(today) ? dim : 0;
   const frac = daysSoFar / dim;
-  const rows = db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => {
+  let rows = db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => {
     const projects = [];
     const add = (pr, units, hours, note) => {
       const perHour = pr.billing === 'hour';
@@ -2479,7 +2484,20 @@ function memberValues(month, now) {
     if (u.hourly?.hoursPerMonth && !noRules(u)) f = 1; // paid by the hour: the pay already counts only the hours worked so far
     const salary = r2(fullSalary * f);
     return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary: f > 0 || !u.startDate || monthOf(u.startDate) <= month ? grossSalary : 0, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
-  }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
+  });
+  // management credit: part of a project's value counts for the manager who makes it possible (e.g. Raheel training Ali:
+  // Rs 15,000 a month of Ali's dispatch value). Only the value moves – nobody's salary changes.
+  for (const c of db.mgmtCredits || []) {
+    if (c.fromMonth && month < c.fromMonth) continue;
+    const to = rows.find((x) => x.username === c.username), from = rows.find((x) => x.username === c.from), pr = projectById(c.projectId);
+    if (!to || !pr) continue;
+    let amt = Number(c.amount) || 0;
+    if (from) { const items = from.projects.filter((w) => w.id === c.projectId), have = items.reduce((a, w) => a + w.value, 0); amt = Math.min(amt, have); const k = have ? (have - amt) / have : 1; for (const w of items) { w.value = r2(w.value * k); w.note = w.note || `after Rs ${Math.round(amt).toLocaleString("en-US")} to ${to.name}`; } from.value = r2(from.value - amt); from.profit = r2(from.value - from.salary); }
+    if (amt <= 0) continue;
+    to.projects.push({ id: pr.id, name: c.label || `Management (${pr.name})`, perHour: false, qty: 1, unit: 'month', rate: r2(amt), value: r2(amt), note: c.note || null, mgmt: true });
+    to.value = r2(to.value + amt); to.profit = r2(to.value - to.salary);
+  }
+  rows = rows.filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
   return { rows, daysSoFar, dim, frac };
 }
 /** Project value board: each project's income vs the salaries of the people working on it.
@@ -2593,18 +2611,19 @@ function projectValues(month, now, noGoal) {
   const per = new Map(db.projects.filter((pr) => pr.active !== false).map((pr) => [pr.id, { id: pr.id, name: pr.name, billing: pr.billing || 'unit', people: [], salary: 0, salaryFull: 0, workValue: 0 }]));
   for (const r of rows) {
     const assigned = userAssignments(findUser(r.username)).map((a) => a.projectId);
-    const byProj = {}; for (const x of r.projects) byProj[x.id] = (byProj[x.id] || 0) + x.value;
+    const byProj = {}, bySal = {}; for (const x of r.projects) { byProj[x.id] = (byProj[x.id] || 0) + x.value; if (!x.mgmt) bySal[x.id] = (bySal[x.id] || 0) + x.value; }
     // fixed part of a salary that belongs to one project (e.g. Raheel: Rs 40,000 of his salary is the dispatch money)
     const fixedAlloc = {};
     for (const [pid, amt] of Object.entries(db.salaryAlloc?.[r.username] || {})) if (per.has(pid) && assigned.includes(pid)) fixedAlloc[pid] = Math.min(Number(amt) || 0, r.fullSalary);
     const fixedSum = Object.values(fixedAlloc).reduce((a, b) => a + b, 0);
     const restFull = Math.max(0, r.fullSalary - fixedSum), restK = r.fullSalary ? r.salary / r.fullSalary : 0;
     const ids0 = Object.keys(byProj).length ? Object.keys(byProj) : assigned;
-    const free = ids0.filter((id) => !(id in fixedAlloc)), freeVal = free.reduce((a, id) => a + (byProj[id] || 0), 0);
-    const ids = [...new Set([...ids0, ...Object.keys(fixedAlloc)])];
+    const idsSal = Object.keys(bySal).length ? Object.keys(bySal) : assigned; // management credit alone never carries salary
+    const free = idsSal.filter((id) => !(id in fixedAlloc)), freeVal = free.reduce((a, id) => a + (bySal[id] || 0), 0);
+    const ids = [...new Set([...ids0, ...idsSal, ...Object.keys(fixedAlloc)])];
     for (const id of ids) {
       const p0 = per.get(id); if (!p0) continue;
-      const salFull = r2(id in fixedAlloc ? fixedAlloc[id] : restFull * (freeVal > 0 ? (byProj[id] || 0) / freeVal : 1 / Math.max(1, free.length)));
+      const salFull = r2(id in fixedAlloc ? fixedAlloc[id] : (free.includes(id) ? restFull * (freeVal > 0 ? (bySal[id] || 0) / freeVal : 1 / Math.max(1, free.length)) : 0));
       const sal = r2(salFull * restK), val = r2(byProj[id] || 0);
       const work = r.projects.filter((x) => x.id === id);
       p0.people.push({ username: r.username, name: r.name, photoAt: r.photoAt, value: val, salary: sal, salaryFull: salFull, work: work.map((x) => ({ qty: x.qty, unit: x.unit, perHour: x.perHour, note: x.note || null })) });
@@ -4769,7 +4788,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
