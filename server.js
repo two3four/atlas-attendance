@@ -386,6 +386,23 @@ function migrate(state) {
     }
     state.novSalMoved = true;
   }
+  // owner: salaries count in the month they are PAID. Put the 1 Dec payments back under December (paid);
+  // Raheel's entries in a month are for the month before: dispatch 40k on the 15th of that month.
+  if (!state.cashSalaries && process.env.SKIP_COMPANY_DATA !== '1') {
+    const lo = Date.UTC(2026, 10, 30), hi = Date.UTC(2026, 11, 5);
+    for (const k of Object.keys(state.salaryPays || {})) {
+      if (!k.endsWith('|2026-11')) continue;
+      const l = state.salaryPays[k], back = l.filter((x) => x.at >= lo && x.at < hi);
+      if (!back.length) continue;
+      const dk = k.replace('|2026-11', '|2026-12'), planIds = new Set([0, 1, 2, 3].map((j) => crypto.createHash('md5').update(`plan|${dk}|${j}`).digest('hex').slice(0, 12)));
+      state.salaryPays[dk] = [...(state.salaryPays[dk] || []).filter((x) => !planIds.has(x.id)), ...back];
+      const rest = l.filter((x) => !back.includes(x));
+      if (rest.length) state.salaryPays[k] = rest; else delete state.salaryPays[k];
+    }
+    for (const x of state.salaryPlans?.raheel?.parts || []) if (x.dueDayNextMonth) { x.dueDay = x.dueDayNextMonth === 12 ? 15 : x.dueDayNextMonth; delete x.dueDayNextMonth; }
+    if (state.salaryPlans?.raheel) state.salaryPlans.raheel.from = '2027-01';
+    state.cashSalaries = true;
+  }
   fillSalaryPlans(state);
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
@@ -1601,15 +1618,33 @@ function fillSalaryPlans(state, now = Date.now()) {
       if ((state.salaryPays[key] || []).length || (state.salaryPlanSkip || {})[key]) continue;
       state.salaryPays[key] = plan.parts.map((x, j) => ({
         id: crypto.createHash('md5').update(`plan|${key}|${j}`).digest('hex').slice(0, 12), amount: x.amount, payer: x.payer, note: x.note || '',
-        status: 'due', paidAt: null, at: 0, ...(x.dueDayNextMonth ? { dueDate: `${nextMonthOf(mo)}-${pad(x.dueDayNextMonth)}` } : {}) }));
+        status: 'due', paidAt: null, at: 0, ...(x.dueDay ? { dueDate: `${mo}-${pad(x.dueDay)}` } : x.dueDayNextMonth ? { dueDate: `${nextMonthOf(mo)}-${pad(x.dueDayNextMonth)}` } : {}) }));
     }
   }
 }
 /** Salary payments for a month: each person's net salary split into parts (who pays, paid or due). */
+const CASH_FROM = '2026-12'; // from here, salaries count in the month they are paid (for the month before)
+const workMonthFor = (payMonth) => (payMonth >= CASH_FROM ? prevMonthOf(payMonth) : payMonth);
+/** From Jan 2027: at the start of each month, everyone's salary for last month appears as "due" (owner ticks it paid). */
+function fillMonthlySalaries(now = Date.now()) {
+  const cur = todayStr(now).slice(0, 7);
+  for (let mo = '2027-01', i = 0; mo <= cur && i < 120; mo = nextMonthOf(mo), i++) {
+    const wm = prevMonthOf(mo);
+    for (const u of db.users.filter((x) => (x.role === 'user' || x.role === 'admin') && x.active !== false)) {
+      const key = `${u.username}|${mo}`;
+      if ((db.salaryPays[key] || []).length || (db.salaryPlanSkip || {})[key] || db.salaryPlans?.[u.username]) continue;
+      if (u.startDate && u.startDate.slice(0, 7) > wm) continue;
+      const net = u.role === 'user' ? computeMonth(u, wm, now).totals.netSalary : salaryFor(u, wm);
+      if (!(net > 0)) continue;
+      db.salaryPays[key] = [{ id: crypto.createHash('md5').update(`auto|${key}`).digest('hex').slice(0, 12), amount: r2(net), payer: 'Owner', note: `Salary for ${wm}`, status: 'due', paidAt: null, at: 0 }];
+    }
+  }
+}
 function salaryPayments(month, now = Date.now()) {
   const people = db.users.filter((u) => u.role === 'user' || u.role === 'admin');
+  const wm = workMonthFor(month);
   return people.map((u) => {
-    const net = u.role === 'user' ? computeMonth(u, month, now).totals.netSalary : salaryFor(u, month);
+    const net = u.role === 'user' ? computeMonth(u, wm, now).totals.netSalary : salaryFor(u, wm);
     const parts = (db.salaryPays[`${u.username}|${month}`] || []).slice();
     const paid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
     const planned = r2(parts.reduce((a, x) => a + x.amount, 0));
@@ -3708,8 +3743,9 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true });
     }
     if (p === '/api/owner/costs' && m === 'GET') {
-      const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, month, now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
-      for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: salaryFor(a, month), deduction: 0, net: salaryFor(a, month) });
+      fillMonthlySalaries(now);
+      const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, workMonthFor(month), now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
+      for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: salaryFor(a, workMonthFor(month)), deduction: 0, net: salaryFor(a, workMonthFor(month)) });
       for (const st of staff) st.monthOnly = db.salaryMonth[`${st.username}|${month}`] != null;
       const expenses = allExpenses(now).filter((e) => e.date.startsWith(month));
       const mfig = db.monthFigures[month] || {};
@@ -3743,7 +3779,7 @@ async function api(req, res, url, body) {
       salaryOverdue.sort((a, b) => (a.month < b.month ? -1 : 1));
       const salaryOverdueTotal = r2(salaryOverdue.reduce((a, x) => a + x.amount, 0));
       return send(res, 200, {
-        salaryOverdue, salaryOverdueTotal,
+        salaryOverdue, salaryOverdueTotal, forMonth: workMonthFor(month),
         month, staff, payroll, payrollCalc, figures: mfig, ...es, extraExpenses: extraExp, extraIncome,
         salariesEntered: Number(mfig.salaries) || 0, partsPaid, partsDue, profitEntered: mfig.profit ?? null,
         monthTotal: r2(es.monthTotal + extraExp),
@@ -3752,8 +3788,9 @@ async function api(req, res, url, body) {
         byCategory: byCat, projects, revenue: r2(projects.reduce((x, p2) => x + p2.revenue, 0) + extraIncome) });
     }
     if (p === '/api/owner/salary-pays' && m === 'GET') {
+      fillMonthlySalaries(now);
       const list = salaryPayments(month, now);
-      return send(res, 200, { month, people: list, paid: r2(list.reduce((a, x) => a + x.paid, 0)), due: r2(list.reduce((a, x) => a + x.due, 0)) });
+      return send(res, 200, { month, forMonth: workMonthFor(month), people: list, paid: r2(list.reduce((a, x) => a + x.paid, 0)), due: r2(list.reduce((a, x) => a + x.due, 0)) });
     }
     if (p === '/api/owner/salary-pays' && m === 'POST') {
       const u = findUser(body.username);
@@ -3792,6 +3829,7 @@ async function api(req, res, url, body) {
       const first = firstDataMonth();
       const months = monthsBetween(from < first && to >= first ? first : from, to); // nothing before the app's first month
       if (months.length > 36) bad('Pick up to 36 months');
+      fillMonthlySalaries(now);
       const all = allExpenses(now);
       const rows = months.map((mo) => {
         const f = db.monthFigures[mo] || {};
@@ -4435,7 +4473,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

@@ -70,6 +70,13 @@ const app = require('../server.js');
   const sa = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).totals;
   assert.equal(sa.deduction, 0); assert.equal(sa.netSalary, sa.salary + 1500);
   delete db.slips;
+  // salaries count in the month they are paid: on 1 Feb 2030 everyone gets a "due" entry with January's net
+  db.salaryPays = {}; db.salaryPlans = {}; gull.salary = 30000;
+  app.fillMonthlySalaries(Date.UTC(2030, 3, 2));
+  const gp = db.salaryPays['gull|2030-04']; assert.ok(gp && gp[0].status === 'due' && gp[0].note === 'Salary for 2030-03');
+  assert.equal(gp[0].amount, app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 2)).totals.netSalary);
+  const ids = gp[0].id; app.fillMonthlySalaries(Date.UTC(2030, 3, 3)); assert.equal(db.salaryPays['gull|2030-04'][0].id, ids, 'not added twice');
+  assert.equal(app.salaryPayments('2030-04', Date.UTC(2030, 3, 2)).find((x) => x.username === 'gull').net, gp[0].amount, 'Feb payments = January salary');
   console.log('Late insight tests passed ✔');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

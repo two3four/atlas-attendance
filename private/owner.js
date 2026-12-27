@@ -35,8 +35,8 @@ async function ownerMain(v) {
       <div class="cost-filter">
         <div class="small muted">Count in the total:</div>
         <label class="cf"><input type="checkbox" data-f="salEntered" ${f0.salEntered ? 'checked' : ''}><span>Salaries paid (typed for this month)</span><b>${money(c.salariesEntered)}</b></label>
-        <label class="cf"><input type="checkbox" data-f="partsPaid" ${f0.partsPaid ? 'checked' : ''}><span>Split salaries paid (e.g. Raheel)</span><b>${money(c.partsPaid)}</b></label>
-        <label class="cf"><input type="checkbox" data-f="partsDue" ${f0.partsDue ? 'checked' : ''}><span>Split salaries not paid yet</span><b>${money(c.partsDue)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="partsPaid" ${f0.partsPaid ? 'checked' : ''}><span>Salaries paid this month${c.forMonth && c.forMonth !== c.month ? ` (for ${esc(fmtMonth(c.forMonth))})` : ''}</span><b>${money(c.partsPaid)}</b></label>
+        <label class="cf"><input type="checkbox" data-f="partsDue" ${f0.partsDue ? 'checked' : ''}><span>Salaries not paid yet${c.forMonth && c.forMonth !== c.month ? ` (for ${esc(fmtMonth(c.forMonth))})` : ''}</span><b>${money(c.partsDue)}</b></label>
         <label class="cf"><input type="checkbox" data-f="expPaid" ${f0.expPaid ? 'checked' : ''}><span>Office expenses paid</span><b>${money(c.expPaid)}</b></label>
         <label class="cf"><input type="checkbox" data-f="expDue" ${f0.expDue ? 'checked' : ''}><span>Office expenses due (this month)</span><b>${money(c.expDue)}</b></label>
         <label class="cf"><input type="checkbox" data-f="dues" ${f0.dues ? 'checked' : ''}><span>Expense dues from earlier months</span><b>${money(c.olderDuesTotal)}</b></label>
@@ -76,7 +76,8 @@ async function ownerMain(v) {
       <button class="secondary block" id="goExp" style="margin-top:.7rem">💸 Open expenses &amp; dues</button>
     </div>
     <div class="card" data-sec="salaries"><div class="row between"><h2 style="margin:0">💵 Salary payments</h2>${monthPicker('o2')}</div>
-      <p class="small muted">For salaries paid in parts or tracked separately (e.g. Raheel: part from a third party, part from you). Tick each part when it is paid.</p>
+      ${sp.forMonth && sp.forMonth !== sp.month ? `<div class="notice small" style="margin:.4rem 0">Salaries <b>paid in ${esc(fmtMonth(sp.month))}</b> – for <b>${esc(fmtMonth(sp.forMonth))}</b>'s work. They count as ${esc(fmtMonth(sp.month))}'s cost.</div>` : ''}
+      <p class="small muted">Each person's salary for last month appears here at the start of the month. Tick it when it is paid (Raheel: part from the dispatch client, part from you).</p>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap;margin-bottom:.4rem"><select id="splitWho">${people.filter((p) => p.role !== 'owner').map((p) => `<option value="${esc(p.username)}">${esc(p.name)}</option>`).join('')}</select><button class="secondary sm" id="splitAdd" style="white-space:nowrap">+ Track salary</button></div>
       <div class="grid stats"><div class="stat ok"><div class="v money">${money(sp.paid)}</div><div class="l">Paid</div></div><div class="stat ${sp.due ? 'warn' : ''}"><div class="v money">${money(sp.due)}</div><div class="l">Still due</div></div></div>
       ${sp.people.map((x) => `<div class="pay-person">
