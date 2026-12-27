@@ -788,7 +788,7 @@ const addMonths = (m, n) => { const [y, mm] = m.split('-').map(Number); const d 
 const signedMoney = (n) => (n < 0 ? '−' : '') + money(Math.abs(n));
 
 async function ownerReports(v) {
-  const cur = S.today.slice(0, 7);
+  const cur = curMonth();
   S.rep = S.rep || { preset: 6, from: addMonths(cur, -5), to: cur };
   const R = S.rep;
   if (R.preset === 'year') { R.from = cur.slice(0, 4) + '-01'; R.to = cur; }

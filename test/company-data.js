@@ -20,14 +20,14 @@ const app = require('../server.js');
     assert.ok(al && al.name === 'Ali Akbar' && al.salary === 25000 && db.salaryMonth['aliakbar|2026-12'] == null && al.breakMinutes === 30 && al.noOutReminder && al.preShiftMinutes === 10);
     assert.deepEqual(al.schedule.map((d) => d.on), [false, true, true, true, true, true, false]); assert.equal(al.schedule[1].start, '17:00');
     const hr0 = al.hourly; delete al.hourly; // salary rules below (proration, raise) – hourly pay is checked separately
-    assert.equal(app.computeMonth(al, '2026-12').totals.salary, 14516.13, 'Dec: 25,000 × 18/31 days');
+    assert.equal(app.computeMonth(al, '2026-12').totals.salary, 15441.18, 'Dec (1 Dec – 3 Jan, 34 days): 25,000 × 21/34 days');
     assert.equal(al.salary, 25000); assert.deepEqual({ s: al.pendingRaise.salary, f: al.pendingRaise.from }, { s: 30000, f: '2027-01-13' });
     assert.equal(app.computeMonth(al, '2027-01').totals.salary, 25000, 'not approved: stays 25k');
-    // approval: from 13 Jan at 30k -> Jan = 12 days at 25k + 19 days at 30k
+    // approval: from 13 Jan at 30k -> Jan (Mon 4 – Sun 31 Jan) = 9 days at 25k + 19 days at 30k
     al.pastSalaries = [{ before: '2027-01-13', salary: 25000 }]; al.salary = 30000;
-    assert.equal(app.computeMonth(al, '2027-01').totals.salary, Math.round(((12 * 25000 + 19 * 30000) / 31) * 100) / 100);
+    assert.equal(app.computeMonth(al, '2027-01').totals.salary, Math.round(((9 * 25000 + 19 * 30000) / 28) * 100) / 100);
     assert.equal(app.computeMonth(al, '2027-02').totals.salary, 30000);
-    assert.equal(app.computeMonth(al, '2026-12').totals.salary, 14516.13, 'December unchanged');
+    assert.equal(app.computeMonth(al, '2026-12').totals.salary, 15441.18, 'December unchanged');
     al.salary = 25000; delete al.pastSalaries; al.hourly = hr0;
     assert.ok(require('crypto').scryptSync('aliakbar@0092', al.salt, 64).toString('hex') === al.hash, 'password');
     assert.ok(al.projects.length === 1 && /dispatch/i.test(db.projects.find((p2) => p2.id === al.projects[0].projectId).name), 'Dispatch only'); }
@@ -51,7 +51,7 @@ const app = require('../server.js');
       assert.ok(t.markups.cover * 340 >= t.cost + t.room && (t.markups.cover - 1) * 340 < t.cost + t.room, "cover = salaries + expenses + room");
       assert.ok(t.profit >= g.monthly, "targets reach the monthly goal"); mkp.incomePerUnit = r0; }
     { const ro = app.db.projects.find((x) => x.id === "rosor"); assert.deepEqual(ro.prepaid.map((x) => [x.from, x.to, x.hours]), [["2026-12-27", "2027-01-02", 35]]);
-      assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 25); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 10);
+      assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 35, "whole prepaid week is in December (Dec runs to Sun 3 Jan)"); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 0);
       const zub = app.db.users.find((u) => ro && (u.projects || []).some((x) => x.projectId === "rosor"));
       if (zub) { const before = app.projectRevenue(ro, "2026-12").revenue; app.db.hours[`${zub.username}|rosor|2026-12-28`] = 9; assert.equal(app.projectRevenue(ro, "2026-12").revenue, before, "logged hours in a prepaid week add nothing"); delete app.db.hours[`${zub.username}|rosor|2026-12-28`]; } }
     assert.deepEqual(app.db.users.find((u) => u.username === "aliakbar").hourly, { hoursPerMonth: 240 }, "Ali paid by the hour");

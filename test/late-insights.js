@@ -20,7 +20,7 @@ const app = require('../server.js');
   }
   const r = app.lateInsights('2030-03', Date.UTC(2030, 3, 5));
   const g = r.people.find((p) => p.username === 'gull');
-  assert.equal(g.came, 21); assert.equal(g.lates, 21); assert.equal(g.median, 7); assert.equal(g.max, 40);
+  assert.equal(g.came, 20, "March 2030 work month = Mon 4 – Sun 31 Mar"); assert.equal(g.lates, 20); assert.equal(g.median, 7); assert.equal(g.max, 40);
   assert.equal(g.byDay.find((x) => x.day === 'Mon').minutes, 40 * 4);
   assert.ok(g.tips.some((t) => t.k === 'small'), 'small habitual lateness spotted');
   assert.ok(g.tips.some((t) => t.k === 'big'), 'big lates spotted');
@@ -29,7 +29,7 @@ const app = require('../server.js');
   // lates over the limit cut 1 hour of pay (from Dec 2026), not a half day
   const m = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5));
   const lim = db.settings.lateLimit;
-  assert.equal(m.totals.lateHours, 21 - lim); assert.equal(m.totals.lateHalfDays, 0); assert.equal(m.totals.halfDays, 0);
+  assert.equal(m.totals.lateHours, 20 - lim); assert.equal(m.totals.lateHalfDays, 0); assert.equal(m.totals.halfDays, 0);
   const d4 = m.days.filter((d) => d.status === 'late_hour')[0];
   const perDay = m.perDay; assert.ok(Math.abs(d4.deduction - perDay / 8) < 0.02, 'one hour = a day\'s pay ÷ 8 shift hours');
   // with the short-time cut: the hour at the hourly rate, plus the minutes late
@@ -77,6 +77,15 @@ const app = require('../server.js');
   assert.equal(gp[0].amount, app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 2)).totals.netSalary);
   const ids = gp[0].id; app.fillMonthlySalaries(Date.UTC(2030, 3, 3)); assert.equal(db.salaryPays['gull|2030-04'][0].id, ids, 'not added twice');
   assert.equal(app.salaryPayments('2030-04', Date.UTC(2030, 3, 2)).find((x) => x.username === 'gull').net, gp[0].amount, 'Feb payments = January salary');
+  // work months start on a fresh Monday from Jan 2027; December 2026 runs to Sun 3 Jan
+  assert.deepEqual([app.monthStart('2026-12'), app.monthEnd('2026-12')], ['2026-12-01', '2027-01-03']);
+  assert.deepEqual([app.monthStart('2027-01'), app.monthEnd('2027-01')], ['2027-01-04', '2027-01-31']);
+  assert.deepEqual([app.monthStart('2027-02'), app.monthEnd('2027-02')], ['2027-02-01', '2027-02-28']);
+  assert.deepEqual([app.monthStart('2027-03'), app.monthEnd('2027-03')], ['2027-03-01', '2027-04-04']);
+  assert.equal(app.monthOf('2027-01-02'), '2026-12'); assert.equal(app.monthOf('2027-01-04'), '2027-01'); assert.equal(app.monthOf('2026-11-30'), '2026-11');
+  for (const mo of ['2027-01', '2027-05', '2027-09', '2027-12']) assert.equal(new Date(app.monthStart(mo) + 'T00:00:00Z').getUTCDay(), 1, mo + ' starts on a Monday');
+  const decDays = app.computeMonth(gull, '2026-12', Date.UTC(2027, 0, 10)).days.map((d) => d.date);
+  assert.equal(decDays[0], '2026-12-01'); assert.equal(decDays[decDays.length - 1], '2027-01-03');
   console.log('Late insight tests passed ✔');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

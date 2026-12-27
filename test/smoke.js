@@ -222,7 +222,7 @@ const app = require('../server.js');
   assert.equal(um.d.work[0].done, 90);
   assert.equal(um.d.days.find((d) => d.date === today).work[0].done, 90);
   // usman monthly auto target = 67 x 31 working days in December
-  assert.equal(um.d.work[0].target, 67 * 31);
+  assert.equal(um.d.work[0].target, 67 * 34, "December 2026 runs 1 Dec – Sun 3 Jan (next month starts on a Monday)");
   // Leave catch-up: approve 1 leave day for usman -> month total unchanged, other days go up
   const monthBefore = um.d.work[0].target;
   const hamzaBefore = (await call('admin', 'GET', '/api/admin/production?date=' + today)).d.projects[0].members.find((x) => x.username === 'hamza').target;
@@ -274,8 +274,8 @@ const app = require('../server.js');
   pd0 = await call('admin', 'GET', '/api/admin/production?date=2026-12-07');
   const qa = pd0.d.projects.find((x) => x.id === hp.d.id).members.find((x) => x.username === 'usman');
   assert.equal(qa.base, 108, 'rate x shift hours');
-  assert.equal(qa.monthTarget, 108 * 31, 'month total keeps the leave day');
-  assert.ok(qa.target >= 112, 'leave on 20 Dec is made up (3348 / 30 = 111.6), plus any days already missed this month');
+  assert.equal(qa.monthTarget, 108 * 34, 'month total keeps the leave day (Dec 2026 = 34 days to Sun 3 Jan)');
+  assert.ok(qa.target >= 111, 'leave on 20 Dec is made up (3672 / 33 = 111.3), plus any days already missed this month');
   await call('admin', 'DELETE', '/api/admin/projects/' + hp.d.id);
   // Project days: hamza works Saturday only on Digitizing, not on Markups
   const sat = [false, false, false, false, false, false, true];

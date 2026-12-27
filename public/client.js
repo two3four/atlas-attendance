@@ -114,7 +114,11 @@ function workBlock(work, title) {
       ${progress(w.done, w.target)}</div>`).join('');
 }
 const pill = (status, label) => `<span class="pill ${esc(status)}">${esc(label)}</span>`;
-function curMonth() { return S.today ? S.today.slice(0, 7) : new Date().toISOString().slice(0, 7); }
+function curMonth() { return S.curMonth || (S.today ? S.today.slice(0, 7) : new Date().toISOString().slice(0, 7)); }
+/* Work months start on a fresh Monday (from Jan 2027): charts use the month's own list of dates from the server. */
+const chartDays = (d) => (d.dates && d.dates.length ? d.dates.length : daysInMonthStr(d.month));
+const chartDay = (d, date) => (d.dates && d.dates.length ? d.dates.indexOf(date) + 1 : Number(date.slice(8)));
+const chartLabel = (d, i) => (d.dates && d.dates[i - 1] ? Number(d.dates[i - 1].slice(8)) : i);
 function shiftMonth(m, n) { const [y, mm] = m.split('-').map(Number); const d = new Date(Date.UTC(y, mm - 1 + n, 1)); return d.toISOString().slice(0, 7); }
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const ORDER = [1, 2, 3, 4, 5, 6, 0]; // show Monday first
@@ -176,10 +180,18 @@ async function withBtn(btn, fn) {
   btn.disabled = true;
   try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 }
+/** Work months start on a fresh Monday from Jan 2027 (Dec 2026 runs to Sun 3 Jan): the dates a month covers. */
+function workMonthStart(m) { const first = new Date(m + '-01T00:00:00Z'); if (m < '2027-01') return first; const wd = first.getUTCDay(); return new Date(first.getTime() + ((8 - wd) % 7) * 864e5); }
+function workMonthRange(m) {
+  if (m < '2026-12') return '';
+  const s0 = workMonthStart(m), e0 = new Date(workMonthStart(shiftMonth(m, 1)).getTime() - 864e5);
+  const f = (d) => d.toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+  return `${f(s0)} – ${f(e0)}`;
+}
 function monthPicker(id) {
   return `<div class="row" style="gap:.4rem">
     <button class="secondary sm" data-mp="${id}" data-d="-1" aria-label="Previous month">‹</button>
-    <b style="min-width:9.5rem;text-align:center">${esc(fmtMonth(S.month))}</b>
+    <b style="min-width:9.5rem;text-align:center;line-height:1.1">${esc(fmtMonth(S.month))}${workMonthRange(S.month) ? `<br><span class="small muted" style="font-weight:400">${esc(workMonthRange(S.month))}</span>` : ''}</b>
     <button class="secondary sm" data-mp="${id}" data-d="1" aria-label="Next month">›</button></div>`;
 }
 function bindMonthPicker(root, rerender) {
@@ -212,7 +224,7 @@ async function boot() {
 function setMe(r) {
   S.me = r.user; S.settings = r.settings; S.today = r.today;
   S.clockOffset = r.serverTime - Date.now();
-  S.month = r.today.slice(0, 7);
+  S.curMonth = r.month || r.today.slice(0, 7); S.month = S.curMonth;
   S.perms = r.perms || {};
   S.tab = isMgr() ? 'dashboard' : 'today';
   routeFromHash();
@@ -1167,7 +1179,7 @@ async function adminDashboard(v) {
   const r = await api('/api/admin/overview?month=' + S.month);
   S.clockOffset = r.serverTime - Date.now();
   updateBadge(r.pendingLeaves);
-  const isCur = S.month === r.today.slice(0, 7);
+  const isCur = S.month === curMonth();
   const mv = r.moneyVisible;
   const totalNet = r.staff.reduce((a, s) => a + (s.totals.netSalary || 0), 0);
   const totalDed = r.staff.reduce((a, s) => a + (s.totals.deduction || 0), 0);
@@ -1834,11 +1846,11 @@ function projectReportCanvas(d) {
   g.fillStyle = '#111b21'; g.font = font(700, 34); g.fillText('Team per day', pad + 8, y + 40);
   const days = d.days, top = y + 80, ch = 250, cw = W - 2 * pad - 16;
   const max = Math.max(1, ...days.map((x) => Math.max(x.total, x.target)));
-  const n = Math.max(1, Number(d.month.slice(5)) ? new Date(Number(d.month.slice(0, 4)), Number(d.month.slice(5)), 0).getDate() : 31);
+  const n = Math.max(1, chartDays(d));
   const bw = cw / n;
   g.strokeStyle = '#e9edef'; g.lineWidth = 2; g.beginPath(); g.moveTo(pad + 8, top + ch); g.lineTo(pad + 8 + cw, top + ch); g.stroke();
   for (const x of days) {
-    const i = Number(x.date.slice(8)) - 1, bx = pad + 8 + i * bw;
+    const i = chartDay(d, x.date) - 1, bx = pad + 8 + i * bw;
     const h = x.total > 0 ? Math.max(6, (x.total / max) * ch) : 0; g.fillStyle = x.target && x.total >= x.target ? '#1f8a4c' : '#0f6b5c'; g.fillRect(bx + bw * 0.15, top + ch - h, bw * 0.7, h);
     if (x.target) { const ty = top + ch - (x.target / max) * ch; g.fillStyle = '#111b21'; g.fillRect(bx + bw * 0.05, ty - 2, bw * 0.9, 4); }
   }
@@ -1886,14 +1898,14 @@ const ADMIN_COLOR = '#8a9693';
 /** Month so far vs target: day by day, team total, running total, where it should be by then, ahead / behind. */
 function paceVsTargetHTML(d) {
   const target = d.monthTarget; if (!target || !d.days.length) return '';
-  const [y, mo] = d.month.split('-').map(Number); const dim = new Date(y, mo, 0).getDate();
+  const dim = chartDays(d);
   let run = 0;
-  const rows = d.days.map((x) => { run += x.total; const day = Number(x.date.slice(8)); const should = (target * day) / dim; return { day, date: x.date, done: x.total, run, should, diff: run - should }; });
+  const rows = d.days.map((x) => { run += x.total; const day = chartDay(d, x.date); const should = (target * day) / dim; return { day, date: x.date, done: x.total, run, should, diff: run - should }; });
   const last = rows[rows.length - 1];
   // count only the team's working days (off days and holidays don't count); today counts once work is entered
   const wd = d.workDays || Array(dim).fill(true);
   const todayDone = (d.days.find((x) => x.date === d.today)?.total || 0) > 0;
-  const lastDay = d.month === (d.today || '').slice(0, 7) ? Number(d.today.slice(8)) : dim;
+  const lastDay = d.dates && d.today && d.dates.includes(d.today) ? chartDay(d, d.today) : d.dates && d.today && d.today < d.dates[0] ? 0 : d.month === (d.today || '').slice(0, 7) && !d.dates ? Number(d.today.slice(8)) : dim;
   const doneUpTo = todayDone || lastDay === dim ? lastDay : lastDay - 1;
   const wdDone = Math.max(1, wd.slice(0, doneUpTo).filter(Boolean).length);
   const left = wd.slice(doneUpTo).filter(Boolean).length; // working days still to come
@@ -1979,17 +1991,17 @@ async function chartCard(v, opts = {}) {
   // ---- chart 1: stacked columns per day + team target step line
   const wrap1 = card.querySelector('[data-c1]');
   const W = Math.max(280, wrap1.clientWidth || 320), H = 210, L = 34, R = 6, T = 8, B = 22;
-  const nDays = daysInMonthStr(d.month);
+  const nDays = chartDays(d);
   const band = (W - L - R) / nDays;
   const bw = Math.max(3, Math.min(24, band - 2));
   const maxV = niceMax(Math.max(1, ...d.days.map((x) => Math.max(x.total, x.target))));
   const y = (vv) => T + (H - T - B) * (1 - vv / maxV);
   let g = '';
   for (let i = 0; i <= 4; i++) { const vv = (maxV / 4) * i; g += `<line x1="${L}" x2="${W - R}" y1="${y(vv)}" y2="${y(vv)}" class="grid"/><text x="${L - 5}" y="${y(vv) + 3.5}" class="axis" text-anchor="end">${num(vv)}</text>`; }
-  for (const dd of [1, 5, 10, 15, 20, 25, nDays]) { if (dd > nDays) continue; g += `<text x="${L + band * (dd - 0.5)}" y="${H - 6}" class="axis" text-anchor="middle">${dd}</text>`; }
+  for (const dd of [1, 5, 10, 15, 20, 25, nDays]) { if (dd > nDays) continue; g += `<text x="${L + band * (dd - 0.5)}" y="${H - 6}" class="axis" text-anchor="middle">${chartLabel(d, dd)}</text>`; }
   let bars = '', hits = '';
   for (const day of d.days) {
-    const i = Number(day.date.slice(8)) - 1; const x = L + band * i + (band - bw) / 2;
+    const i = chartDay(d, day.date) - 1; const x = L + band * i + (band - bw) / 2;
     let acc = 0; const segs = series.map((sr) => ({ sr, v: val(day, sr.key) })).filter((z) => z.v > 0);
     segs.forEach((z, k) => {
       const y0 = y(acc), y1 = y(acc + z.v); acc += z.v;
@@ -2002,7 +2014,7 @@ async function chartCard(v, opts = {}) {
   // target as a step line on the same axis
   let tl = '';
   // one short dash per working day (no connectors, so days with no target show nothing)
-  d.days.forEach((day) => { if (!day.target) return; const i = Number(day.date.slice(8)) - 1; tl += `M${L + band * i + 1},${y(day.target)}H${L + band * (i + 1) - 1}`; });
+  d.days.forEach((day) => { if (!day.target) return; const i = chartDay(d, day.date) - 1; tl += `M${L + band * i + 1},${y(day.target)}H${L + band * (i + 1) - 1}`; });
   const line = tl ? `<path d="${tl}" class="tline-svg"/>` : '';
   wrap1.innerHTML = svgEl(W, H, `${g}<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" class="base"/>${bars}${line}<g class="hits">${hits}</g>`, `${d.project.name} team ${unit} per day`) + '<div class="tip hidden"></div>';
   const tip = wrap1.querySelector('.tip');

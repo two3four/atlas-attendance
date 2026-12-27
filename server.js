@@ -75,10 +75,34 @@ function weekday(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 = Sunday
 }
-function daysInMonth(month) {
+/** Calendar days in a month (bills, recurring expenses). */
+function calDays(month) {
   const [y, m] = month.split('-').map(Number);
   return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
+/* Work months: from January 2027 every month starts on a fresh Monday – the first Monday of the month – and runs to the
+ * Sunday before the next month's first Monday (e.g. Jan 2027 = Mon 4 Jan – Sun 31 Jan; Dec 2026 = 1 Dec – Sun 3 Jan).
+ * Attendance, salary, work, income and targets all use these months. Bills keep calendar dates. */
+const MON_FROM = '2027-01';
+function monthStart(month) {
+  const first = `${month}-01`;
+  if (month < MON_FROM) return first;
+  const wd = weekday(first);
+  return addDays(first, (8 - wd) % 7); // 0 if already Monday
+}
+function monthEnd(month) { const [y, m] = month.split('-').map(Number); const nx = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; return addDays(monthStart(nx), -1); }
+const monthDatesMemo = new Map();
+function monthDates(month) {
+  let a = monthDatesMemo.get(month); if (a) return a;
+  a = []; for (let d = monthStart(month), e = monthEnd(month); d <= e; d = addDays(d, 1)) a.push(d);
+  monthDatesMemo.set(month, a); return a;
+}
+const daysInMonth = (month) => monthDates(month).length;
+const mDay = (month, i) => monthDates(month)[i - 1];
+/** Which work month a date belongs to. */
+function monthOf(date) { const m = date.slice(0, 7); if (date >= monthStart(m)) return m; const [y, mm] = m.split('-').map(Number); return mm === 1 ? `${y - 1}-12` : `${y}-${String(mm - 1).padStart(2, '0')}`; }
+/** Day number of a date inside its work month (1 = first day). */
+const dayNum = (month, date) => { const a = monthDates(month); return date < a[0] ? 0 : date > a[a.length - 1] ? a.length : a.indexOf(date) + 1; };
 const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 const isTime = (t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -935,7 +959,7 @@ const worksOnProject = (u, a, date) => !isOffDay(u, date) && (!a.days || a.days[
 function monthWorkDays(u, month, a) {
   let work = 0, available = 0, workWeight = 0, availWeight = 0;
   for (let i = 1; i <= daysInMonth(month); i++) {
-    const date = `${month}-${pad(i)}`;
+    const date = mDay(month, i);
     if (!worksOnProject(u, a, date)) continue;
     const w = baseTargetOn(u, a, date);
     work++; workWeight += w;
@@ -952,7 +976,7 @@ function teamPlan(pid, ref) {
 }
 function teamPlanCalc(pid, ref) {
   const p = projectById(pid);
-  const month = ref.slice(0, 7), refDay = Number(ref.slice(8, 10)), days = daysInMonth(month);
+  const month = monthOf(ref), refDay = dayNum(month, ref), days = daysInMonth(month);
   let total = 0, doneBefore = 0, weight = 0, weightF = 0;
   const factor = {};
   for (const u of projectMembers(pid)) {
@@ -960,7 +984,7 @@ function teamPlanCalc(pid, ref) {
     total += monthlyTargetFor(u, a, month);
     let myDone = 0, myBase = 0, myDays = 0, myLeft = 0;
     for (let i = 1; i <= days; i++) {
-      const date = `${month}-${pad(i)}`;
+      const date = mDay(month, i);
       const works = worksOnProject(u, a, date) && !onApprovedLeave(u, date);
       if (i < refDay) {
         const v = doneFor(u.username, pid, date) || 0; doneBefore += v;
@@ -972,7 +996,7 @@ function teamPlanCalc(pid, ref) {
     factor[u.username] = Math.round(f * 100) / 100;
     weight += myLeft; weightF += myLeft * f;
   }
-  if (p?.includeAdmin) for (let i = 1; i < refDay; i++) doneBefore += adminDone(pid, `${month}-${pad(i)}`) || 0;
+  if (p?.includeAdmin) for (let i = 1; i < refDay; i++) doneBefore += adminDone(pid, mDay(month, i)) || 0;
   return { remaining: Math.max(0, total - doneBefore), weight, weightF, factor };
 }
 /** Target for one day. Off days, holidays, non-project days and approved leave are 0.
@@ -982,8 +1006,8 @@ function teamPlanCalc(pid, ref) {
  *  had that morning; future days use today's plan. */
 function dailyTargetFor(u, a, date) {
   if (!worksOnProject(u, a, date) || onApprovedLeave(u, date)) return 0;
-  const today = todayStr(), month = date.slice(0, 7);
-  const ref = date <= today ? date : today.slice(0, 7) === month ? today : `${month}-01`;
+  const today = todayStr(), month = monthOf(date);
+  const ref = date <= today ? date : monthOf(today) === month ? today : monthStart(month);
   const plan = teamPlan(a.projectId, ref);
   if (!plan.weight) return 0;
   const base = baseTargetOn(u, a, date);
@@ -1079,7 +1103,7 @@ function adminDone(pid, date) {
 }
 function adminMonthDone(pid, month) {
   let sum = 0;
-  for (let i = 1; i <= daysInMonth(month); i++) sum += adminDone(pid, `${month}-${pad(i)}`) || 0;
+  for (let i = 1; i <= daysInMonth(month); i++) sum += adminDone(pid, mDay(month, i)) || 0;
   return Math.round(sum * 100) / 100;
 }
 /** Team's credited total and target for a project on a day. */
@@ -1119,7 +1143,7 @@ function workForMonth(u, month) {
     const p = projectById(a.projectId);
     let done = 0, hours = 0;
     for (let i = 1; i <= daysInMonth(month); i++) {
-      const d = `${month}-${pad(i)}`;
+      const d = mDay(month, i);
       done += doneFor(u.username, a.projectId, d) || 0;
       hours += db.hours[workKey(u.username, a.projectId, d)] || 0;
     }
@@ -1242,7 +1266,7 @@ const fullSalaryFor = (u, month) => {
   if (v != null) return Number(v);
   if (!u.pastSalaries?.length) return Number(u.salary) || 0;
   const dim = daysInMonth(month); let sum = 0;
-  for (let i = 1; i <= dim; i++) sum += salaryOn(u, `${month}-${pad(i)}`);
+  for (let i = 1; i <= dim; i++) sum += salaryOn(u, mDay(month, i));
   return Math.round((sum / dim) * 100) / 100;
 };
 /** Salary for the month. Someone who joins mid-month is paid per day from their start date to the month end
@@ -1250,15 +1274,15 @@ const fullSalaryFor = (u, month) => {
 const salaryFor = (u, month) => {
   const full = fullSalaryFor(u, month);
   if (!u.startDate) return full;
-  const sm = u.startDate.slice(0, 7);
+  const sm = monthOf(u.startDate);
   if (month < sm) return 0;
   if (month > sm) return full;
   const dim = daysInMonth(month);
   if (u.pastSalaries?.length && db.salaryMonth?.[`${u.username}|${month}`] == null) {
-    let sum = 0; for (let i = Number(u.startDate.slice(8, 10)); i <= dim; i++) sum += salaryOn(u, `${month}-${pad(i)}`);
+    let sum = 0; for (let i = dayNum(month, u.startDate); i <= dim; i++) sum += salaryOn(u, mDay(month, i));
     return Math.round((sum / dim) * 100) / 100;
   }
-  return Math.round((full * (dim - Number(u.startDate.slice(8, 10)) + 1)) / dim * 100) / 100;
+  return Math.round((full * (dim - dayNum(month, u.startDate) + 1)) / dim * 100) / 100;
 };
 /** Salary raises waiting for the owner/admin (due date reached). */
 const dueRaises = (now = Date.now()) => db.users.filter((u) => u.active !== false && u.pendingRaise && todayStr(now) >= u.pendingRaise.from)
@@ -1280,7 +1304,7 @@ function computeMonth(u, month, now = Date.now()) {
   const s = db.settings;
   const today = todayStr(now);
   const perDay = fullSalaryFor(u, month) / 30; // a day's pay is the same whether or not they joined mid-month
-  const leaves = db.leaves.filter((l) => l.username === u.username && l.date.startsWith(month));
+  const leaves = db.leaves.filter((l) => l.username === u.username && monthOf(l.date) === month);
   const days = [];
   const t = {
     present: 0, lates: 0, lateHalfDays: 0, lateHours: 0, lateHourCut: 0, halfDays: 0, absents: 0,
@@ -1289,10 +1313,10 @@ function computeMonth(u, month, now = Date.now()) {
   const nDays = daysInMonth(month);
   // one hourly rate for the month: salary ÷ all shift minutes of the month (working days, holidays not counted)
   let monthShiftMin = 0;
-  if (u.minuteCut) for (let i = 1; i <= nDays; i++) { const dt = `${month}-${pad(i)}`; if (!isOffDay(u, dt)) monthShiftMin += shiftMinutes(daySched(u, dt)); }
+  if (u.minuteCut) for (let i = 1; i <= nDays; i++) { const dt = mDay(month, i); if (!isOffDay(u, dt)) monthShiftMin += shiftMinutes(daySched(u, dt)); }
   const perMinute = monthShiftMin ? salaryFor(u, month) / monthShiftMin : 0;
   for (let i = 1; i <= nDays; i++) {
-    const date = `${month}-${pad(i)}`;
+    const date = mDay(month, i);
     const rec = db.attendance[recKey(u.username, date)] || null;
     const leave = leaves.find((l) => l.date === date && l.status !== 'rejected') ||
       leaves.find((l) => l.date === date) || null;
@@ -1550,7 +1574,7 @@ function allExpenses(now = Date.now()) {
     const last = t.endMonth && t.endMonth < cur ? t.endMonth : cur;
     for (const mo of monthsBetween(t.startMonth, last)) {
       const paidAt = db.recurringPaid[`${t.id}|${mo}`] || null;
-      list.push({ id: `rec-${t.id}-${mo}`, rid: t.id, recurring: true, name: t.name, category: t.category, amount: t.amount, date: `${mo}-${pad(Math.min(t.day || 1, daysInMonth(mo)))}`, note: 'Every month', status: paidAt ? 'paid' : 'unpaid', paidAt, addedBy: t.addedBy, at: t.at });
+      list.push({ id: `rec-${t.id}-${mo}`, rid: t.id, recurring: true, name: t.name, category: t.category, amount: t.amount, date: `${mo}-${pad(Math.min(t.day || 1, calDays(mo)))}`, note: 'Every month', status: paidAt ? 'paid' : 'unpaid', paidAt, addedBy: t.addedBy, at: t.at });
     }
   }
   return list.map((e) => ({ ...e, addedByName: findUser(e.addedBy)?.name || e.addedBy }));
@@ -1592,7 +1616,7 @@ function hourRateOn(pr, date) {
 function hourIncome(pr, usernames, month) {
   let v = 0;
   for (let i = 1; i <= daysInMonth(month); i++) {
-    const d = `${month}-${pad(i)}`, rate = hourRateOn(pr, d);
+    const d = mDay(month, i), rate = hourRateOn(pr, d);
     for (const un of usernames) v += (db.hours[workKey(un, pr.id, d)] || 0) * rate;
   }
   return v;
@@ -1611,14 +1635,14 @@ function projectRevenue(pr, month) {
   const mf = db.monthFigures[month]?.projects?.[pr.id];
   if (mf) { units += Number(mf.units) || 0; hours += Number(mf.hours) || 0; }
   let variable = pr.billing === 'hour'
-    ? (pr.pastRates?.length ? hourIncome(pr, projectMembers(pr.id).map((u) => u.username), month) + (Number(mf?.hours) || 0) * hourRateOn(pr, `${month}-${pad(daysInMonth(month))}`) : hours * (pr.incomePerHour || 0))
+    ? (pr.pastRates?.length ? hourIncome(pr, projectMembers(pr.id).map((u) => u.username), month) + (Number(mf?.hours) || 0) * hourRateOn(pr, monthEnd(month)) : hours * (pr.incomePerHour || 0))
     : units * (pr.incomePerUnit || 0);
   // prepaid weeks (e.g. Rosor 27 Dec – 2 Jan: 35 h fixed): those days earn their share of the prepaid hours, not the hours logged
   let prepaidHours = 0;
   if (pr.billing === 'hour') for (const pp of pr.prepaid || []) {
     const total = Math.round((Date.parse(pp.to) - Date.parse(pp.from)) / 864e5) + 1; if (!(total > 0)) continue;
     for (let i = 1; i <= daysInMonth(month); i++) {
-      const d = `${month}-${pad(i)}`; if (d < pp.from || d > pp.to) continue;
+      const d = mDay(month, i); if (d < pp.from || d > pp.to) continue;
       const rate = hourRateOn(pr, d), share = pp.hours / total;
       for (const u of projectMembers(pr.id)) variable -= (db.hours[workKey(u.username, pr.id, d)] || 0) * rate;
       variable += share * rate; prepaidHours += share;
@@ -1634,7 +1658,7 @@ function projectRevenue(pr, month) {
 /** Which dates may this person still change? Admin: this month. Owner: any past date. */
 function editableFrom(me, now = Date.now()) {
   if (me.role === 'owner') return '2000-01-01';
-  return `${todayStr(now).slice(0, 7)}-01`;
+  return monthStart(monthOf(todayStr(now)));
 }
 function assertEditable(me, date, now = Date.now()) {
   const from = editableFrom(me, now);
@@ -1645,7 +1669,7 @@ function assertEditable(me, date, now = Date.now()) {
 function nextMonthOf(month) { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`; }
 /** Repeating salary splits (e.g. Raheel): each month from the plan's start gets its parts, with the same ids on every load. */
 function fillSalaryPlans(state, now = Date.now()) {
-  const cur = localParts(now, state.settings?.timezone || 'Asia/Karachi').date.slice(0, 7);
+  const cur = monthOf(localParts(now, state.settings?.timezone || 'Asia/Karachi').date);
   state.salaryPays = state.salaryPays || {};
   for (const [un, plan] of Object.entries(state.salaryPlans || {})) {
     if (!state.users.some((u) => u.username === un)) continue;
@@ -1663,13 +1687,13 @@ const CASH_FROM = '2026-12'; // from here, salaries count in the month they are 
 const workMonthFor = (payMonth) => (payMonth >= CASH_FROM ? prevMonthOf(payMonth) : payMonth);
 /** From Jan 2027: at the start of each month, everyone's salary for last month appears as "due" (owner ticks it paid). */
 function fillMonthlySalaries(now = Date.now()) {
-  const cur = todayStr(now).slice(0, 7);
+  const cur = monthOf(todayStr(now));
   for (let mo = '2027-01', i = 0; mo <= cur && i < 120; mo = nextMonthOf(mo), i++) {
     const wm = prevMonthOf(mo);
     for (const u of db.users.filter((x) => (x.role === 'user' || x.role === 'admin') && x.active !== false)) {
       const key = `${u.username}|${mo}`;
       if ((db.salaryPays[key] || []).length || (db.salaryPlanSkip || {})[key] || db.salaryPlans?.[u.username]) continue;
-      if (u.startDate && u.startDate.slice(0, 7) > wm) continue;
+      if (u.startDate && monthOf(u.startDate) > wm) continue;
       const net = u.role === 'user' ? computeMonth(u, wm, now).totals.netSalary : salaryFor(u, wm);
       if (!(net > 0)) continue;
       db.salaryPays[key] = [{ id: crypto.createHash('md5').update(`auto|${key}`).digest('hex').slice(0, 12), amount: r2(net), payer: 'Owner', note: `Salary for ${wm}`, status: 'due', paidAt: null, at: 0 }];
@@ -1694,7 +1718,7 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
   const members = projectMembers(pr.id);
   const days = [];
   for (let i = 1; i <= daysInMonth(month); i++) {
-    const date = `${month}-${pad(i)}`;
+    const date = mDay(month, i);
     if (date > today || date < db.settings.startDate) continue;
     const per = {};
     let total = 0, target = 0;
@@ -1717,9 +1741,9 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
   if (showStretch && pr.stretchMonthlyTarget) {
     // team per-day pace still needed to reach the hidden goal (working days left, from today)
     let daysLeft = 0;
-    if (month === today.slice(0, 7)) {
-      for (let i = Number(today.slice(8, 10)); i <= daysInMonth(month); i++) {
-        const date = `${month}-${pad(i)}`;
+    if (month === monthOf(today)) {
+      for (let i = dayNum(month, today); i <= daysInMonth(month); i++) {
+        const date = mDay(month, i);
         if (members.some((u) => { const a = u.projects.find((x) => x.projectId === pr.id); return worksOnProject(u, a, date) && !onApprovedLeave(u, date); })) daysLeft++;
       }
     }
@@ -1732,8 +1756,8 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
     month, today, days, people, adminMonth,
     monthDone,
     // which days the team works this month (off days and holidays excluded) – for an honest month-end estimate
-    workDays: Array.from({ length: daysInMonth(month) }, (_, i) => { const date = `${month}-${pad(i + 1)}`; return members.some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), date)); }),
-    holidays: db.settings.holidays.filter((h) => h.date.startsWith(month)),
+    workDays: Array.from({ length: daysInMonth(month) }, (_, i) => { const date = mDay(month, i + 1); return members.some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), date)); }),
+    holidays: db.settings.holidays.filter((h) => monthOf(h.date) === month), dates: monthDates(month),
     monthTarget: pr.teamMonthlyTarget ?? Math.round(people.reduce((x, p2) => x + p2.target, 0)),
   };
 }
@@ -2037,9 +2061,9 @@ function autoFillHours(now = Date.now()) {
   let changed = 0;
   for (const rule of db.autoHours || []) {
     const pr = projectById(rule.projectId); if (!pr) continue;
-    const month = today.slice(0, 7);
-    for (let i = 1; i <= Number(today.slice(8, 10)); i++) {
-      const date = `${month}-${pad(i)}`;
+    const month = monthOf(today);
+    for (let i = 1; i <= dayNum(month, today); i++) {
+      const date = mDay(month, i);
       if (date < (db.settings.startDate || '') || !rule.days.includes(weekday(date))) continue;
       for (const [un, part] of Object.entries(rule.split)) {
         const u = findUser(un); if (!u || u.active === false) continue;
@@ -2047,7 +2071,7 @@ function autoFillHours(now = Date.now()) {
         if (db.hours[k] != null) continue; // already there (typed or filled before)
         let h = Math.round(rule.hoursPerDay * part * 60) / 60;
         if (rule.monthlyHours) { // never more than this person's share of the month (e.g. 48 h of 96)
-          let used = 0; for (let j = 1; j <= daysInMonth(month); j++) used += db.hours[workKey(un, pr.id, `${month}-${pad(j)}`)] || 0;
+          let used = 0; for (let j = 1; j <= daysInMonth(month); j++) used += db.hours[workKey(un, pr.id, mDay(month, j))] || 0;
           h = Math.max(0, Math.min(h, rule.monthlyHours * part - used));
           if (h <= 0) continue;
         }
@@ -2088,7 +2112,7 @@ function adminProfileUser() {
 function achievementsAll(now = Date.now()) {
   planMemo = new Map();
   try {
-    const today = todayStr(now), curMonth = today.slice(0, 7);
+    const today = todayStr(now), curMonth = monthOf(today);
     let from = addDays(today, -ACH_DAYS); if (db.settings.startDate && from < db.settings.startDate) from = db.settings.startDate;
     const staff = db.users.filter((u) => u.role === 'user' && u.active !== false);
     const adminAs = adminProfileUser();
@@ -2100,7 +2124,7 @@ function achievementsAll(now = Date.now()) {
       const months = {};
       for (let d = from; d <= today; d = addDays(d, 1)) {
         let target = 0, done = 0, shared = 0;
-        const mo = d.slice(0, 7); const mt = (months[mo] = months[mo] || { done: 0, shared: 0, projects: new Set() });
+        const mo = monthOf(d); const mt = (months[mo] = months[mo] || { done: 0, shared: 0, projects: new Set() });
         for (const a of as) {
           const perHour = projectById(a.projectId)?.billing === 'hour';
           // per-hour projects are measured in hours only (H); counts typed there are not markups (M)
@@ -2143,7 +2167,7 @@ function achievementsAll(now = Date.now()) {
       // on time: punched in without being late, shift after shift
       let ontime = 0, bestOntime = 0;
       if (!noRules(u)) {
-        for (let mo = from.slice(0, 7); mo <= curMonth; mo = nextMonth(mo)) {
+        for (let mo = monthOf(from); mo <= curMonth; mo = nextMonth(mo)) {
           const cm = computeMonth(u, mo, now);
           for (const day of cm.days) {
             if (day.date < from || day.date > today) continue;
@@ -2157,11 +2181,11 @@ function achievementsAll(now = Date.now()) {
       // team goals: the team reached its month target (and went far beyond it) in a month this person helped
       for (const a of as) {
         const pr = projectById(a.projectId); if (!pr || pr.billing === 'hour') continue;
-        for (let mo = from.slice(0, 7); mo <= curMonth; mo = nextMonth(mo)) {
+        for (let mo = monthOf(from); mo <= curMonth; mo = nextMonth(mo)) {
           const members = projectMembers(pr.id); let teamDone = 0, mine = 0, minT = 0;
           for (const m of members) {
             const ma = m.projects.find((x) => x.projectId === pr.id); minT += monthlyTargetFor(m, ma, mo);
-            for (let i = 1; i <= daysInMonth(mo); i++) { const v = doneFor(m.username, pr.id, `${mo}-${pad(i)}`) || 0; teamDone += v; if (m.username === u.username) mine += v; }
+            for (let i = 1; i <= daysInMonth(mo); i++) { const v = doneFor(m.username, pr.id, mDay(mo, i)) || 0; teamDone += v; if (m.username === u.username) mine += v; }
           }
           if (u.username === adminAs) mine += adminMonthDone(pr.id, mo);
           if (pr.includeAdmin) teamDone += adminMonthDone(pr.id, mo);
@@ -2384,7 +2408,7 @@ function capacityFor(u, month, now) {
   let days = 0, shiftH = 0, hours = 0, done = 0, target = 0;
   const as = userAssignments(u);
   for (let i = 1; i <= dim; i++) {
-    const d = `${month}-${pad(i)}`;
+    const d = mDay(month, i);
     if (d >= today) break; // only finished days
     if (d < (db.settings.startDate || '')) continue;
     const working = as.filter((a) => worksOnProject(u, a, d));
@@ -2409,7 +2433,7 @@ function capacityFor(u, month, now) {
 function memberValues(month, now) {
   const adminAs = adminProfileUser();
   const today = todayStr(now), dim = daysInMonth(month);
-  const daysSoFar = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : month < today.slice(0, 7) ? dim : 0;
+  const daysSoFar = month === monthOf(today) ? dayNum(month, today) : month < monthOf(today) ? dim : 0;
   const frac = daysSoFar / dim;
   const rows = db.users.filter((u) => u.role === 'user' && u.active !== false).map((u) => {
     const projects = [];
@@ -2429,8 +2453,8 @@ function memberValues(month, now) {
     // current month: compare with the salary earned SO FAR (days passed), not the whole month
     // someone who joined this month: earned so far = days since their start ÷ days from start to month end
     let f = frac;
-    if (u.startDate && u.startDate.slice(0, 7) === month) { const sd = Number(u.startDate.slice(8, 10)), span = dim - sd + 1; f = Math.max(0, Math.min(1, (daysSoFar - sd + 1) / span)); }
-    else if (u.startDate && u.startDate.slice(0, 7) > month) f = 0;
+    if (u.startDate && monthOf(u.startDate) === month) { const sd = dayNum(month, u.startDate), span = dim - sd + 1; f = Math.max(0, Math.min(1, (daysSoFar - sd + 1) / span)); }
+    else if (u.startDate && monthOf(u.startDate) > month) f = 0;
     if (u.hourly?.hoursPerMonth && !noRules(u)) f = 1; // paid by the hour: the pay already counts only the hours worked so far
     const salary = r2(fullSalary * f);
     return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
@@ -2474,7 +2498,7 @@ function lateInsights(month, now) {
       bucket.came++; if (d.lateMinutes) bucket.late++;
     }
     // first half vs second half of the month
-    const half = (a, b) => { const ds = came.filter((d) => +d.date.slice(8) >= a && +d.date.slice(8) <= b); return { came: ds.length, late: ds.filter((d) => d.lateMinutes).length, minutes: ds.reduce((x, d) => x + d.lateMinutes, 0) }; };
+    const half = (a, b) => { const ds = came.filter((d) => dayNum(month, d.date) >= a && dayNum(month, d.date) <= b); return { came: ds.length, late: ds.filter((d) => d.lateMinutes).length, minutes: ds.reduce((x, d) => x + d.lateMinutes, 0) }; };
     // the longest run of late days in a row (days they came)
     let run = 0, best = 0; for (const d of came) { run = d.lateMinutes ? run + 1 : 0; best = Math.max(best, run); }
     const early = came.filter((d) => d.earlyMinutes > 0);
@@ -2489,7 +2513,7 @@ function lateInsights(month, now) {
     const starts = Object.values(byStart).filter((b) => b.came >= 2);
     if (starts.length > 1) { const st = starts.sort((a, b) => b.late / b.came - a.late / a.came)[0]; if (st.late / st.came >= 0.6) tips.push({ k: 'start', t: `Late most when the shift starts at ${st.start} (${st.late} of ${st.came}).`, fix: `That start time may not suit them – see if ${st.start} can move 15–30 min, or remind earlier on those days.` }); }
     if (afterOff.came >= 2 && afterOff.late / afterOff.came >= 0.6 && afterOff.late / afterOff.came > (normal.came ? normal.late / normal.came : 0) + 0.25) tips.push({ k: 'afteroff', t: `Late after days off (${afterOff.late} of ${afterOff.came}).`, fix: 'Send a reminder the evening before the first day back.' });
-    const h1 = half(1, 15), h2 = half(16, 31);
+    const h1 = half(1, 15), h2 = half(16, 99);
     if (h1.came >= 3 && h2.came >= 3 && h2.late / h2.came > h1.late / h1.came + 0.3) tips.push({ k: 'trend', t: `Getting later through the month (first half ${h1.late}/${h1.came}, second half ${h2.late}/${h2.came}).`, fix: 'Talk now, before it becomes the normal. A mid-month check-in helps.' });
     if (best >= 4) tips.push({ k: 'run', t: `${best} late days in a row at one point.`, fix: 'A run like this usually has one cause (schedule change, home issue). Ask directly.' });
     if (lates.length > s.lateLimit) tips.push({ k: 'limit', t: `Crossed the ${s.lateLimit}-late limit – ${r.totals.lateHours ? `${r.totals.lateHours} late(s) cut 1 hour each` : ''}${r.totals.lateHours && r.totals.lateHalfDays ? ', ' : ''}${r.totals.lateHalfDays ? `${r.totals.lateHalfDays} counted as half days` : ''}.`, fix: 'Make sure they can see their late count on the Today screen early in the month.' });
@@ -2513,12 +2537,12 @@ function markupsForecast(month, now) {
   const pr = projectById('markups') || db.projects.find((x) => /markup/i.test(x.name));
   if (!pr) return null;
   const today = todayStr(now), dim = daysInMonth(month);
-  const lastDay = today.slice(0, 7) === month ? Number(today.slice(8, 10)) : today.slice(0, 7) > month ? dim : 0;
+  const lastDay = monthOf(today) === month ? dayNum(month, today) : monthOf(today) > month ? dim : 0;
   const people = projectMembers(pr.id).map((u) => {
     const a = u.projects.find((x) => x.projectId === pr.id);
     let done = 0, wdDone = 0, wdLeft = 0, doneToday = 0;
     for (let i = 1; i <= dim; i++) {
-      const d = `${month}-${pad(i)}`, v = doneFor(u.username, pr.id, d) || 0;
+      const d = mDay(month, i), v = doneFor(u.username, pr.id, d) || 0;
       const works = worksOnProject(u, a, d) && !onApprovedLeave(u, d);
       if (i < lastDay) { done += v; if (works) wdDone++; }
       else if (i === lastDay) { done += v; doneToday = v; if (works && v > 0) wdDone++; else if (works) wdLeft++; }
@@ -2532,7 +2556,7 @@ function markupsForecast(month, now) {
   if (pr.includeAdmin) {
     let done = 0, days = 0, left = 0;
     for (let i = 1; i <= dim; i++) {
-      const d = `${month}-${pad(i)}`, v = adminDone(pr.id, d) || 0, teamWorks = people.length && projectMembers(pr.id).some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), d));
+      const d = mDay(month, i), v = adminDone(pr.id, d) || 0, teamWorks = people.length && projectMembers(pr.id).some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), d));
       if (i <= lastDay) { done += v; if (teamWorks && (i < lastDay || v > 0)) days++; else if (teamWorks && i === lastDay) left++; } else if (teamWorks) left++;
     }
     admin = { done, projected: Math.round(done + (days ? done / days : 0) * left) };
@@ -2573,7 +2597,7 @@ function projectValues(month, now, noGoal) {
 function projectTargets(pv, monthlyGoal) {
   const g = db.profitGoal || {}, T = g.targets; if (!T) return null;
   const month = pv.month;
-  const people = db.users.filter((u) => (u.role === 'user' || u.role === 'admin') && u.active !== false && !(u.startDate && u.startDate.slice(0, 7) > month));
+  const people = db.users.filter((u) => (u.role === 'user' || u.role === 'admin') && u.active !== false && !(u.startDate && monthOf(u.startDate) > month));
   const salaries = r2(people.reduce((a, u) => a + (Number(salaryFor(u, month)) || 0), 0));
   const expenses = r2((db.recurring || []).filter((t) => (!t.startMonth || t.startMonth <= month) && (!t.endMonth || t.endMonth >= month)).reduce((a, t) => a + (Number(t.amount) || 0), 0));
   const cost = r2(salaries + expenses), room = r2(cost * (Number(g.roomPct) || 0) / 100);
@@ -2669,7 +2693,7 @@ function profitGoal(pv, now) {
       .map((y) => ({ name: y.name, spare: x.perHour ? y.c.spareHoursPerDay : y.c.spareMarkupsPerDay })).filter((y) => y.spare > 0).sort((a, b) => b.spare - a.spare);
   }
   // goal year: 12 months from the owner's start month (default: the month it was first used)
-  const start = db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
+  const start = db.profitGoal?.startMonth || monthOf(todayStr(now));
   const addM = (mo, n) => { const [yy, mm] = mo.split('-').map(Number); const t = yy * 12 + (mm - 1) + n; return `${Math.floor(t / 12)}-${pad((t % 12) + 1)}`; };
   const yearEnd = addM(start, 11);
   let yearSoFar = 0, monthsDone = 0;
@@ -3016,7 +3040,7 @@ async function api(req, res, url, body) {
 
   if (p === '/api/me' && m === 'GET') {
     return send(res, 200, {
-      user: publicUser(me), today: todayStr(now), serverTime: now,
+      user: publicUser(me), today: todayStr(now), month: monthOf(todayStr(now)), monthStart: monthStart(monthOf(todayStr(now))), serverTime: now,
       perms: me.role === 'owner' ? ADMIN_PERM_DEFAULTS : me.role === 'admin' ? db.settings.adminPerms : undefined,
       settings: { companyName: db.settings.companyName, timezone: db.settings.timezone, startDate: db.settings.startDate, paidLeavesPerMonth: db.settings.paidLeavesPerMonth, lateLimit: db.settings.lateLimit, graceMinutes: db.settings.graceMinutes, hourlyReminder: db.settings.hourlyReminder, alertAfterMinutes: db.settings.alertAfterMinutes },
     });
@@ -3464,7 +3488,7 @@ async function api(req, res, url, body) {
   if (p === '/api/chart' && m === 'GET') {
     const mine = isManager(me) ? db.projects : db.projects.filter((x) => (me.projects || []).some((a) => a.projectId === x.id));
     const pr = mine.find((x) => x.id === url.searchParams.get('projectId')) || mine.find((x) => x.active) || mine[0];
-    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    const month = url.searchParams.get('month') || monthOf(todayStr(now));
     if (!isMonth(month)) bad('Bad month');
     if (!pr) return send(res, 200, { projects: [], project: null });
     return send(res, 200, { projects: mine.map((x) => ({ id: x.id, name: x.name })), ...projectChart(pr, month, now, isManager(me)) });
@@ -3507,7 +3531,7 @@ async function api(req, res, url, body) {
       return send(res, 200, { ok: true, date: open.date, out: now, autoHours: auto });
     }
     if (p === '/api/user/month' && m === 'GET') {
-      const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+      const month = url.searchParams.get('month') || monthOf(todayStr(now));
       if (!isMonth(month)) bad('Bad month');
       const r = computeMonth(me, month, now);
       // Staff see counts, not salary figures.
@@ -3561,7 +3585,7 @@ async function api(req, res, url, body) {
       db.leaves.push(leave);
       pushLater(adminNames(), { title: `Leave request: ${me.name}`, body: `${date} – ${reason}`, tag: `leave-${leave.id}`, url: '/' });
       await saveDb();
-      const usedOrPending = db.leaves.filter((l) => l.username === me.username && l.date.startsWith(date.slice(0, 7)) && l.status !== 'rejected').length;
+      const usedOrPending = db.leaves.filter((l) => l.username === me.username && monthOf(l.date) === monthOf(date) && l.status !== 'rejected').length;
       return send(res, 200, { leave, overQuota: usedOrPending > db.settings.paidLeavesPerMonth });
     }
     const cancel = p.match(/^\/api\/user\/leaves\/([a-f0-9]+)$/);
@@ -3580,7 +3604,7 @@ async function api(req, res, url, body) {
   if (p === '/api/expenses' || p.startsWith('/api/expenses/') || p.startsWith('/api/recurring/')) {
     const owner = me.role === 'owner';
     if (!owner && !(me.role === 'admin' && db.settings.adminPerms.expenses)) throw new HttpError(403, 'The owner has not allowed you to manage office expenses');
-    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    const month = url.searchParams.get('month') || monthOf(todayStr(now));
     if (!isMonth(month)) bad('Bad month');
     const clean = (b, e = {}) => {
       const name = String(b.name ?? e.name ?? '').trim().slice(0, 60); if (!name) bad('Enter a name for the expense');
@@ -3664,7 +3688,7 @@ async function api(req, res, url, body) {
   /* ---------------- owner routes (Sidd) ---------------- */
   if (p.startsWith('/api/owner/')) {
     if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
-    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    const month = url.searchParams.get('month') || monthOf(todayStr(now));
     if (!isMonth(month)) bad('Bad month');
     if (p === '/api/owner/perms' && m === 'GET') return send(res, 200, { perms: db.settings.adminPerms, labels: ADMIN_PERMS, admins: db.users.filter((u) => u.role === 'admin').map(publicUser) });
     if (p === '/api/owner/perms' && m === 'PUT') {
@@ -3689,7 +3713,7 @@ async function api(req, res, url, body) {
     if (p === '/api/owner/member-value' && m === 'GET') {
       autoFillHours(now);
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
-      const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+      const month = url.searchParams.get('month') || monthOf(todayStr(now));
       if (!isMonth(month)) bad('Bad month');
       const { rows, daysSoFar, dim } = memberValues(month, now);
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
@@ -3698,12 +3722,12 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/owner/markups-forecast' && m === 'GET') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
-      const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayStr(now).slice(0, 7);
+      const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : monthOf(todayStr(now));
       return send(res, 200, markupsForecast(month, now));
     }
     if (p === '/api/owner/late-insights' && m === 'GET') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
-      const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayStr(now).slice(0, 7);
+      const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : monthOf(todayStr(now));
       return send(res, 200, lateInsights(month, now));
     }
     if (p === '/api/owner/markups-bonus' && m === 'PUT') {
@@ -3724,19 +3748,19 @@ async function api(req, res, url, body) {
       const n = (v, label) => { const x = Number(String(v ?? '').replace(/[, ]/g, '')); if (!(x >= 0) || x > 1e11) bad(`Bad ${label}`); return Math.round(x); };
       const caps = {};
       for (const [k, v] of Object.entries(body.caps || {})) { if (v === '' || v == null) continue; const c = Number(v); if (!projectById(k) || !(c > 0) || c > 1e6) bad('Bad work limit'); caps[k] = c; }
-      const startMonth = /^\d{4}-\d{2}$/.test(String(body.startMonth || '')) ? body.startMonth : db.profitGoal?.startMonth || todayStr(now).slice(0, 7);
+      const startMonth = /^\d{4}-\d{2}$/.test(String(body.startMonth || '')) ? body.startMonth : db.profitGoal?.startMonth || monthOf(todayStr(now));
       const flex = {}; for (const [k, v] of Object.entries(body.flex || {})) if (v && projectById(k)) flex[k] = true;
       const daily = {}; for (const [k, v] of Object.entries(body.daily || {})) { if (v === '' || v == null) continue; const d = Number(v); if (!projectById(k) || !(d > 0) || d > 1e5) bad('Bad daily maximum'); daily[k] = d; }
       db.profitGoal = { monthly: n(body.monthly, 'monthly goal'), yearly: n(body.yearly, 'yearly goal'), startMonth, caps, flex, daily };
       await saveDb(); return send(res, 200, db.profitGoal);
     }
     if (p === '/api/owner/project-value' && m === 'GET' && !db.profitGoal?.startMonth) {
-      db.profitGoal = { monthly: 1000000, yearly: 10000000, caps: { rosor: 140 }, ...(db.profitGoal || {}), startMonth: todayStr(now).slice(0, 7) }; await saveDb();
+      db.profitGoal = { monthly: 1000000, yearly: 10000000, caps: { rosor: 140 }, ...(db.profitGoal || {}), startMonth: monthOf(todayStr(now)) }; await saveDb();
     }
     if (p === '/api/owner/project-value' && m === 'GET') {
       autoFillHours(now);
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
-      const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+      const month = url.searchParams.get('month') || monthOf(todayStr(now));
       if (!isMonth(month)) bad('Bad month');
       return send(res, 200, projectValues(month, now));
     }
@@ -3898,7 +3922,7 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/owner/profit-history' && m === 'GET') {
       // income, costs and profit per month for a range (owner reports)
-      const from = url.searchParams.get('from'), to = url.searchParams.get('to') || todayStr(now).slice(0, 7);
+      const from = url.searchParams.get('from'), to = url.searchParams.get('to') || monthOf(todayStr(now));
       if (!isMonth(from) || !isMonth(to) || from > to) bad('Bad range');
       const first = firstDataMonth();
       const months = monthsBetween(from < first && to >= first ? first : from, to); // nothing before the app's first month
@@ -4004,7 +4028,7 @@ async function api(req, res, url, body) {
   /* ---------------- admin routes ---------------- */
   if (p.startsWith('/api/admin/')) {
     if (!isManager(me)) throw new HttpError(403, 'Admin only');
-    const month = url.searchParams.get('month') || todayStr(now).slice(0, 7);
+    const month = url.searchParams.get('month') || monthOf(todayStr(now));
     if (!isMonth(month)) bad('Bad month');
 
     // The owner decides what the admin may do.
@@ -4056,7 +4080,7 @@ async function api(req, res, url, body) {
       const cur0 = db.slips[k] || {};
       const next = { ...cur0 };
       if (body.waiveAll !== undefined) next.waiveAll = !!body.waiveAll;
-      if (body.waived !== undefined) { if (!Array.isArray(body.waived) || body.waived.some((d) => !isDate(d) || !d.startsWith(body.month))) bad('Bad days'); next.waived = [...new Set(body.waived)].sort(); }
+      if (body.waived !== undefined) { if (!Array.isArray(body.waived) || body.waived.some((d) => !isDate(d) || monthOf(d) !== body.month)) bad('Bad days'); next.waived = [...new Set(body.waived)].sort(); }
       if (body.bonus !== undefined) { const b = Number(String(body.bonus).replace(/[, ]/g, '')) || 0; if (!(b >= 0 && b <= 1e7)) bad('Bad bonus'); next.bonus = r2(b); }
       if (body.bonusNote !== undefined) next.bonusNote = String(body.bonusNote).trim().slice(0, 120);
       if (body.note !== undefined) next.note = String(body.note).trim().slice(0, 300);
@@ -4166,7 +4190,7 @@ async function api(req, res, url, body) {
     if (p === '/api/admin/leaves' && m === 'GET') {
       return send(res, 200, db.leaves.slice().sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || b.createdAt - a.createdAt).map((l) => {
         const u = findUser(l.username);
-        const r = u ? computeMonth(u, l.date.slice(0, 7), now) : null;
+        const r = u ? computeMonth(u, monthOf(l.date), now) : null;
         return { ...l, name: u?.name || l.name, paidLeavesUsed: r?.totals.paidLeaves ?? 0 };
       }));
     }
@@ -4234,7 +4258,7 @@ async function api(req, res, url, body) {
       autoFillHours(now);
       const date = url.searchParams.get('date') || todayStr(now);
       if (!isDate(date)) bad('Bad date');
-      const mo = date.slice(0, 7);
+      const mo = monthOf(date);
       const projects = db.projects.filter((pr) => pr.active).map((pr) => {
         const members = projectMembers(pr.id).map((u) => {
           const a = u.projects.find((x) => x.projectId === pr.id);
@@ -4547,7 +4571,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
