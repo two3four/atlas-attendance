@@ -611,22 +611,22 @@ const bindVbTabs = (box) => box.querySelectorAll('[data-vbtab]').forEach((b) => 
 /** Each project: what it earns vs the salaries of the staff on it (salary shared by the value each person made there). */
 async function projectValueBoard(box) {
   const r = await api('/api/owner/project-value?month=' + S.month);
-  const net = r.totalIncome - r.totalSalary;
+  const net = r.totalIncome - r.totalSalaryFull;
   const qtyTxt = (w) => w.map((x) => `${x.perHour ? fmtHM(x.qty) + ' h' : num(x.qty) + ' ' + esc(x.unit)}${x.note ? ` (${esc(x.note)})` : ''}`).join(' + ');
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
-    <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = salaries of the people on it${r.daysSoFar < r.daysInMonth ? ` earned so far (${r.daysSoFar} of ${r.daysInMonth} days)` : ''}, each person's salary shared between their projects by the work they did. Admin markups count as Raheel's.</div>
+    <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = the full monthly salary of the people on it (someone on one project: their whole salary; on several: split by the work they did, or equally). Profit can show minus early in the month until the work comes in. Admin markups count as Raheel's.</div>
     ${daySliderHTML(r)}
     ${goalCardHTML(r)}
     <div id="mkBonus"></div>
     <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money" data-sl="ti">${money(r.totalIncome)}</div><div class="l">Project income</div></div>
-      <div class="stat"><div class="v money" data-sl="ts">${money(r.totalSalary)}</div><div class="l">Staff cost</div></div>
+      <div class="stat"><div class="v money" data-sl="ts">${money(r.totalSalaryFull)}</div><div class="l">Staff cost (full month)</div></div>
       <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v money" data-sl="tn">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from projects</div></div></div>
     ${r.projects.map((p) => `<div class="pv-card">
-      <div class="row between"><b style="font-size:1.05rem">${esc(p.name)} <span class="pill off">${p.billing === 'hour' ? 'per hour' : 'per markup'}</span></b><span class="v-profit ${p.profit >= 0 ? 'ok-t' : 'bad-t'}" data-slp="${esc(p.id)}">${p.profit < 0 ? '−' : '+'}${money(Math.abs(p.profit))}</span></div>
-      <div class="pv-nums"><span>Income <b data-sli="${esc(p.id)}">${money(p.income)}</b></span><span>Staff cost <b data-sls="${esc(p.id)}">${money(p.salary)}</b></span></div>
+      <div class="row between"><b style="font-size:1.05rem">${esc(p.name)} <span class="pill off">${p.billing === 'hour' ? 'per hour' : 'per markup'}</span></b><span class="v-profit ${p.profitFull >= 0 ? 'ok-t' : 'bad-t'}" data-slp="${esc(p.id)}">${p.profitFull < 0 ? '−' : '+'}${money(Math.abs(p.profitFull))}</span></div>
+      <div class="pv-nums"><span>Income <b data-sli="${esc(p.id)}">${money(p.income)}</b></span><span>Staff cost <b data-sls="${esc(p.id)}">${money(p.salaryFull)}</b></span></div>
       ${p.fixed ? `<div class="small ${p.fixedReceived ? 'ok-t' : 'warn-t'}">Fixed ${money(p.fixed)} ${p.fixedReceived ? 'received ✓ (in income)' : 'not received yet (not in income)'}</div>` : ''}
-      <div class="vbar"><i style="width:${p.income + p.salary ? Math.max(0, Math.min(100, (p.income / Math.max(p.income, p.salary)) * 100)) : 0}%"></i></div>
-      ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salary)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
+      <div class="vbar"><i style="width:${p.income + p.salaryFull ? Math.max(0, Math.min(100, (p.income / Math.max(p.income, p.salaryFull)) * 100)) : 0}%"></i></div>
+      ${p.people.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Work</th><th>Salary share</th></tr></thead><tbody>${p.people.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.work.length ? qtyTxt(x.work) : '<span class="muted">—</span>'}</td><td>${money(x.salaryFull)}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">Nobody worked on it this month.</div>'}
     </div>`).join('') || '<p class="muted">No project income or work this month.</p>'}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
   markupsBonusCard(box.querySelector('#mkBonus'));
@@ -637,7 +637,7 @@ async function projectValueBoard(box) {
       let work = (p.income - fixedIn) * k.work;
       const gp = r.goal?.projects?.find((y) => y.id === p.id);
       if (gp?.cap != null && gp.rate) work = Math.min(work, gp.cap * gp.rate); // can't go past the work available (e.g. Rosor 140 h)
-      const inc = work + fixedIn, sal = (r.daysSoFar ? p.salary * r.daysInMonth / r.daysSoFar : p.salary) * k.sal;
+      const inc = work + fixedIn, sal = p.salaryFull;
       ti += inc; ts += sal;
       setTxt(box, `[data-sli="${CSS.escape(p.id)}"]`, money(inc)); setTxt(box, `[data-sls="${CSS.escape(p.id)}"]`, money(sal));
       setProfit(box.querySelector(`[data-slp="${CSS.escape(p.id)}"]`), inc - sal, true);

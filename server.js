@@ -2469,7 +2469,7 @@ function memberValues(month, now) {
     else if (u.startDate && monthOf(u.startDate) > month) f = 0;
     if (u.hourly?.hoursPerMonth && !noRules(u)) f = 1; // paid by the hour: the pay already counts only the hours worked so far
     const salary = r2(fullSalary * f);
-    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
+    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary: f > 0 || !u.startDate || monthOf(u.startDate) <= month ? fullSalary : 0, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
   }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
   return { rows, daysSoFar, dim, frac };
 }
@@ -2581,7 +2581,7 @@ function markupsForecast(month, now) {
 }
 function projectValues(month, now, noGoal) {
   const { rows, daysSoFar, dim } = memberValues(month, now);
-  const per = new Map(db.projects.filter((pr) => pr.active !== false).map((pr) => [pr.id, { id: pr.id, name: pr.name, billing: pr.billing || 'unit', people: [], salary: 0, workValue: 0 }]));
+  const per = new Map(db.projects.filter((pr) => pr.active !== false).map((pr) => [pr.id, { id: pr.id, name: pr.name, billing: pr.billing || 'unit', people: [], salary: 0, salaryFull: 0, workValue: 0 }]));
   for (const r of rows) {
     const assigned = userAssignments(findUser(r.username)).map((a) => a.projectId);
     const byProj = {}; for (const x of r.projects) byProj[x.id] = (byProj[x.id] || 0) + x.value;
@@ -2589,18 +2589,18 @@ function projectValues(month, now, noGoal) {
     for (const id of ids) {
       const p0 = per.get(id); if (!p0) continue;
       const share = r.value > 0 ? (byProj[id] || 0) / r.value : 1 / ids.length;
-      const sal = r2(r.salary * share), val = r2(byProj[id] || 0);
+      const sal = r2(r.salary * share), salFull = r2(r.fullSalary * share), val = r2(byProj[id] || 0);
       const work = r.projects.filter((x) => x.id === id);
-      p0.people.push({ username: r.username, name: r.name, photoAt: r.photoAt, value: val, salary: sal, work: work.map((x) => ({ qty: x.qty, unit: x.unit, perHour: x.perHour, note: x.note || null })) });
-      p0.salary = r2(p0.salary + sal); p0.workValue = r2(p0.workValue + val);
+      p0.people.push({ username: r.username, name: r.name, photoAt: r.photoAt, value: val, salary: sal, salaryFull: salFull, work: work.map((x) => ({ qty: x.qty, unit: x.unit, perHour: x.perHour, note: x.note || null })) });
+      p0.salary = r2(p0.salary + sal); p0.salaryFull = r2(p0.salaryFull + salFull); p0.workValue = r2(p0.workValue + val);
     }
   }
   const list = [...per.values()].map((p0) => {
     const rev = projectRevenue(projectById(p0.id), month);
     const income = rev.revenue; // real income: work x client rate + fixed amount once received
-    return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), people: p0.people.sort((a, b) => b.value - a.value) };
+    return { ...p0, income, expected: rev.expected, fixed: rev.fixed, fixedReceived: rev.fixedReceived, profit: r2(income - p0.salary), profitFull: r2(income - p0.salaryFull), people: p0.people.sort((a, b) => b.value - a.value) };
   }).filter((x) => x.people.length || x.income).sort((a, b) => b.profit - a.profit);
-  const out = { month, daysSoFar, daysInMonth: dim, capacityRows: rows.map((r) => ({ username: r.username, capacity: r.capacity })), projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
+  const out = { month, daysSoFar, daysInMonth: dim, capacityRows: rows.map((r) => ({ username: r.username, capacity: r.capacity })), projects: list, totalIncome: r2(list.reduce((a, x) => a + x.income, 0)), totalSalaryFull: r2(list.reduce((a, x) => a + x.salaryFull, 0)), totalSalary: r2(list.reduce((a, x) => a + x.salary, 0)) };
   if (!noGoal) { out.goal = profitGoal(out, now); try { out.goal.advice = adviser(out, out.goal, now); } catch (e) { console.error("adviser:", e.message); } }
   return out;
 }
