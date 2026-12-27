@@ -718,6 +718,28 @@ async function moveDbStep(res, body) {
   throw new HttpError(400, 'Bad step');
 }
 /** Serverless: run fn with a fresh copy of the data; writes are locked + transactional. */
+/** Built-in timer: the database itself (Supabase pg_cron + pg_net) opens /api/cron every 5 minutes –
+ *  no outside service needed. Set up automatically; re-done if the address or key changes. */
+async function setupDbTimer(host, now = Date.now()) {
+  if (!SERVERLESS || !db.cronKey || !host || /localhost|127\.0\.0\.1/.test(host)) return null;
+  const sig = crypto.createHash('sha256').update(`${host}|${db.cronKey}`).digest('hex').slice(0, 16);
+  const t = db.dbTimer;
+  if (t && t.sig === sig && (t.ok || now - t.at < 6 * 3600e3)) return t; // done, or tried recently
+  const url = `https://${host}/api/cron?key=${db.cronKey}`;
+  const c = await getPool().connect();
+  try {
+    await c.query('CREATE EXTENSION IF NOT EXISTS pg_cron');
+    await c.query('CREATE EXTENSION IF NOT EXISTS pg_net');
+    await c.query("SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = 'atlas-timer'");
+    const cmd = `SELECT net.http_get(url := '${url.replace(/'/g, "''")}', timeout_milliseconds := 60000)`;
+    await c.query("SELECT cron.schedule('atlas-timer', '*/5 * * * *', $1)", [cmd]);
+    db.dbTimer = { ok: true, sig, at: now, host };
+  } catch (e) {
+    db.dbTimer = { ok: false, sig, at: now, host, error: String(e.message || e).slice(0, 200) };
+    console.error('db timer:', e.message);
+  } finally { c.release(); }
+  return db.dbTimer;
+}
 async function withDb(write, fn, blockWhileMoving = false) {
   if (!DATABASE_URL) throw new Error('DATABASE_URL is not set. Connect a Postgres database (e.g. Neon) to this project.');
   const pool = getPool();
@@ -3260,6 +3282,8 @@ async function api(req, res, url, body) {
   const me = currentUser(req);
   if (!me) throw new HttpError(401, 'Please log in');
   if (req.headers['x-app-bg'] !== '1') presence.seen(me.username, now).catch(() => {}); // "last seen" (only while the app is open on screen)
+  // set up the built-in 5-minute timer once (on any saved request) – replaces the outside cron service
+  if (SERVERLESS && m !== 'GET') await setupDbTimer(req.headers['x-forwarded-host'] || req.headers.host, now).catch((e) => console.error('db timer:', e.message));
 
   if (p === '/api/push/key' && m === 'POST') {
     const v = pushSetup();
@@ -4726,7 +4750,7 @@ async function api(req, res, url, body) {
       const devices = {};
       for (const x of db.pushSubs) devices[x.username] = (devices[x.username] || 0) + 1;
       return send(res, 200, {
-        cronUrl: `${proto}://${host}/api/cron?key=${db.cronKey}`, lastCronRun: db.lastCronRun || null,
+        cronUrl: `${proto}://${host}/api/cron?key=${db.cronKey}`, lastCronRun: db.lastCronRun || null, dbTimer: db.dbTimer ? { ok: db.dbTimer.ok, at: db.dbTimer.at, error: db.dbTimer.error || null } : null,
         people: db.users.filter((u) => me.role === 'owner' || u.role !== 'owner').map((u) => ({ username: u.username, name: u.name, role: u.role, devices: devices[u.username] || 0 })),
       });
     }

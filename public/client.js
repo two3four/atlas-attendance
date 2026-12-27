@@ -3340,7 +3340,8 @@ async function adminSettings(v) {
         <span class="row" style="gap:.4rem">${p.devices ? `<span class="pill present">${p.devices} device${p.devices > 1 ? 's' : ''}</span><button class="ghost sm" data-test="${esc(p.username)}">Test</button>` : '<span class="pill absent">not on</span>'}</span></li>`).join('')}</ul>
       <h3 style="margin-top:1rem">Timer (needed for shift reminders)</h3>
       <div class="notice ${ranAgo !== null && ranAgo < 15 ? 'ok' : 'warn'}">${ranAgo === null ? 'The timer has <b>never run</b> yet — set it up below.' : ranAgo < 15 ? `✅ Timer last ran ${ranAgo} min ago.` : `⚠ Timer last ran ${ranAgo} min ago — check it is still on.`}</div>
-      <p class="small">Leave requests, approvals and count updates are sent instantly. Shift reminders need a free timer to open this link every 5 minutes:</p>
+      ${pi.dbTimer ? `<div class="notice ${pi.dbTimer.ok ? 'ok' : 'warn'} small">${pi.dbTimer.ok ? '✅ Built-in timer is set up in the database (Supabase) – it opens the app every 5 minutes by itself. No outside cron service needed.' : `⚠ Built-in timer could not be set up: ${esc(pi.dbTimer.error || '')}. Use an outside timer below instead.`}</div>` : ''}
+      <p class="small">Leave requests, approvals and count updates are sent instantly. Shift reminders need a timer to open this link every 5 minutes (only needed if the built-in timer above is not working):</p>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="cronUrl" readonly value="${esc(pi.cronUrl)}" style="font-size:.8rem"><button class="secondary sm" id="copyCron">Copy</button></div>
       <ol class="small" style="padding-left:1.2rem">
         <li>Open <b>cron-job.org</b> and create a free account.</li>
