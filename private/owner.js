@@ -535,21 +535,27 @@ async function valueBoard(box) {
   if (S.vbTab === 'projects') return projectValueBoard(box);
   const r = await api('/api/owner/member-value?month=' + S.month);
   const max = Math.max(1, ...r.rows.map((x) => Math.abs(x.value)));
-  const net = r.totalValue - r.totalSalary;
+  // ROI: work value vs the full monthly salary (without deductions)
+  const roi = (v, sal) => (sal > 0 ? (v - sal) / sal : null);
+  const roiTxt = (v, sal) => { const k = roi(v, sal); return k == null ? '—' : `${k >= 0 ? '+' : '−'}${Math.abs(Math.round(k * 100)).toLocaleString()}%`; };
+  const perRs = (v, sal) => (sal > 0 ? `Rs ${(v / sal).toFixed(1)} per Rs 1` : '');
+  r.rows.sort((a, b) => (roi(b.value, b.fullSalary) ?? -1e9) - (roi(a.value, a.fullSalary) ?? -1e9));
+  const totSal = r.rows.reduce((a, x) => a + (x.fullSalary || 0), 0);
+  const net = r.totalValue - totSal;
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
-    <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Value = each person's work × the project's rate (markups × Rs per markup, hours × Rs per hour). Profit = value − their salary${r.daysSoFar < r.daysInMonth ? ` <b>earned so far (${r.daysSoFar} of ${r.daysInMonth} days)</b>` : ' for the month'}.</div>
+    <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Value = each person's work × the project's rate (markups × Rs per markup, hours × Rs per hour). <b>ROI</b> = (value − salary) ÷ salary, using the full monthly salary without deductions. Ranked by ROI.${r.daysSoFar < r.daysInMonth ? ` Month not over (${r.daysSoFar} of ${r.daysInMonth} days) – value still growing.` : ''}</div>
     ${daySliderHTML(r)}
     <div class="stats" style="margin-bottom:.6rem"><div class="stat ok"><div class="v money" data-sl="tv">${money(r.totalValue)}</div><div class="l">Work value</div></div>
-      <div class="stat"><div class="v money" data-sl="ts">${money(r.totalSalary)}</div><div class="l">Salaries${r.daysSoFar < r.daysInMonth ? ' so far' : ''}</div></div>
-      <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v money" data-sl="tn">${net < 0 ? '−' : ''}${money(Math.abs(net))}</div><div class="l">Profit from staff</div></div></div>
+      <div class="stat"><div class="v money" data-sl="ts">${money(totSal)}</div><div class="l">Salaries (month)</div></div>
+      <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v" data-sl="troi">${roiTxt(r.totalValue, totSal)}</div><div class="l">Team ROI · ${perRs(r.totalValue, totSal)}</div></div></div>
     ${r.noRate.length ? `<div class="notice warn small">No rate set for: <b>${esc(r.noRate.join(', '))}</b> — their work counts as Rs 0. Set rates in Owner → 🧮 Income &amp; calculator.</div>` : ''}
     ${teamCapHTML(r.rows)}
     <ul class="vboard">${r.rows.map((x, i) => `<li>
       <div class="row between"><span class="row" style="gap:.55rem;flex-wrap:nowrap;min-width:0">${['🥇', '🥈', '🥉'][i] || `<span class="vrank">${i + 1}</span>`}${userDp(x, 36)}<b>${esc(x.name)}</b></span>
-        <span class="v-profit ${x.profit >= 0 ? 'ok-t' : 'bad-t'}" data-slp="${esc(x.username)}">${x.profit < 0 ? '−' : '+'}${money(Math.abs(x.profit))}</span></div>
+        <span class="v-profit ${x.value >= x.fullSalary ? 'ok-t' : 'bad-t'}" style="text-align:right"><span data-slr="${esc(x.username)}">${roiTxt(x.value, x.fullSalary)}</span><br><span class="small muted" data-slk="${esc(x.username)}">${perRs(x.value, x.fullSalary)}</span></span></div>
       <div class="vbar"><i style="width:${Math.max(0, (x.value / max) * 100)}%"></i></div>
       <div class="small">${x.projects.length ? x.projects.map((p) => `${esc(p.name)}${p.note ? ` (${esc(p.note)})` : ''}: ${p.perHour ? fmtHM(p.qty) + ' h' : num(p.qty) + ' ' + esc(p.unit)} × ${money(p.rate)} = <b>${money(p.value)}</b>`).join('<br>') : '<span class="muted">No work this month</span>'}</div>
-      <div class="small muted">Value <b data-slv="${esc(x.username)}">${money(x.value)}</b> − salary <span data-sls="${esc(x.username)}">${money(x.salary)}</span>${x.salary !== x.fullSalary ? ` <span class="small">(${money(x.fullSalary)} for the month)</span>` : ''}</div>
+      <div class="small muted">Value <b data-slv="${esc(x.username)}">${money(x.value)}</b> − salary ${money(x.fullSalary)} = <b data-slp="${esc(x.username)}">${x.value - x.fullSalary < 0 ? '−' : '+'}${money(Math.abs(x.value - x.fullSalary))}</b></div>
       ${capLine(x.capacity)}</li>`).join('')}</ul>
     ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
@@ -559,11 +565,12 @@ async function valueBoard(box) {
     const units = {}; for (const x of r.rows) for (const w of x.projects) units[w.id] = (units[w.id] || 0) + w.qty;
     const fac = (id) => (r.caps?.[id] && units[id] ? Math.min(k.work, r.caps[id] / units[id]) : k.work);
     for (const x of r.rows) {
-      const v = x.projects.reduce((a2, w) => a2 + w.value * fac(w.id), 0), sl = x.fullSalary * k.sal; tv += v; ts += sl;
-      setTxt(box, `[data-slv="${CSS.escape(x.username)}"]`, money(v)); setTxt(box, `[data-sls="${CSS.escape(x.username)}"]`, money(sl));
-      setProfit(box.querySelector(`[data-slp="${CSS.escape(x.username)}"]`), v - sl, true);
+      const v = x.projects.reduce((a2, w) => a2 + w.value * fac(w.id), 0), sl = x.fullSalary; tv += v; ts += sl;
+      const u = CSS.escape(x.username);
+      setTxt(box, `[data-slv="${u}"]`, money(v)); setTxt(box, `[data-slr="${u}"]`, roiTxt(v, sl)); setTxt(box, `[data-slk="${u}"]`, perRs(v, sl));
+      setTxt(box, `[data-slp="${u}"]`, `${v - sl < 0 ? '−' : '+'}${money(Math.abs(v - sl))}`);
     }
-    setTxt(box, '[data-sl="tv"]', money(tv)); setTxt(box, '[data-sl="ts"]', money(ts)); setProfit(box.querySelector('[data-sl="tn"]'), tv - ts, false, box.querySelector('[data-slbox="tn"]'));
+    setTxt(box, '[data-sl="tv"]', money(tv)); setTxt(box, '[data-sl="ts"]', money(ts)); setTxt(box, '[data-sl="troi"]', roiTxt(tv, ts));
   });
 }
 /* ---------- day slider: move to any day of the month to see where things will be at the current pace ---------- */
