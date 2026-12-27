@@ -2673,9 +2673,20 @@ function markupsCoverage(pid) {
       for (let m = st; m < st + len; m += slot) { const day = (wd + Math.floor(m / 1440)) % 7; cnt[day][Math.floor((m % 1440) / slot)]++; }
     }
   }
+  // only the hours markups come in (owner's setting; default Mon–Fri 6 PM – 3 AM Pakistan time)
+  const win = db.profitGoal?.markupsWindow || { days: [1, 2, 3, 4, 5], start: '18:00', end: '03:00' };
+  const mask = Array.from({ length: 7 }, () => new Array(N).fill(false));
+  { const st = toMin(win.start), en = toMin(win.end), len = en > st ? en - st : 1440 - st + en;
+    for (const wd of win.days) for (let m = st; m < st + len; m += slot) mask[(wd + Math.floor(m / 1440)) % 7][Math.floor((m % 1440) / slot)] = true; }
   const W = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], hm = (i) => `${pad(Math.floor((i * slot) / 60) % 24)}:${pad((i * slot) % 60)}`;
-  const runs = (test) => { const out = []; for (let wd = 0; wd < 7; wd++) { let i = 0; while (i < N) { if (!test(cnt[wd][i])) { i++; continue; } let j = i; while (j < N && test(cnt[wd][j])) j++; out.push(`${W[wd]} ${hm(i)}–${j === N ? '24:00' : hm(j)}`); i = j; } } return out; };
-  return { people: members.length, gaps: runs((c) => c === 0), crowded: runs((c) => c >= 3) };
+  const runs = (test0) => { const out = []; for (let wd = 0; wd < 7; wd++) { const test = (i) => mask[wd][i] && test0(cnt[wd][i]); let i = 0; while (i < N) { if (!test(i)) { i++; continue; } let j = i; while (j < N && test(j)) j++; out.push(`${W[wd]} ${hm(i)}–${j === N ? '24:00' : hm(j)}`); i = j; } } return out; };
+  // group the same time range across days: "18:00–19:00 Mon–Fri"
+  const group = (list) => {
+    const by = new Map();
+    for (const x of list) { const [d, r] = [x.slice(0, 3), x.slice(4)]; if (!by.has(r)) by.set(r, []); by.get(r).push(W.indexOf(d)); }
+    return [...by.entries()].map(([r, ds]) => { ds.sort((a, b) => a - b); const cons = ds.every((d, i) => !i || d === ds[i - 1] + 1); return `${r} ${ds.length > 2 && cons ? `${W[ds[0]]}–${W[ds[ds.length - 1]]}` : ds.map((d) => W[d]).join(', ')}`; });
+  };
+  return { people: members.length, window: win, gaps: group(runs((c) => c === 0)), crowded: group(runs((c) => c >= 3)) };
 }
 /** Owner's adviser: from this month's numbers – hire or not, room to spend, new project / client needed or not. */
 function adviser(pv, g, now) {
@@ -2697,8 +2708,8 @@ function adviser(pv, g, now) {
   }
   if (mkRow) {
     const cv = markupsCoverage(mkRow.id);
-    if (cv.gaps.length) out.push({ k: 'warn', t: 'Times with nobody on Markups', d: `From the shifts, nobody is on Markups at: ${cv.gaps.slice(0, 8).join(', ')}${cv.gaps.length > 8 ? ` and ${cv.gaps.length - 8} more` : ''}. If markups come in then, they wait (and may go to someone else). Raheel's own markups are not in this check.` });
-    else if (cv.people) out.push({ k: 'good', t: 'Markups covered every minute', d: 'From the shifts, someone is on Markups at every time of the week.' });
+    if (cv.gaps.length) out.push({ k: 'warn', t: 'Times with nobody on Markups', d: `In markups time (${cv.window.start} – ${cv.window.end}), nobody is on a Markups shift at: ${cv.gaps.slice(0, 8).join(', ')}${cv.gaps.length > 8 ? ` and ${cv.gaps.length - 8} more` : ''}. If markups come in then, they wait (and may go to someone else). Raheel's own markups are not in this check.` });
+    else if (cv.people) out.push({ k: 'good', t: 'Markups covered every minute', d: `Someone is on a Markups shift for all of markups time (${cv.window.start} – ${cv.window.end}).` });
     if (cv.crowded.length) out.push({ k: 'warn', t: '3 or more people on Markups at once', d: `At ${cv.crowded.slice(0, 6).join(', ')}${cv.crowded.length > 6 ? ' and more' : ''} 3+ people are on Markups. With one markup at a time, 2 are enough – the extra person could work on another project then.` });
   }
   // 2) even at full capacity the month is short → more people or a new project
