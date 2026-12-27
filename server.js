@@ -479,6 +479,12 @@ function migrate(state) {
     g.clientDriven = { ...(g.clientDriven || {}), samih: true };
     state.rosor150 = true;
   }
+  // Raheel: Rs 40,000 of his salary is the weekend dispatch money – it counts on the Dispatch project, the rest on his other projects
+  if (!state.raheelAlloc && process.env.SKIP_COMPANY_DATA !== '1') {
+    const d = (state.projects || []).find((x) => /dispatch/i.test(x.name || '') && x.id !== 'dispatch-ali');
+    if (d) { state.salaryAlloc = { ...(state.salaryAlloc || {}), raheel: { [d.id]: 40000 } }; }
+    state.raheelAlloc = true;
+  }
   // Markups: best day so far is 37 – the most in a day
   if (!state.mk37 && process.env.SKIP_COMPANY_DATA !== '1') { const g = (state.profitGoal = state.profitGoal || {}); g.daily = { ...(g.daily || {}), markups: 37 }; state.mk37 = true; }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
@@ -2588,11 +2594,18 @@ function projectValues(month, now, noGoal) {
   for (const r of rows) {
     const assigned = userAssignments(findUser(r.username)).map((a) => a.projectId);
     const byProj = {}; for (const x of r.projects) byProj[x.id] = (byProj[x.id] || 0) + x.value;
-    const ids = Object.keys(byProj).length ? Object.keys(byProj) : assigned;
+    // fixed part of a salary that belongs to one project (e.g. Raheel: Rs 40,000 of his salary is the dispatch money)
+    const fixedAlloc = {};
+    for (const [pid, amt] of Object.entries(db.salaryAlloc?.[r.username] || {})) if (per.has(pid) && assigned.includes(pid)) fixedAlloc[pid] = Math.min(Number(amt) || 0, r.fullSalary);
+    const fixedSum = Object.values(fixedAlloc).reduce((a, b) => a + b, 0);
+    const restFull = Math.max(0, r.fullSalary - fixedSum), restK = r.fullSalary ? r.salary / r.fullSalary : 0;
+    const ids0 = Object.keys(byProj).length ? Object.keys(byProj) : assigned;
+    const free = ids0.filter((id) => !(id in fixedAlloc)), freeVal = free.reduce((a, id) => a + (byProj[id] || 0), 0);
+    const ids = [...new Set([...ids0, ...Object.keys(fixedAlloc)])];
     for (const id of ids) {
       const p0 = per.get(id); if (!p0) continue;
-      const share = r.value > 0 ? (byProj[id] || 0) / r.value : 1 / ids.length;
-      const sal = r2(r.salary * share), salFull = r2(r.fullSalary * share), val = r2(byProj[id] || 0);
+      const salFull = r2(id in fixedAlloc ? fixedAlloc[id] : restFull * (freeVal > 0 ? (byProj[id] || 0) / freeVal : 1 / Math.max(1, free.length)));
+      const sal = r2(salFull * restK), val = r2(byProj[id] || 0);
       const work = r.projects.filter((x) => x.id === id);
       p0.people.push({ username: r.username, name: r.name, photoAt: r.photoAt, value: val, salary: sal, salaryFull: salFull, work: work.map((x) => ({ qty: x.qty, unit: x.unit, perHour: x.perHour, note: x.note || null })) });
       p0.salary = r2(p0.salary + sal); p0.salaryFull = r2(p0.salaryFull + salFull); p0.workValue = r2(p0.workValue + val);
