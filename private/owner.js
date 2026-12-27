@@ -5,8 +5,21 @@
 const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['late', '⏰ Late insights'], ['deals', '🤝 Side deals'], ['loans', '💸 Loans given'], ['notifs', '🔔 Notifications']];
 async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
-  const chips = `<div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div>`;
-  const bindChips = () => v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; renderView(); });
+  const chips = `<div class="onav-wrap"><button type="button" class="onav-arrow l" aria-label="Show tabs on the left">‹</button><div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div><button type="button" class="onav-arrow r" aria-label="Show tabs on the right">›</button></div>`;
+  const bindChips = () => {
+    v.querySelectorAll('[data-osec]').forEach((b) => b.onclick = () => { S.ownerSub = b.dataset.osec; S.onavX = v.querySelector('.owner-nav')?.scrollLeft || 0; renderView(); });
+    const nav = v.querySelector('.owner-nav'), wrap = v.querySelector('.onav-wrap'); if (!nav) return;
+    // arrows to slide the tab row left / right (shown only when there are more tabs that way)
+    const upd = () => { wrap.classList.toggle('can-l', nav.scrollLeft > 4); wrap.classList.toggle('can-r', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 4); };
+    wrap.querySelector('.onav-arrow.l').onclick = () => nav.scrollBy({ left: -Math.max(200, nav.clientWidth * 0.7), behavior: 'smooth' });
+    wrap.querySelector('.onav-arrow.r').onclick = () => nav.scrollBy({ left: Math.max(200, nav.clientWidth * 0.7), behavior: 'smooth' });
+    nav.addEventListener('scroll', upd, { passive: true });
+    nav.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && nav.scrollWidth > nav.clientWidth) { e.preventDefault(); nav.scrollLeft += e.deltaY; } }, { passive: false });
+    window.addEventListener('resize', upd, { passive: true });
+    nav.scrollLeft = S.onavX || 0;
+    const on = nav.querySelector('.chip-btn.on'); if (on && (on.offsetLeft < nav.scrollLeft || on.offsetLeft + on.offsetWidth > nav.scrollLeft + nav.clientWidth)) nav.scrollLeft = on.offsetLeft - 40;
+    upd(); setTimeout(upd, 300);
+  };
   if (S.ownerSub === 'loans') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return loansView(v.querySelector('#osub')); }
   if (S.ownerSub === 'deals') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return sideDeals(v.querySelector('#osub')); }
   if (S.ownerSub === 'late') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return lateInsightsView(v.querySelector('#osub')); }

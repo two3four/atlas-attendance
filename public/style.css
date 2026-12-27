@@ -344,10 +344,17 @@ table.calc td { white-space: normal; } table.calc td:last-child { white-space: n
   .contour { stroke-dashoffset: 0; }
   .ripple { display: none; }
 }
-.owner-nav { display: flex; gap: .4rem; overflow-x: auto; padding: .1rem 0 .8rem; scrollbar-width: none; position: sticky; top: 56px; z-index: 5; background: var(--bg); }
+.onav-wrap { position: sticky; top: 56px; z-index: 5; background: var(--bg); }
+.owner-nav { display: flex; gap: .4rem; overflow-x: auto; padding: .1rem 0 .8rem; scrollbar-width: none; scroll-behavior: smooth; }
+.onav-arrow { display: none; position: absolute; top: .05rem; z-index: 2; width: 2.2rem; height: 2.2rem; border-radius: 50%; border: 1px solid var(--line); background: #fff; color: var(--text); font-size: 1.4rem; line-height: 1; box-shadow: var(--shadow); cursor: pointer; padding: 0; }
+.onav-arrow.l { left: -.3rem; } .onav-arrow.r { right: -.3rem; }
+.onav-wrap.can-l .onav-arrow.l, .onav-wrap.can-r .onav-arrow.r { display: block; }
+.onav-wrap.can-l::before, .onav-wrap.can-r::after { content: ''; position: absolute; top: 0; bottom: .7rem; width: 3rem; pointer-events: none; z-index: 1; }
+.onav-wrap.can-l::before { left: 0; background: linear-gradient(90deg, var(--bg), transparent); }
+.onav-wrap.can-r::after { right: 0; background: linear-gradient(270deg, var(--bg), transparent); }
 .owner-nav::-webkit-scrollbar { display: none; }
 .owner-nav .chip-btn { white-space: nowrap; box-shadow: var(--shadow); }
-@media (min-width: 760px) { .owner-nav { top: 104px; } }
+@media (min-width: 760px) { .onav-wrap { top: 104px; } }
 details.fold > summary { cursor: pointer; list-style: none; }
 details.fold > summary::-webkit-details-marker { display: none; }
 details.fold > summary::before { content: '▸ '; color: var(--muted); }
