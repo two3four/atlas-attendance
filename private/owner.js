@@ -614,7 +614,7 @@ async function projectValueBoard(box) {
   const net = r.totalIncome - r.totalSalaryFull;
   const qtyTxt = (w) => w.map((x) => `${x.perHour ? fmtHM(x.qty) + ' h' : num(x.qty) + ' ' + esc(x.unit)}${x.note ? ` (${esc(x.note)})` : ''}`).join(' + ');
   box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💎 Value board</h2>${monthPicker('vb')}</div>${vbTabs()}
-    <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = the full monthly salary of the people on it (someone on one project: their whole salary; on several: split by the work they did, or equally). Profit can show minus early in the month until the work comes in. Admin markups count as Raheel's.</div>
+    <div class="small muted" style="margin-bottom:.6rem">🔒 Only you see this. <b>Income</b> = what the client pays for the project (work × rate, + fixed amount once received). <b>Staff cost</b> = the full monthly salary of the people on it, without late / absence deductions (someone on one project: their whole salary; on several: split by the work they did, or equally). Profit can show minus early in the month until the work comes in. Admin markups count as Raheel's.</div>
     ${daySliderHTML(r)}
     ${goalCardHTML(r)}
     <div id="mkBonus"></div>

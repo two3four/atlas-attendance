@@ -2461,7 +2461,10 @@ function memberValues(month, now) {
     for (const w of workForMonth(u, month)) { const pr = projectById(w.projectId); if (pr) add(pr, w.done, w.hours); }
     if (u.username === adminAs) for (const pr of db.projects) { const v = adminMonthDone(pr.id, month); if (v) add(pr, v, 0, 'admin work'); }
     const value = r2(projects.reduce((x, p2) => x + p2.value, 0));
-    const fullSalary = r2(noRules(u) ? salaryFor(u, month) : computeMonth(u, month, now).totals.netSalary);
+    const cm = noRules(u) ? null : computeMonth(u, month, now);
+    const fullSalary = r2(noRules(u) ? salaryFor(u, month) : cm.totals.netSalary);
+    // value board: the salary WITHOUT deductions (hourly staff: their pay for the hours worked)
+    const grossSalary = r2(!cm || (u.hourly?.hoursPerMonth) ? fullSalary : cm.totals.salary);
     // current month: compare with the salary earned SO FAR (days passed), not the whole month
     // someone who joined this month: earned so far = days since their start ÷ days from start to month end
     let f = frac;
@@ -2469,7 +2472,7 @@ function memberValues(month, now) {
     else if (u.startDate && monthOf(u.startDate) > month) f = 0;
     if (u.hourly?.hoursPerMonth && !noRules(u)) f = 1; // paid by the hour: the pay already counts only the hours worked so far
     const salary = r2(fullSalary * f);
-    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary: f > 0 || !u.startDate || monthOf(u.startDate) <= month ? fullSalary : 0, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
+    return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary: f > 0 || !u.startDate || monthOf(u.startDate) <= month ? grossSalary : 0, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
   }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
   return { rows, daysSoFar, dim, frac };
 }
