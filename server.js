@@ -2500,6 +2500,38 @@ function memberValues(month, now) {
   rows = rows.filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
   return { rows, daysSoFar, dim, frac };
 }
+/** ROI push list: for everyone below the owner's ROI target (default 300%), how much more work their project needs
+ *  by month end – in their own units (markups / hours) and per working day left. */
+function roiPush(month, now, mv = memberValues(month, now)) {
+  const target = Number(db.profitGoal?.roiTarget ?? 3); // 3 = +300% (work value = 4 × salary)
+  const today = todayStr(now), dates = monthDates(month), cur = month === monthOf(today), done = month < monthOf(today);
+  const out = [];
+  for (const r of mv.rows) {
+    const sal = r.fullSalary; if (!(sal > 0)) continue;
+    const u = findUser(r.username); if (!u) continue;
+    const work = r.projects.filter((w) => !w.mgmt), mgmt = r.projects.filter((w) => w.mgmt).reduce((a, w) => a + w.value, 0);
+    const wv = work.reduce((a, w) => a + w.value, 0);
+    // working days on their projects: so far / left
+    const asg = userAssignments(u);
+    const works = (d) => asg.some((a) => worksOnProject(u, a, d)) && !onApprovedLeave(u, d);
+    const daysAll = dates.filter(works).length || dates.length;
+    const left = cur ? dates.filter((d) => d > today && works(d)).length : done ? 0 : daysAll;
+    const passed = Math.max(1, daysAll - left);
+    const projected = r2(cur ? (wv / passed) * daysAll + mgmt : wv + mgmt);
+    const need = r2(sal * (1 + target)), gap = r2(need - projected);
+    const roiNow = r2((projected - sal) / sal);
+    // main project = where most of their value comes from (or their first assigned project)
+    const byP = {}; for (const w of work) byP[w.id] = (byP[w.id] || 0) + w.value;
+    const mainId = Object.keys(byP).sort((a, b) => byP[b] - byP[a])[0] || asg[0]?.projectId;
+    const pr = mainId && projectById(mainId); if (!pr) continue;
+    const perHour = pr.billing === 'hour', rate = perHour ? pr.valuePerHour || pr.incomePerHour || 0 : pr.incomePerUnit || 0;
+    const extra = gap > 0 && rate ? Math.round((gap / rate) * 10) / 10 : 0;
+    out.push({ username: r.username, name: r.name, salary: sal, projected, need, gap: Math.max(0, gap), roi: roiNow, ok: gap <= 0,
+      project: pr.name, unit: perHour ? 'h' : pr.unit || 'markups', perHour, rate, extra, daysLeft: left, perDay: left && extra ? Math.round((extra / left) * 10) / 10 : null,
+      client: !!db.profitGoal?.clientDriven?.[pr.id] });
+  }
+  return { target, rows: out.sort((a, b) => b.gap - a.gap) };
+}
 /** Project value board: each project's income vs the salaries of the people working on it.
  *  A person's salary is shared between their projects in proportion to the value they made on each
  *  (equally between their projects if they made nothing yet). Admin markups count as Raheel's work. */
@@ -2825,6 +2857,11 @@ function adviser(pv, g, now) {
   const incomes = pv.projects.map((x) => ({ name: x.name, v: Math.max(0, x.income) })), total = incomes.reduce((a, x) => a + x.v, 0);
   const top = incomes.sort((a, b) => b.v - a.v)[0];
   if (top && total > 0 && top.v / total > 0.4) out.push({ k: 'warn', t: `${top.name} is ${Math.round((top.v / total) * 100)}% of income`, d: `If ${top.name} slows down, profit falls fast. A new project or client would make the business safer.` });
+  // 5b) who to push to reach the ROI target
+  try {
+    const rp = roiPush(month, now), low = rp.rows.filter((x) => !x.ok);
+    if (low.length && pv.daysSoFar >= 3) out.push({ k: 'act', t: `Push for ${Math.round(rp.target * 100)}% ROI: ${low.map((x) => x.name).join(', ')}`, d: low.map((x) => `${x.name} – ${x.project}: needs about ${x.perHour ? x.extra + ' h' : Math.ceil(x.extra) + ' ' + x.unit} more this month${x.perDay ? ` (${x.perDay}${x.perHour ? ' h' : ''}/day extra)` : ''}${x.client ? ' – depends on client work' : ''}`).join(' · ') });
+  } catch (e) { console.error('roi push:', e.message); }
   // 6) people whose work brings less than their salary
   const vb = memberValues(month, now).rows.filter((r) => r.salary > 0 && r.value < r.salary && pv.daysSoFar >= 7);
   for (const r of vb) out.push({ k: 'warn', t: `${r.name}: work worth less than salary`, d: `Work so far ${rs(r.value)} vs salary so far ${rs(r.salary)}. Check if they have enough work, or move them to a project that needs people.` });
@@ -3923,7 +3960,7 @@ async function api(req, res, url, body) {
       const { rows, daysSoFar, dim } = memberValues(month, now);
       const fixed = db.projects.filter((pr) => pr.monthlyIncome && !pr.valuePerHour).map((pr) => ({ name: pr.name, amount: pr.monthlyIncome }));
       const noRate = db.projects.filter((pr) => pr.active !== false && !(pr.billing === 'hour' ? pr.valuePerHour || pr.incomePerHour : pr.incomePerUnit)).map((pr) => pr.name);
-      return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, caps: db.profitGoal?.caps || { rosor: 140 }, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
+      return send(res, 200, { month, daysSoFar, daysInMonth: dim, rows, fixed, noRate, push: roiPush(month, now, { rows }), caps: db.profitGoal?.caps || { rosor: 140 }, totalValue: r2(rows.reduce((x, r3) => x + r3.value, 0)), totalSalary: r2(rows.reduce((x, r3) => x + r3.salary, 0)) });
     }
     if (p === '/api/owner/markups-forecast' && m === 'GET') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
@@ -3940,6 +3977,12 @@ async function api(req, res, url, body) {
       const amount = Number(body.amount || 0);
       if (!['each', 'per10'].includes(body.mode) || !(amount >= 0) || amount > 1e6) bad('Bad bonus');
       db.markupsBonus = { mode: body.mode, amount }; await saveDb(); return send(res, 200, db.markupsBonus);
+    }
+    if (p === '/api/owner/roi-target' && m === 'PUT') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      const pct = Number(body.percent); if (!(pct >= 0 && pct <= 5000)) bad('Bad ROI target');
+      db.profitGoal = db.profitGoal || {}; db.profitGoal.roiTarget = pct / 100;
+      await saveDb(); return send(res, 200, { roiTarget: db.profitGoal.roiTarget });
     }
     if (p === '/api/owner/profit-goal/daily' && m === 'PUT') {
       if (!projectById(body.projectId)) bad('Unknown project');
@@ -4788,7 +4831,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { roiPush, projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

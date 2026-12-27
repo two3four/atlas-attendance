@@ -73,6 +73,10 @@ const app = require('../server.js');
       assert.equal(pa.people.find((x) => x.username === "raheel").salaryFull, 0, "no Raheel salary moved to Ali's project");
       delete app.db.hours["aliakbar|dispatch-ali|2027-01-05"];
     }
+    { // ROI push list: below 300% → extra work in their own units
+      const rp = app.roiPush("2026-12", Date.UTC(2026, 11, 20)); assert.equal(rp.target, 3);
+      for (const x of rp.rows) { assert.equal(x.need, Math.round(x.salary * 4 * 100) / 100); if (!x.ok && x.rate) assert.ok(Math.abs(x.extra * x.rate - x.gap) <= x.rate); }
+    }
     { // admin's daily work plan: Mon 4 Jan 2027 – card data, 6 PM push, next-morning summary
       const mkp2 = app.db.projects.find((x) => x.id === "markups"), r1 = mkp2.incomePerUnit; mkp2.incomePerUnit = 340;
       const tz = app.db.settings.timezone, six = app.zonedToUtc("2027-01-04", "18:30", tz);

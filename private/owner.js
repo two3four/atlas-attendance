@@ -529,6 +529,17 @@ function teamCapHTML(rows) {
     <div class="small muted" style="margin-top:.3rem">Busy % = hours logged ÷ shift hours, and markups done ÷ their daily target (finished days, leave and off days not counted).</div></div>`;
 }
 /* ---------- secret value board (owner only): value each person brings = work x project rate - salary ---------- */
+/** Who to push: everyone below the ROI target, with the extra work their project needs this month. */
+function pushHTML(r) {
+  const P = r.push; if (!P || !P.rows.length) return '';
+  const pct = Math.round(P.target * 100), low = P.rows.filter((x) => !x.ok), ok = P.rows.filter((x) => x.ok);
+  const amt = (x) => (x.perHour ? `${num(x.extra)} h` : `${num(Math.ceil(x.extra))} ${esc(x.unit)}`);
+  return `<div class="card" style="margin:.4rem 0 .8rem;box-shadow:none;border:1px solid var(--line)">
+    <div class="row between"><b>🎯 Who to push for ${pct}% ROI</b><button type="button" class="ghost sm" data-roitarget>Change target</button></div>
+    <div class="small muted">Month-end at today's pace vs ${pct}% (work value = ${(P.target + 1).toFixed(1).replace('.0', '')} × salary).</div>
+    ${low.length ? `<table class="pv-tab"><thead><tr><th>Person</th><th>Project</th><th>Extra needed</th><th>Per day</th></tr></thead><tbody>${low.map((x) => `<tr><td><b>${esc(x.name)}</b><br><span class="small bad-t">heading to ${x.roi >= 0 ? '+' : '−'}${Math.abs(Math.round(x.roi * 100))}%</span></td><td>${esc(x.project)}${x.client ? '<br><span class="small muted">client work</span>' : ''}</td><td><b>${amt(x)}</b><br><span class="small muted">Rs ${num(Math.round(x.gap))}</span></td><td>${x.perDay ? `${num(x.perDay)}${x.perHour ? ' h' : ''}` : '—'}${x.daysLeft ? `<br><span class="small muted">${x.daysLeft} days left</span>` : ''}</td></tr>`).join('')}</tbody></table>` : `<div class="ok-t small" style="margin-top:.3rem">Everyone is on track for ${pct}% ✓</div>`}
+    ${ok.length && low.length ? `<div class="small ok-t" style="margin-top:.3rem">On track: ${ok.map((x) => esc(x.name)).join(', ')}</div>` : ''}</div>`;
+}
 async function valueBoard(box) {
   S.vbTab = S.vbTab || 'projects';
   box.innerHTML = loaderHTML();
@@ -549,6 +560,7 @@ async function valueBoard(box) {
       <div class="stat"><div class="v money" data-sl="ts">${money(totSal)}</div><div class="l">Salaries (month)</div></div>
       <div class="stat ${net >= 0 ? 'ok' : 'bad'}" data-slbox="tn"><div class="v" data-sl="troi">${roiTxt(r.totalValue, totSal)}</div><div class="l">Team ROI · ${perRs(r.totalValue, totSal)}</div></div></div>
     ${r.noRate.length ? `<div class="notice warn small">No rate set for: <b>${esc(r.noRate.join(', '))}</b> — their work counts as Rs 0. Set rates in Owner → 🧮 Income &amp; calculator.</div>` : ''}
+    ${pushHTML(r)}
     ${teamCapHTML(r.rows)}
     <ul class="vboard">${r.rows.map((x, i) => `<li>
       <div class="row between"><span class="row" style="gap:.55rem;flex-wrap:nowrap;min-width:0">${['🥇', '🥈', '🥉'][i] || `<span class="vrank">${i + 1}</span>`}${userDp(x, 36)}<b>${esc(x.name)}</b></span>
@@ -556,9 +568,12 @@ async function valueBoard(box) {
       <div class="vbar"><i style="width:${Math.max(0, (x.value / max) * 100)}%"></i></div>
       <div class="small">${x.projects.length ? x.projects.map((p) => `${esc(p.name)}${p.note ? ` (${esc(p.note)})` : ''}: ${p.perHour ? fmtHM(p.qty) + ' h' : num(p.qty) + ' ' + esc(p.unit)} × ${money(p.rate)} = <b>${money(p.value)}</b>`).join('<br>') : '<span class="muted">No work this month</span>'}</div>
       <div class="small muted">Value <b data-slv="${esc(x.username)}">${money(x.value)}</b> − salary ${money(x.fullSalary)} = <b data-slp="${esc(x.username)}">${x.value - x.fullSalary < 0 ? '−' : '+'}${money(Math.abs(x.value - x.fullSalary))}</b></div>
+      ${(() => { const q = r.push?.rows.find((y) => y.username === x.username); if (!q) return ''; return q.ok ? `<div class="small ok-t">🎯 On track for ${Math.round(r.push.target * 100)}% ROI (month end ~${roiTxt(q.projected, q.salary)})</div>` : `<div class="small bad-t">🎯 For ${Math.round(r.push.target * 100)}% ROI: needs <b>${q.perHour ? num(q.extra) + ' h' : num(Math.ceil(q.extra)) + ' ' + esc(q.unit)}</b> more on ${esc(q.project)}${q.perDay ? ` (~${num(q.perDay)}${q.perHour ? ' h' : ''}/day extra)` : ''} · now heading to ${roiTxt(q.projected, q.salary)}</div>`; })()}
       ${capLine(x.capacity)}</li>`).join('')}</ul>
     ${r.fixed.length ? `<div class="small muted" style="margin-top:.5rem">Not in this board (fixed monthly income, not per person): ${r.fixed.map((f) => `${esc(f.name)} ${money(f.amount)}`).join(' · ')}</div>` : ''}</div>`;
   bindMonthPicker(box, () => valueBoard(box)); bindVbTabs(box);
+  const rt = box.querySelector('[data-roitarget]');
+  if (rt) rt.onclick = () => { const v = prompt('ROI target for everyone (%)', Math.round(r.push.target * 100)); if (v === null) return; withBtn(rt, async () => { await api('/api/owner/roi-target', { method: 'PUT', body: { percent: Number(v) } }); valueBoard(box); }); };
   bindDaySlider(box, r, (d) => {
     const k = scaleK(r, d); let tv = 0, ts = 0;
     // a project can't go past the work available (e.g. Rosor 140 h): everyone on it is scaled down together
