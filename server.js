@@ -353,7 +353,7 @@ function migrate(state) {
     }
     state.hamzaWeekend0506 = true;
   }
-  // Raheel every month: Rs 40,000 from the dispatch client (it comes on the 12th of the next month) + Rs 90,000 from the owner
+  // Raheel every month: Rs 40,000 from the dispatch client (it comes on the 15th of the next month) + Rs 90,000 from the owner
   if (!state.raheelPlan && process.env.SKIP_COMPANY_DATA !== '1') {
     state.salaryPlans = state.salaryPlans || {};
     state.salaryPlans.raheel = { from: '2026-12', parts: [
@@ -364,6 +364,12 @@ function migrate(state) {
       for (const x of l) if (x.amount === 40000 && /third party/i.test(x.payer) && !x.dueDate) { x.payer = 'Dispatch (third party)'; x.note = 'Dispatch income'; x.dueDate = `${nextMonthOf(mo)}-12`; }
     }
     state.raheelPlan = true;
+  }
+  // the dispatch 40k for Raheel comes on the 15th of the next month (not the 12th)
+  if (!state.raheel15 && process.env.SKIP_COMPANY_DATA !== '1') {
+    for (const x of state.salaryPlans?.raheel?.parts || []) if (x.dueDayNextMonth === 12) x.dueDayNextMonth = 15;
+    for (const [k, l] of Object.entries(state.salaryPays || {})) if (k.startsWith('raheel|')) for (const x of l) if (x.dueDate?.endsWith('-12') && x.status !== 'paid') x.dueDate = x.dueDate.slice(0, 8) + '15';
+    state.raheel15 = true;
   }
   fillSalaryPlans(state);
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
@@ -2564,7 +2570,7 @@ function loanOut(l) {
   return { ...l, total, paid, owed: r2(Math.max(0, total - paid)), hasApprox: l.given.some((x) => x.approx), since: first, wa: waDigits(l.phone) };
 }
 /** Once a day (owner's chosen hour): who still owes money – ask them. */
-/** Owner: a salary part with a date (e.g. Raheel's dispatch Rs 40,000 on the 12th) – remind on that day. */
+/** Owner: a salary part with a date (e.g. Raheel's dispatch Rs 40,000 on the 15th) – remind on that day. */
 async function salaryPartReminders(now) {
   const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
   const today = todayStr(now);
