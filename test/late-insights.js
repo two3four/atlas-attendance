@@ -50,6 +50,7 @@ const app = require('../server.js');
   const hm = app.computeMonth(hz, '2030-04', Date.UTC(2030, 3, 10));
   assert.equal(hm.totals.hourPay.rate, 100); assert.equal(hm.totals.hourPay.hours, 20);
   assert.equal(hm.totals.netSalary, 2000, '20 h × Rs 100'); assert.equal(hm.totals.deduction, 0);
+  { const mv = app.memberValues ? app.memberValues('2030-04', Date.UTC(2030, 3, 10)) : null; if (mv) { const row = mv.rows.find((x) => x.username === 'hamza'); assert.equal(row.salary, 2000, 'value board: hourly pay so far, not scaled by days again'); } }
   // auto punch-out 10 min after the shift end, at the shift end
   db.attendance['hamza|2030-04-10'] = { in: app.zonedToUtc('2030-04-10', '17:02', tz) };
   assert.equal(app.autoPunchOut(app.zonedToUtc('2030-04-11', '05:05', tz)), 0, 'not before 10 min');

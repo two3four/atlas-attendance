@@ -2330,6 +2330,7 @@ function memberValues(month, now) {
     let f = frac;
     if (u.startDate && u.startDate.slice(0, 7) === month) { const sd = Number(u.startDate.slice(8, 10)), span = dim - sd + 1; f = Math.max(0, Math.min(1, (daysSoFar - sd + 1) / span)); }
     else if (u.startDate && u.startDate.slice(0, 7) > month) f = 0;
+    if (u.hourly?.hoursPerMonth && !noRules(u)) f = 1; // paid by the hour: the pay already counts only the hours worked so far
     const salary = r2(fullSalary * f);
     return { username: u.username, name: u.name, photoAt: u.photoAt || null, projects, value, salary, fullSalary, profit: r2(value - salary), capacity: capacityFor(u, month, now) };
   }).filter((x) => x.projects.length || x.salary).sort((a, b) => b.profit - a.profit);
@@ -4402,7 +4403,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {
