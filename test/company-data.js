@@ -50,6 +50,10 @@ const app = require('../server.js');
       assert.equal(t.rows.find((x) => x.id === "rosor").qty, 180, "Rosor: Jul–Nov average"); assert.equal(t.rows.find((x) => x.id === "samih").qty, 172); assert.equal(t.rows.find((x) => x.id === "baba-gutter").qty, 68);
       assert.ok(t.markups.cover * 340 >= t.cost + t.room && (t.markups.cover - 1) * 340 < t.cost + t.room, "cover = salaries + expenses + room");
       assert.ok(t.profit >= g.monthly, "targets reach the monthly goal"); mkp.incomePerUnit = r0; }
+    { const ro = app.db.projects.find((x) => x.id === "rosor"); assert.deepEqual(ro.prepaid.map((x) => [x.from, x.to, x.hours]), [["2026-12-27", "2027-01-02", 35]]);
+      assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 25); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 10);
+      const zub = app.db.users.find((u) => ro && (u.projects || []).some((x) => x.projectId === "rosor"));
+      if (zub) { const before = app.projectRevenue(ro, "2026-12").revenue; app.db.hours[`${zub.username}|rosor|2026-12-28`] = 9; assert.equal(app.projectRevenue(ro, "2026-12").revenue, before, "logged hours in a prepaid week add nothing"); delete app.db.hours[`${zub.username}|rosor|2026-12-28`]; } }
     assert.deepEqual(app.db.users.find((u) => u.username === "aliakbar").hourly, { hoursPerMonth: 240 }, "Ali paid by the hour");
     { const mo = app.localParts(Date.now(), app.db.settings.timezone).date.slice(0, 7); const parts = app.db.salaryPays[`raheel|${mo}`] || []; assert.ok(parts.some((x) => x.amount === 40000 && /dispatch/i.test(x.payer) && x.dueDate && x.dueDate.endsWith("-15") && x.dueDate.slice(0, 7) > mo), "dispatch 40k due on the 15th of next month"); assert.ok(parts.some((x) => x.amount === 90000 && x.payer === "Owner"), "owner pays 90k"); const ids = parts.map((x) => x.id).join(); app.fillSalaryPlans(app.db); assert.equal((app.db.salaryPays[`raheel|${mo}`] || []).map((x) => x.id).join(), ids, "same parts on every load"); }
     assert.deepEqual(app.db.markupsBonus, { mode: "each", amount: 50 }, "Rs 50 per markup above target");

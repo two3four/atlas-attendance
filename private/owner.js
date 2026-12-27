@@ -108,7 +108,7 @@ async function ownerMain(v) {
     <div class="card" data-sec="income"><h2>🧮 Profit calculator</h2>
       <p class="small muted" style="margin-top:0">Try numbers to predict profit. Uses each project's rate. Nothing is saved.</p>
       <div class="calc-rows">${c.projects.map((p) => `<div class="calc-row" data-cp="${esc(p.id)}">
-        <div><b>${esc(p.name)}</b><div class="small muted">${p.billing === 'hour' ? `Rs ${num(p.incomePerHour)}/hour` : `Rs ${num(p.incomePerUnit)}/${esc(p.unit.replace(/s$/, ''))}`}${p.monthlyIncome ? ` + Rs ${num(p.monthlyIncome)}/month${p.incomeFrom ? ' from ' + esc(fmtMonth(p.incomeFrom)) : ''}` : ''}</div></div>
+        <div><b>${esc(p.name)}</b><div class="small muted">${p.billing === 'hour' ? `Rs ${num(p.incomePerHour)}/hour` : `Rs ${num(p.incomePerUnit)}/${esc(p.unit.replace(/s$/, ''))}`}${p.monthlyIncome ? ` + Rs ${num(p.monthlyIncome)}/month${p.incomeFrom ? ' from ' + esc(fmtMonth(p.incomeFrom)) : ''}` : ''}${p.prepaidHours ? `<br>💳 Prepaid this month: ${num(p.prepaidHours)} h fixed` : ''}</div></div>
         <label><span>${p.billing === 'hour' ? 'hours (11:20)' : esc(p.unit)}</span>${p.billing === 'hour' ? `<input ${HM_ATTR} data-q>` : '<input type="number" min="0" step="0.5" data-q placeholder="0">'}</label>
         <label><span>months</span><input type="number" min="0" step="1" data-mo placeholder="1"></label>
         <b class="money" data-amt>Rs 0</b></div>`).join('')}</div>

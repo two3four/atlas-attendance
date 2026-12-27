@@ -421,6 +421,12 @@ function migrate(state) {
   }
   // the client's Rs 1 lakh for Ali's weekday dispatch starts on 1 January 2027
   if (!state.aliIncomeJan && process.env.SKIP_COMPANY_DATA !== '1') { const d = state.projects.find((x) => x.id === 'dispatch-ali'); if (d) d.incomeFrom = '2027-01'; state.aliIncomeJan = true; }
+  // Rosor: 27 Dec 2026 – 2 Jan 2027 prepaid, 35 hours fixed
+  if (!state.rosorPrepaid1 && process.env.SKIP_COMPANY_DATA !== '1') {
+    const r = state.projects.find((x) => x.id === 'rosor');
+    if (r) { r.prepaid = r.prepaid || []; if (!r.prepaid.some((x) => x.from === '2026-12-27')) r.prepaid.push({ from: '2026-12-27', to: '2027-01-02', hours: 35, note: 'Prepaid' }); }
+    state.rosorPrepaid1 = true;
+  }
   // owner's 2027 goal: Rs 1.3 crore profit (≈ 10.83 lakh a month). Project targets from December 2026's pace;
   // Markups must cover every salary + office expenses + 10% room, then bring the rest of the goal.
   if (!state.goal2027 && process.env.SKIP_COMPANY_DATA !== '1') {
@@ -1604,15 +1610,26 @@ function projectRevenue(pr, month) {
   // whole-month figures entered by the owner (e.g. months before the portal) are added on top
   const mf = db.monthFigures[month]?.projects?.[pr.id];
   if (mf) { units += Number(mf.units) || 0; hours += Number(mf.hours) || 0; }
-  const variable = pr.billing === 'hour'
+  let variable = pr.billing === 'hour'
     ? (pr.pastRates?.length ? hourIncome(pr, projectMembers(pr.id).map((u) => u.username), month) + (Number(mf?.hours) || 0) * hourRateOn(pr, `${month}-${pad(daysInMonth(month))}`) : hours * (pr.incomePerHour || 0))
     : units * (pr.incomePerUnit || 0);
+  // prepaid weeks (e.g. Rosor 27 Dec – 2 Jan: 35 h fixed): those days earn their share of the prepaid hours, not the hours logged
+  let prepaidHours = 0;
+  if (pr.billing === 'hour') for (const pp of pr.prepaid || []) {
+    const total = Math.round((Date.parse(pp.to) - Date.parse(pp.from)) / 864e5) + 1; if (!(total > 0)) continue;
+    for (let i = 1; i <= daysInMonth(month); i++) {
+      const d = `${month}-${pad(i)}`; if (d < pp.from || d > pp.to) continue;
+      const rate = hourRateOn(pr, d), share = pp.hours / total;
+      for (const u of projectMembers(pr.id)) variable -= (db.hours[workKey(u.username, pr.id, d)] || 0) * rate;
+      variable += share * rate; prepaidHours += share;
+    }
+  }
   // fixed monthly income (e.g. Dispatch 40k) only counts once the owner ticks it as received (months before Dec 2026: counted)
   // not before the project's income starts (e.g. Ali's dispatch from Jan 2027) or before the app has any figures
   const fixed = (pr.incomeFrom && month < pr.incomeFrom) || month < firstDataMonth() ? 0 : pr.monthlyIncome || 0;
   const rec = db.fixedReceived?.[`${pr.id}|${month}`];
   const fixedReceived = fixed ? (rec != null ? !!rec : month < '2026-12') : false;
-  return { units: r2(units), hours: Math.round(hours * 60) / 60, fixed, fixedReceived, revenue: r2(variable + (fixedReceived ? fixed : 0)), expected: r2(variable + fixed) };
+  return { units: r2(units), hours: Math.round(hours * 60) / 60, prepaidHours: Math.round(prepaidHours * 100) / 100, fixed, fixedReceived, revenue: r2(variable + (fixedReceived ? fixed : 0)), expected: r2(variable + fixed) };
 }
 /** Which dates may this person still change? Admin: this month. Owner: any past date. */
 function editableFrom(me, now = Date.now()) {
