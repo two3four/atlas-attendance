@@ -371,6 +371,21 @@ function migrate(state) {
     for (const [k, l] of Object.entries(state.salaryPays || {})) if (k.startsWith('raheel|')) for (const x of l) if (x.dueDate?.endsWith('-12') && x.status !== 'paid') x.dueDate = x.dueDate.slice(0, 8) + '15';
     state.raheel15 = true;
   }
+  // salaries paid at the start of December were entered under December on 1 Dec – they are NOVEMBER's salaries, already paid
+  if (!state.novSalMoved && process.env.SKIP_COMPANY_DATA !== '1') {
+    const cut = Date.UTC(2026, 11, 5);
+    for (const k of Object.keys(state.salaryPays || {})) {
+      if (!k.endsWith('|2026-12')) continue;
+      const nk = k.replace('|2026-12', '|2026-11');
+      if ((state.salaryPays[nk] || []).length) continue;
+      const l = state.salaryPays[k], early = l.filter((x) => x.at && x.at < cut);
+      if (!early.length) continue;
+      state.salaryPays[nk] = early.map((x) => ({ ...x, status: 'paid', paidAt: x.paidAt || x.at, ...(x.dueDate ? { dueDate: '2026-12-15' } : {}) }));
+      const rest = l.filter((x) => !early.includes(x));
+      if (rest.length) state.salaryPays[k] = rest; else delete state.salaryPays[k];
+    }
+    state.novSalMoved = true;
+  }
   fillSalaryPlans(state);
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
