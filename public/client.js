@@ -1184,12 +1184,14 @@ async function planCard(el) {
   const ackLine = r.ack ? `<div class="ok-t">✓ Confirmed by ${esc(r.ack.by)} at ${fmtTime(r.ack.at)}</div>` : isOwner() ? '<div class="warn-t">⏳ Admin has not confirmed today\'s plan yet</div>' : '<button class="sm" id="planAck">✓ Got it – we will follow today\'s plan</button>';
   el.innerHTML = `<div class="card"><h2>🎯 Work plan – this month</h2>
     <p class="muted small">What each project needs to reach the owner's target. "Needed per day" = what is left ÷ working days left – it updates with every entry. Press "Got it" each day so the owner knows you have seen it.</p>
-    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Month target</th><th>Done</th><th>Needed per day</th><th>Today so far</th></tr></thead><tbody>
-    ${r.rows.map((x) => { const need = x.needPerDay; const okT = need > 0 && x.today >= need; return `<tr><td><b>${esc(x.name)}</b>${x.client ? '<br><span class="muted small">depends on client work</span>' : ''}${x.clientLess ? `<br><span class="bad-t small">client sending less (normal ${n(x.clientLess.normal)})</span>` : ''}</td>
-      <td>${n(x.target)}${u(x)}</td><td>${n(x.done)}${u(x)}<br><span class="muted small">${n(x.left)} left</span></td>
-      <td><b>${need != null ? n(need) + u(x) : '—'}</b><br><span class="muted small">${x.daysLeft} days left${x.dailyMax ? ` · most ${n(x.dailyMax)}/day` : ''}</span></td>
-      <td class="${okT ? 'ok-t' : ''}">${n(x.today)}${u(x)}${okT ? ' ✓' : ''}</td></tr>`; }).join('')}
-    </tbody></table></div>
+    <div class="plan-list">${r.rows.map((x) => { const need = x.needPerDay; const okT = need > 0 && x.today >= need; return `<div class="plan-row">
+      <div class="plan-name"><b>${esc(x.name)}</b>${x.client ? ' <span class="muted small">· depends on client work</span>' : ''}${x.clientLess ? `<div class="bad-t small">client sending less (normal ${n(x.clientLess.normal)})</div>` : ''}</div>
+      <div class="plan-nums">
+        <div><span class="l">Month target</span><b>${n(x.target)}${u(x)}</b></div>
+        <div><span class="l">Done</span><b>${n(x.done)}${u(x)}</b><span class="s">${n(x.left)} left</span></div>
+        <div class="hl"><span class="l">Needed per day</span><b>${need != null ? n(need) + u(x) : '—'}</b><span class="s">${x.daysLeft} days left${x.dailyMax ? ` · most ${n(x.dailyMax)}` : ''}</span></div>
+        <div class="${okT ? 'ok-t' : ''}"><span class="l">Today so far</span><b>${n(x.today)}${u(x)}${okT ? ' ✓' : ''}</b></div>
+      </div></div>`; }).join('')}</div>
     <div style="margin-top:.6rem">${ackLine}</div></div>`;
   const b = el.querySelector('#planAck');
   if (b) b.onclick = async () => { b.disabled = true; try { await api('/api/admin/plan/ack', { method: 'POST', body: {} }); planCard(el); } catch (e) { b.disabled = false; alert(e.message); } };

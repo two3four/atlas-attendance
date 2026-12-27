@@ -808,3 +808,17 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 
 .slip-line{display:grid;grid-template-columns:auto 1fr auto;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line,#e5e7eb)}
 .slip-line.off{opacity:.7}
+
+/* admin work plan: stacked on phones, 4 columns on wider screens */
+.plan-list { display: flex; flex-direction: column; gap: .5rem; }
+.plan-row { border: 1px solid var(--line); border-radius: 12px; padding: .6rem .7rem; }
+.plan-name { margin-bottom: .4rem; }
+.plan-nums { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem .7rem; }
+.plan-nums > div { display: flex; flex-direction: column; min-width: 0; }
+.plan-nums .l { font-size: .72rem; color: var(--muted, #6b7280); text-transform: uppercase; letter-spacing: .02em; }
+.plan-nums b { font-size: 1.05rem; }
+.plan-nums .s { font-size: .75rem; color: var(--muted, #6b7280); }
+.plan-nums .hl b { color: var(--brand); }
+.plan-nums .ok-t b { color: var(--ok, #1f8a4c); }
+#planAck { width: 100%; }
+@media (min-width: 640px) { .plan-nums { grid-template-columns: repeat(4, 1fr); } #planAck { width: auto; } }
