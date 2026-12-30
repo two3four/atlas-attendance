@@ -677,6 +677,24 @@ function migrate(state) {
     ] });
     state.trainerNoCar = true;
   }
+  // every customer call: first ask the make and model, then "please hold on, let me check", then answer
+  if (state.trainer && !state.trainerClientMM) {
+    const cars = ["It's a silver Toyota Corolla.", "It's a black Honda Civic.", "It's a white Ford F-150.", "It's a blue Chevy Malibu.", "It's a red Hyundai Elantra.", "It's a gray Jeep Cherokee."];
+    let n = 0;
+    for (const d of state.trainer.dialogues || []) {
+      if (d.party !== 'client' || d.lines.some((l) => /make and model|make, model/i.test(l.text))) continue;
+      const i = d.lines.findIndex((l) => l.who === 'them'); if (i < 0) continue;
+      d.lines.splice(i + 1, 0,
+        { who: 'me', text: 'Okay. Can you please tell me the make and model of the vehicle?' },
+        { who: 'them', text: cars[n++ % cars.length] },
+        { who: 'me', text: 'Thank you. Please hold on, let me check.' },
+        { who: 'them', text: 'Okay.' });
+      const nx = d.lines[i + 5];
+      if (nx && nx.who === 'me' && /hold on/i.test(nx.text) && d.lines[i + 6]?.who === 'them') { d.lines[i + 3].text = 'Thank you. ' + nx.text.replace(/^sorry about that\.\s*/i, ''); d.lines.splice(i + 5, 2); } // that line already holds: don't hold twice
+      else if (nx && nx.who === 'me' && !/^thank you for holding/i.test(nx.text)) nx.text = 'Thank you for holding. ' + nx.text;
+    }
+    state.trainerClientMM = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
