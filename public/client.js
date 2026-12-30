@@ -3750,7 +3750,7 @@ async function trVote(r, suggested, better, accept, context, party, learnOnly) {
   const res = await api('/api/trainer/prefer', { method: 'POST', body: { suggested, better, accept, context, party, learnOnly } });
   if (!accept && context && party) { let d = r.dialogues.find((x) => x.learned && x.party === party); if (!d) r.dialogues.push(d = { id: 'tmp', party, title: '🧠 Learned', learned: true, lines: [] }); d.lines.push({ who: 'them', text: context }, { who: 'me', text: better }); } // use it right away
   r.prefer = res.prefer; if (!accept && !learnOnly) { r.alts = r.alts || {}; (r.alts[suggested] = r.alts[suggested] || []).push(better); }
-  toast(accept ? '👍 Thanks – the app will keep suggesting this' : '👎 Learned – your answer will be suggested next time');
+  toast(accept ? '👍 Thanks – the app will keep suggesting this' : '👎 Learned – your answer is now the first suggestion (the old one stays as another option)');
 }
 const trPick = (a) => a[Math.floor(Math.random() * a.length)];
 const TR_CARLIST = ['Toyota Camry', 'Honda Civic', 'Honda Accord', 'Nissan Altima', 'Nissan Rogue', 'Ford F-150', 'Ford Explorer', 'Chevy Malibu', 'Chevy Silverado', 'Jeep Grand Cherokee', 'Jeep Wrangler', 'Hyundai Elantra', 'Kia Sorento', 'Toyota RAV4', 'Toyota Highlander', 'Dodge Charger', 'Tesla Model 3', 'BMW X5', 'Subaru Outback', 'GMC Sierra'];
@@ -3813,7 +3813,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
           : them.length && B.voice ? `<div class="tr-hint-say">🎧 Listen to the ${esc(who.replace(/^\S+\s/, '').toLowerCase())} and answer. <button class="sm ghost" id="bSay">🔁 Repeat</button></div>`
           : them.length ? `<div class="tr-hint-heard"><span class="small muted">${esc(who)} says:</span></div><div class="tr-hint-say">“${esc(them.join(' '))}” <button class="sm ghost" id="bSay">🔊</button></div>`
           : `<div class="tr-hint-say">📞 The phone is ringing – ${d.party === 'driver' ? 'answer the driver' : 'answer the call'}.</div>`}</div>
-        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trPref(r, d.lines[k].text))}</b> <button class="sm ghost" id="bHintSay">🔊</button></div>` : ''}
+        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trPref(r, d.lines[k].text))}</b> <button class="sm ghost" id="bHintSay">🔊</button>${(() => { const o = d.lines[k].text, m = trPref(r, o), xs = [...new Set([o, ...((r.alts || {})[o] || [])])].filter((t) => t !== m).slice(0, 2); return xs.map((t) => `<div class="small">or: “${esc(t)}”</div>`).join(''); })()}</div>` : ''}
         <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
       </div>
       <div class="tr-f-mid tr-log">${B.log.map((x) => x.fb
@@ -4091,7 +4091,13 @@ function trHelp(box, r) {
     if (row.noHold) { /* a quick answer – no hold */ }
     else if (row.reply && party !== 'driver' && !askedMM && !givesCar && !/make and model/i.test(row.reply)) row.hold = 'Okay. Can you please tell me the make and model of the vehicle?', row.first = 'ask'; // always ask the vehicle first
     else if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check|make and model|\?\s*$/i.test(row.reply)) row.hold = r.hold; // (not before a question like "make and model?") // customers / insurance: always hold first
-    if (row.reply) row.reply = trPref(r, row.reply); if (row.hold) row.hold = trPref(r, row.hold); // the team's preferred wording
+    if (row.reply) { // the team's preferred wording first, the other good answers as options
+      const orig = row.reply, main = trPref(r, orig), seen = new Set([main.toLowerCase()]);
+      const opts = row.off || H.log.some((x) => x.off) ? [] : [orig, ...((r.alts || {})[orig] || []), ...((r.alts || {})[main] || []), ...(row.alts || []).map((a) => a.reply)]
+        .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()) && !(/\byes,? i have one\b|it'?s a tow from/i.test(t)));
+      row.reply = main; row.alts = opts.slice(0, 3).map((t) => ({ reply: t }));
+    }
+    if (row.hold) row.hold = trPref(r, row.hold);
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
   };
@@ -4105,7 +4111,7 @@ function trHelp(box, r) {
         : `${hintRow.hold ? `<div class="tr-hint-hold">${hintRow.first === 'ask' ? '🚗 FIRST ASK' : '⏳ FIRST SAY'}: <b>${esc(hintRow.hold)}</b></div>` : ''}
            <div class="tr-hint-say">💬 ${hintRow.hold ? 'THEN SAY' : 'SAY'}: <b>${esc(trEta(hintRow.reply))}</b> <button class="sm ghost" data-say="${esc(hintRow.reply)}" aria-label="Listen">🔊</button></div>
            ${hintRow.eta ? `<div class="tr-hint-hold" style="margin-top:.35rem">⏱ Main ETA: <b>${esc(r.eta || '40 to 50 minutes')}</b> – say “four zero” clearly</div>` : ''}
-           ${hintRow.alts?.length ? `<div class="small muted" style="margin-top:.25rem">Or: ${hintRow.alts.map((a) => `“${esc(a.reply)}”`).join(' · ')}</div>` : ''}`)
+           ${hintRow.alts?.length ? `<div class="tr-opts">${hintRow.alts.map((a) => `<div class="small">or: “${esc(trEta(a.reply))}” <button class="sm ghost" data-say="${esc(trEta(a.reply))}">🔊</button></div>`).join('')}</div>` : ''}`)
       : greetFirst ? `<div class="tr-hint-say">👋 SAY: <b>${esc(r.greeting)}</b> <button class="sm ghost" data-say="${esc(r.greeting)}" aria-label="Listen">🔊</button></div>`
       : `<div class="small muted">${TR_STOPFN ? 'Listening… the answer to say will appear here.' : 'Press Start listening – the answer to say will appear here.'}</div>`;
     const name = H.party ? TR_PARTY[H.party] : '👤 Them';

@@ -813,6 +813,14 @@ function migrate(state) {
     }
     state.trainerInsMM = true;
   }
+  // one question can have more than one good answer
+  if (state.trainer && !state.trainerMulti) {
+    const T = state.trainer; T.alts = T.alts || {};
+    const add = (k, ...xs) => { const l = T.alts[k] = T.alts[k] || []; for (const x of xs) if (!l.includes(x)) l.unshift(x); };
+    add('Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.',
+      "Yes, there is a ticket available. I'm going to assign it to you right away.", 'Not right now, but if anything comes up, I will send it to you right away.');
+    state.trainerMulti = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
