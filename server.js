@@ -748,6 +748,28 @@ function migrate(state) {
     }
     state.trainerSaid = true;
   }
+  // driver's last ticket of the day; the "there IS a job" dialogue is for practice only (never suggested live)
+  if (state.trainer && !state.trainerLast) {
+    const T = state.trainer, id = () => crypto.randomBytes(6).toString('hex');
+    for (const d of T.dialogues) if (/when there IS a ticket/i.test(d.title)) d.practiceOnly = true;
+    T.dialogues.push(
+      { id: id(), party: 'driver', title: "Driver's last ticket of the day", situation: 'Driver says this is his last call, then he will go off / close.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'them', text: "This is my last ticket for today. After this one, I'm going to close." },
+        { who: 'me', text: 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.' },
+        { who: 'them', text: 'Okay, will do.' },
+        { who: 'me', text: 'Thank you. Drive safe, and let me know when you are back online.' } ] },
+      { id: id(), party: 'driver', title: 'Driver going off duty', situation: 'Driver is going home / logging off.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'them', text: "I'm done for the day, I'm going home. Don't send me any more calls." },
+        { who: 'me', text: "Alright, no problem. I won't send you any more tickets today. Thank you, drive safe." } ] },
+      { id: id(), party: 'driver', title: 'Driver needs dollies for the vehicle', situation: 'Driver says he needs dollies (or a winch) for this car.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'them', text: 'This Jeep Cherokee, I need dollies for it.' },
+        { who: 'me', text: "Alright, I've added it to the ticket. Please also upload the pictures." },
+        { who: 'them', text: 'Okay.' },
+        { who: 'me', text: 'Thank you. Let me know when it is loaded.' } ] },
+    );
+    T.rules.push({ id: id(), when: "last call, last ticket, last job, last tow, last one, going to close, going home, going off, done for the day, done for today, logging off, signing off, calling it a day, off duty, closing for today", rule: 'The driver is finishing for the day – do NOT offer a new job.', say: 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.' });
+    state.trainerLast = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1076,7 +1098,7 @@ function cleanDialogue(b, old = {}) {
   const title = String(b.title ?? old.title ?? '').trim().slice(0, 120); if (!title) bad('Give the dialogue a title');
   const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').trim().slice(0, 600) })).filter((l) => l.text).slice(0, 200);
   if (!lines.length) bad('Add at least one line');
-  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall };
+  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly };
 }
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, anyTime: !!u.anyTime, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,

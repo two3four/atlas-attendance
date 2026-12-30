@@ -3587,6 +3587,7 @@ TR_FIX.push(
   [/\b(two|too|total|toe)\s+(the|my|your|his)\s+(car|vehicle|truck)\b/gi, 'tow $2 $3'], [/\btotaling\b/gi, 'towing'], [/\bflat bed\b/gi, 'flatbed'], [/\bwinch out\b/gi, 'winch-out'],
   [/\b(cheruki|cherokie|cherokey|chair oki)\b/gi, 'Cherokee'], [/\b(camery|camri)\b/gi, 'Camry'], [/\b(corola|carolla)\b/gi, 'Corolla'], [/\b(sylvia|silverado)\b/gi, 'Silverado'], [/\b(ultima|altimo)\b/gi, 'Altima'],
   [/\b(checking|check|what's|whats|what is|for|on) (on |for )?the (80|eighty|eta|e t a|8 a|a t a)\b/gi, '$1 $2the ETA'], [/\bthe 80 for\b/gi, 'the ETA for'],
+  [/\b(wind turned|wind|when|win) (dolly|dollies|dolley)\b/gi, 'dollies'], [/\b(dolly|dolley|dollys)\b/gi, 'dollies'], [/\ba dollies\b/gi, 'dollies'], [/\bjerocky|jerokee|cherokey\b/gi, 'Cherokee'], [/\bwench\b/gi, 'winch'],
   [/\bheading (to word|towards|to wards|to ward)\b/gi, 'heading towards'], [/\broadside assistant\b/gi, 'roadside assistance'],
   [/\b(tonial|colonial|clonial|colonel|kolonial|cologne)\s+(twin|town|toeing|towing|toying|tolling|tooling|toning)\b/gi, 'Colonial Towing'], [/\b(acord|a chord)\b/gi, 'Accord'], [/\b(civics?)\b/gi, 'Civic'], [/\bjeep\b/gi, 'Jeep'], [/\bpolice report\b/gi, 'police report'], [/\bmotor club\b/gi, 'motor club']);
 const trFix = (t) => TR_FIX.reduce((x, [re, to]) => x.replace(re, to), String(t || '').trim());
@@ -3594,6 +3595,7 @@ const trFix = (t) => TR_FIX.reduce((x, [re, to]) => x.replace(re, to), String(t 
 const TR_TEEN = { 13: 30, 14: 40, 15: 50, 16: 60, 17: 70, 18: 80, 19: 90 };
 const TR_CARS = /\b(honda|toyota|ford|chevy|chevrolet|nissan|hyundai|kia|jeep|dodge|ram|gmc|bmw|mercedes|benz|audi|lexus|tesla|subaru|mazda|volkswagen|vw|acura|infiniti|buick|cadillac|chrysler|volvo|mitsubishi|lincoln|camry|corolla|civic|accord|altima|sentra|rogue|cherokee|wrangler|tahoe|silverado|malibu|equinox|explorer|escape|mustang|elantra|sonata|tucson|santa fe|optima|sorento|prius|rav4|highlander|tacoma|tundra|odyssey|pilot|cr-?v|f-?150|charger|durango|model [3sxy]|sedan|suv|pickup|minivan|coupe|hatchback)\b/i;
 const TR_ETAQ = /\b(eta|how long|how much (longer|time)|when (will|is|does|would) (he|she|the driver|the truck|someone|somebody|they)|arriv|how far|where is the driver|where's the driver|is he coming|is the driver coming|on (his|the) way|checking on the job)\b/i;
+const TR_OFF = /\b(last (call|ticket|job|tow|one|run)|going (to )?(close|home|off|offline)|go(ing)? off duty|off duty|done for (the|to) ?day|done for today|log(ging)? off|sign(ing)? off|calling it a day|closing for (the day|today)|clock(ing)? out|after this (one|call|ticket)? ?i'?m (done|closing|going))\b/i;
 const TR_SAYQ = /\b(did you say|you said|was that|is it|did he say)\b.*\b(1[3-9]|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/i;
 const trNums = (html) => html.replace(/\b(1[3-9]|[3-9]0)\b/g, (n) => { const o = TR_TEEN[n] || Object.keys(TR_TEEN).find((k) => TR_TEEN[k] === +n); return `${n} <span class="tr-num">(or ${o}?)</span>`; });
 /** words from all our dialogues – used to pick the best of the engine's guesses */
@@ -3818,7 +3820,7 @@ function trRuleHits(text, rules) {
 const TR_REPEAT = ['Sorry, can you please repeat that?', 'Sorry, could you say that a little slower, please?', 'Just to confirm, did you say …?'];
 function trHelp(box, r) {
   const them = [], mine = [];
-  for (const d of r.dialogues) d.lines.forEach((l, i) => {
+  for (const d of r.dialogues) if (!d.practiceOnly) d.lines.forEach((l, i) => {
     if (l.who === 'them' && trWords(l.text).length <= 2) return; // "Okay." / "Sure." – nothing to match
     if (l.who === 'them') { const rep = d.lines.slice(i + 1).find((x) => x.who === 'me'); const later = d.lines.slice(i + 1).find((x) => x.who === 'me' && /^thank you for holding/i.test(x.text)); them.push({ d, text: l.text, reply: rep?.text || null, later: later?.text || null }); }
     else mine.push({ d, text: l.text });
@@ -3890,7 +3892,7 @@ function trHelp(box, r) {
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
     const row = { at: now(), text, conf, who, snd, by: pressed ? 'button' : voice ? 'voice' : 'words' };
     if (who === 'me') { H.log.push(row); if (H.log.length > 200) H.log.shift(); return paint(); }
-    if (who === 'them') row.rules = trRuleHits(text, r.rules);
+    if (who === 'them') row.rules = trRuleHits(text, r.rules).filter((q) => H.party !== 'driver' || !/gave the vehicle|stay calm|make and model|they want the eta|never answer right away|driver's phone number/i.test(q.rule || '')); // customer rules don't apply to drivers
     const ack = who === 'them' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
@@ -3901,8 +3903,10 @@ function trHelp(box, r) {
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
     const ETA = r.eta || '40 to 50 minutes';
-    if (who === 'them' && TR_SAYQ.test(text)) { row.reply = `No sir, I said forty – four zero. ${ETA.charAt(0).toUpperCase() + ETA.slice(1)}.`; row.noHold = true; delete row.unclear; row.match = null; } // "did you say 14?"
+    if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
+    else if (who === 'them' && TR_SAYQ.test(text)) { row.reply = `No sir, I said forty – four zero. ${ETA.charAt(0).toUpperCase() + ETA.slice(1)}.`; row.noHold = true; delete row.unclear; row.match = null; } // "did you say 14?"
     else if (who === 'them' && TR_ETAQ.test(text)) { row.eta = true; if (!row.match || row.match.s < 0.5 || !/minutes|check with the driver|hold on/i.test(row.reply || '')) { row.reply = 'Please hold on, let me check with the driver.'; delete row.unclear; } }
+    if (row.reply && /\byes,? i have one\b|it'?s a tow from/i.test(row.reply)) { row.reply = 'Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.'; } // never invent a job
     const party = H.party || row.match?.d.party;
     const askedMM = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && ((x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || TR_CARS.test(x.text))));
     const givesCar = (row.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || (party !== 'driver' && TR_CARS.test(text));
