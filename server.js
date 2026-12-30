@@ -545,6 +545,63 @@ function migrate(state) {
         "The policy number is on the way by email. It happened today around 10 AM in Dallas, Texas. I'll send pictures and the driver's statement."),
     ] };
   }
+  // tow company: replace the trucking starter dialogues (not edited) with towing ones + dispatcher rules
+  if (state.trainer && !state.trainerTow) {
+    const D = (party, title, situation, ...ls) => ({ id: crypto.randomBytes(6).toString('hex'), party, title, situation, by: 'Starter', at: Date.now(), lines: ls.map((t, i) => ({ who: i % 2 ? 'me' : 'them', text: t })) });
+    state.trainer.dialogues = (state.trainer.dialogues || []).filter((d) => !(d.by === 'Starter' && !d.editedBy));
+    state.trainer.dialogues.push(
+      D('driver', 'Driver is online', 'Driver starts work and wants a job.',
+        "Hey, I'm online now. You can assign me a call.",
+        "Great, thanks. I'm sending you the next job in the app right now. Please accept it and tell me your ETA."),
+      D('driver', 'Driver asks for a job', 'Driver is free and asks if there is any call / load.',
+        'Do you have any calls for me? I just dropped the last car.',
+        "Yes, I have one. It's a tow from the highway exit 25 to the dealer. I'm sending the details now.",
+        'Okay, how far is it?',
+        "About 12 miles from you. The customer is waiting, so please go now and update me when you're on site."),
+      D('driver', 'No job right now', 'Driver asks for work but there is nothing yet.',
+        'Anything available? I am free.',
+        "Not right now. Please stay online and close to the city. I'll send you the next call as soon as it comes in."),
+      D('driver', 'Driver on site, customer not there', 'Driver reached the car but the customer is missing.',
+        "I'm on site. The car is here but the customer is not answering.",
+        "Okay, please take pictures of the car from all sides and wait ten minutes. I'll call the customer and the insurance now."),
+      D('driver', 'Driver cannot find the vehicle', 'Wrong or unclear location.',
+        "I'm at the address but I can't find the vehicle.",
+        "Let me check. I'll call the customer for the exact location and send you a pin. Please wait there a few minutes."),
+      D('insurance', 'Why is the ticket delayed?', 'Motor club / insurance asks why the customer is waiting so long.',
+        'Hi, why is this ticket delayed? The customer has been waiting for two hours.',
+        "Sorry for the delay. The driver is on the way now, his ETA is about 20 minutes. I'll update the ETA in the system right away."),
+      D('insurance', 'Time almost up – where is the driver?', 'Insurance calls near the ETA time.',
+        'Where is the driver? Is he going there? The ETA is almost over.',
+        "Yes, he's going there. He's about ten minutes away from the customer.",
+        'Okay, please update the ticket.',
+        "Sure, I'm updating it now. I'll let you know when he's on site."),
+      D('insurance', 'Driver already on site', 'Insurance asks for status while the driver is working.',
+        "Can you give me a status update on this job?",
+        "The driver is on site now and loading the vehicle. He will drop it at the shop in about 30 minutes."),
+      D('client', 'Customer waiting for hours', 'Stranded customer is angry about the wait.',
+        "Why is the driver not coming? I'm on the highway and I've been waiting for two hours!",
+        "I'm really sorry for the long wait. The driver is coming, he's not far, about 15 minutes away. I'll keep you updated.",
+        'Is he really coming?',
+        "Yes, he's on the way to you right now. Please stay in a safe place, he'll be there soon."),
+      D('client', "Customer asks for the driver's number", 'Rule: we never share the driver number.',
+        "Can you share the driver's number? I want to call him.",
+        "Sorry, we can't share the driver's number, but I can give him any message, and he'll call you when he's close."),
+      D('client', 'Customer in a hurry – leave the keys', 'Customer cannot wait at the car.',
+        "I can't wait anymore, I have to leave.",
+        "No problem. You can leave the keys in the car, on the dashboard or on the wheel, and keep one door unlocked. The driver will tow the car and we'll send you pictures.",
+        'Is that safe?',
+        "Yes, the driver will take pictures when he picks up the car and we'll update you when it's dropped."),
+      D('client', 'Customer asks where the car will go', 'Customer wants the drop-off details.',
+        'Where are you taking my car?',
+        "The car is going to the shop on your ticket. I can send you the address by text. Is this number good for messages?"),
+    );
+    state.trainer.rules = state.trainer.rules || [
+      { id: crypto.randomBytes(6).toString('hex'), when: "driver number, driver's number, his number, phone number, call the driver, contact the driver, talk to the driver", rule: "Never share the driver's phone number.", say: "Sorry, we can't share the driver's number, but I can give him any message, and he'll call you when he's close." },
+      { id: crypto.randomBytes(6).toString('hex'), when: 'waiting, hours, delayed, delay, late, still not, not coming, where is the driver', rule: 'Stay calm, say sorry, and give an ETA. Always say the driver is coming and not far.', say: "I'm really sorry for the wait. The driver is coming, he's not far – about 15 minutes away." },
+      { id: crypto.randomBytes(6).toString('hex'), when: "hurry, have to go, have to leave, can't wait, cannot wait, leave now", rule: 'If the customer is in a hurry, offer: leave the keys in the car (dashboard / wheel) and one door unlocked.', say: 'You can leave the keys on the dashboard or on the wheel and keep one door unlocked. The driver will tow the car and send pictures.' },
+    ];
+    state.trainerTow = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3361,7 +3418,7 @@ async function api(req, res, url, body) {
     const T = (db.trainer = db.trainer || { users: ['aliakbar', 'raheel'], scores: {}, dialogues: [] });
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
-      return send(res, 200, { dialogues: T.dialogues, me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined });
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined });
     }
     if (p === '/api/trainer' && m === 'POST') {
       const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
@@ -3375,6 +3432,10 @@ async function api(req, res, url, body) {
       const cur = (T.scores = T.scores || {})[me.username] || { sessions: 0, lines: 0, total: 0 };
       cur.sessions++; cur.lines += n; cur.total += sc * n; cur.avg = cur.lines ? Math.round(cur.total / cur.lines) : 0; cur.last = now;
       T.scores[me.username] = cur; await saveDb(); return send(res, 200, cur);
+    }
+    if (p === '/api/trainer/rules' && m === 'PUT') {
+      T.rules = (Array.isArray(body.rules) ? body.rules : []).slice(0, 100).map((x) => ({ id: /^[a-f0-9]{12}$/.test(x.id) ? x.id : crypto.randomBytes(6).toString('hex'), when: String(x.when || '').trim().slice(0, 400), rule: String(x.rule || '').trim().slice(0, 300), say: String(x.say || '').trim().slice(0, 400) })).filter((x) => x.when && (x.rule || x.say));
+      await saveDb(); return send(res, 200, { rules: T.rules });
     }
     if (p === '/api/trainer/users' && m === 'PUT') {
       if (me.role !== 'owner') throw new HttpError(403, 'Owner only');

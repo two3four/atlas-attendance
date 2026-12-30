@@ -838,3 +838,4 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .tr-now.warn { border-color: #d99a1e; background: #fff8ea; }
 .tr-said { font-size: 1.05rem; margin: .15rem 0; }
 .tr-say { font-size: 1.25rem; margin-top: .4rem; line-height: 1.35; }
+.tr-rule { margin-top: .35rem; padding: .35rem .55rem; border-radius: 10px; background: #fdecea; color: #8a1f14; font-size: .95rem; }

@@ -3575,8 +3575,8 @@ async function slipCard(el, r) {
 }
 
 /* ---------------- 🗣 English trainer (dispatch talk) – free: browser speech + matching your own dialogues ---------------- */
-const TR_PARTY = { driver: '🚚 Driver', client: '🏢 Client / broker', insurance: '🛡 Insurance' };
-const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's": 'it is', "don't": 'do not', "can't": 'can not', "won't": 'will not', "you're": 'you are', "we'll": 'we will', "that's": 'that is', "let's": 'let us', "haven't": 'have not', "gonna": 'going to', "wanna": 'want to' };
+const TR_PARTY = { driver: '🛻 Driver', client: '🙋 Customer', insurance: '🛡 Insurance / motor club' };
+const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's": 'it is', "don't": 'do not', "can't": 'can not', "won't": 'will not', "you're": 'you are', "we'll": 'we will', "that's": 'that is', "let's": 'let us', "haven't": 'have not', "gonna": 'going to', "wanna": 'want to', "gotta": 'got to', "where's": 'where is', "he's": 'he is', "she's": 'she is', "there's": 'there is', "ain't": 'is not', "y'all": 'you all' };
 const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
 const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please'.split(' '));
 /** How close two sentences are (0–1): shared words + shared word pairs. */
@@ -3608,7 +3608,7 @@ async function trainerView(v) {
   const r = await api('/api/trainer'); S.trData = r;
   const tabs = [['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['library', '📚 Teach / dialogues']];
   v.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🗣 English trainer</h2>${r.me ? `<span class="small muted">You: ${r.me.sessions} practice${r.me.sessions === 1 ? '' : 's'} · avg ${r.me.avg}%</span>` : ''}</div>
-    <p class="small muted" style="margin:.3rem 0 .6rem">Dispatch English with drivers, clients and insurance – practice with your own dialogues. Works best in Chrome (mic + voice are free, built into the browser).</p>
+    <p class="small muted" style="margin:.3rem 0 .6rem">Tow dispatch English with drivers, customers and insurance / motor clubs – learns from your own dialogues and rules. Works best in Chrome (mic + voice are free, built into the browser).</p>
     <div class="chips">${tabs.map(([k, l]) => `<button type="button" class="chip-btn ${S.trTab === k ? 'on' : ''}" data-trt="${k}">${l}</button>`).join('')}</div></div><div id="trBody"></div>`;
   v.querySelectorAll('[data-trt]').forEach((b) => b.onclick = () => { S.trTab = b.dataset.trt; trStop(); trainerView(v); });
   const box = v.querySelector('#trBody');
@@ -3683,6 +3683,11 @@ function trPractice(box, r) {
 }
 /* ----- Live call helper: listens on speaker, works out who is talking (from your dialogues), shows what to say back fast;
  *        when it can't understand, it tells the dispatcher to ask them to repeat. The call can be saved as a new dialogue. ----- */
+/** Rules ("never share the driver's number"…): a rule fires when one of its words / phrases is heard. */
+function trRuleHits(text, rules) {
+  const t = ' ' + trWords(text).join(' ') + ' ';
+  return (rules || []).filter((r) => String(r.when || '').split(',').map((w) => trWords(w).join(' ')).filter(Boolean).some((w) => t.includes(' ' + w + ' ')));
+}
 const TR_REPEAT = ['Sorry, can you please repeat that?', 'Sorry, could you say that a little slower, please?', 'Just to confirm, did you say …?'];
 function trHelp(box, r) {
   const them = [], mine = [];
@@ -3699,8 +3704,10 @@ function trHelp(box, r) {
     let who = 'them';
     if (m0 && m0.s > 0.45 && (!t0 || m0.s > t0.s + 0.1)) who = 'me'; // sounds like a dispatcher line = you
     const row = { at: now(), text, conf, who };
+    if (who === 'them') row.rules = trRuleHits(text, r.rules);
     if (who === 'them') {
       if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = t0.reply; row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); H.party = H.party || t0.d.party; }
+      else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
       else row.unclear = true; // not understood well → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
@@ -3717,8 +3724,9 @@ function trHelp(box, r) {
       <div id="trLive" class="small muted" style="margin-top:.4rem;min-height:1.2em"></div>
       ${last ? `<div class="tr-now ${last.unclear ? 'warn' : ''}">
         <div class="small muted">They said:</div><div class="tr-said">“${esc(last.text)}”</div>
+        ${(last.rules || []).filter((x) => x.rule).map((x) => `<div class="tr-rule">📏 <b>Rule:</b> ${esc(x.rule)}</div>`).join('')}
         ${last.unclear ? `<div class="tr-say">🙋 Say: <b>${esc(TR_REPEAT[0])}</b></div><div class="small muted">or: ${esc(TR_REPEAT[1])}</div>`
-          : `<div class="small muted" style="margin-top:.3rem">Means like: “${esc(last.match.text)}” <span class="pill off">${Math.round(last.match.s * 100)}%</span></div>
+          : `${last.match ? `<div class="small muted" style="margin-top:.3rem">Means like: “${esc(last.match.text)}” <span class="pill off">${Math.round(last.match.s * 100)}%</span></div>` : ''}
              <div class="tr-say">💬 Say: <b>${esc(last.reply)}</b></div>
              ${last.alts?.length ? `<div class="small muted">Other answers: ${last.alts.map((a) => `“${esc(a.reply)}”`).join(' · ')}</div>` : ''}`}
       </div>` : ''}
@@ -3791,10 +3799,28 @@ function trLibrary(box, r) {
     <ul class="list">${list.map((d) => `<li style="padding:.5rem 0"><div class="row between"><span><b>${esc(d.title)}</b> <span class="small muted">${TR_PARTY[d.party]} · ${d.lines.length} lines · by ${esc(d.editedBy || d.by || '')}</span></span>
       <span class="row" style="gap:.3rem"><button class="sm ghost" data-ed="${d.id}">Edit</button><button class="sm ghost" data-del="${d.id}">🗑</button></span></div>
       ${d.situation ? `<div class="small muted">📍 ${esc(d.situation)}</div>` : ''}</li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
+    <div class="row between" style="margin-top:1rem"><h3 style="margin:0">📏 Rules (${(r.rules || []).length})</h3><button class="sm secondary" id="trRuleAdd">+ Add rule</button></div>
+    <p class="small muted" style="margin:.2rem 0 .4rem">During a call, when the other person says one of the words, the helper shows the rule and what to say.</p>
+    <ul class="list">${(r.rules || []).map((x) => `<li style="padding:.45rem 0"><div class="row between"><b>${esc(x.rule || x.say)}</b><span class="row" style="gap:.3rem"><button class="sm ghost" data-red="${x.id}">Edit</button><button class="sm ghost" data-rdel="${x.id}">🗑</button></span></div>
+      <div class="small muted">When they say: ${esc(x.when)}</div>${x.say ? `<div class="small">💬 ${esc(x.say)}</div>` : ''}</li>`).join('') || '<li class="muted">No rules yet.</li>'}</ul>
     ${r.people?.length ? `<h3>Practice so far</h3><ul class="list">${r.people.map((x) => `<li class="row between" style="padding:.35rem 0"><span>${esc(x.name)}</span><span class="small">${x.sessions} practices · ${x.lines} answers · avg <b>${x.avg}%</b></span></li>`).join('')}</ul>` : ''}</div>`;
   box.querySelectorAll('[data-fp]').forEach((b) => b.onclick = () => { F.party = b.dataset.fp; trLibrary(box, r); });
   const edit = (d) => trEdit(d);
   box.querySelector('#trAdd').onclick = () => edit(null);
+  const saveRules = async (rules) => { await api('/api/trainer/rules', { method: 'PUT', body: { rules } }); trainerView(document.getElementById('view')); };
+  const editRule = (x) => openModal(`<h2>${x ? 'Edit' : 'Add'} rule</h2><form id="trR" class="grid">
+      <div class="full"><label>When they say (words or short phrases, separated by commas)</label><input name="when" required value="${esc(x?.when || '')}" placeholder="driver number, his number, call the driver"></div>
+      <div class="full"><label>Rule for the dispatcher</label><input name="rule" value="${esc(x?.rule || '')}" placeholder="Never share the driver's phone number."></div>
+      <div class="full"><label>What to say</label><textarea name="say" rows="3" placeholder="Sorry, we can't share the driver's number, but I can give him any message.">${esc(x?.say || '')}</textarea></div>
+      <div class="full row" style="gap:.5rem"><button>Save</button><button type="button" class="ghost" id="cx">Cancel</button></div></form>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    m.querySelector('#trR').onsubmit = (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+      const list = (r.rules || []).map((y) => (x && y.id === x.id ? { ...y, ...f } : y)); if (!x) list.push({ ...f });
+      withBtn(e.target.querySelector('button'), async () => { await saveRules(list); closeModal(); toast('Rule saved'); }); };
+  });
+  box.querySelector('#trRuleAdd').onclick = () => editRule(null);
+  box.querySelectorAll('[data-red]').forEach((b) => b.onclick = () => editRule((r.rules || []).find((x) => x.id === b.dataset.red)));
+  box.querySelectorAll('[data-rdel]').forEach((b) => b.onclick = () => { if (!confirm('Delete this rule?')) return; withBtn(b, () => saveRules((r.rules || []).filter((x) => x.id !== b.dataset.rdel))); });
   box.querySelectorAll('[data-ed]').forEach((b) => b.onclick = () => edit(r.dialogues.find((d) => d.id === b.dataset.ed)));
   box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (!confirm('Delete this dialogue?')) return; withBtn(b, async () => { await api('/api/trainer/' + b.dataset.del, { method: 'DELETE' }); trainerView(document.getElementById('view')); }); });
 }
