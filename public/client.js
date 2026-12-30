@@ -3710,9 +3710,14 @@ function trHelp(box, r) {
   const autoSave = async () => {
     const lines = [];
     H.log.forEach((x, i) => {
-      lines.push({ who: x.who, text: x.match && x.match.s >= 0.55 ? x.match.text : x.text }); // confident → save the clean sentence
+      let txt = x.match && x.match.s >= 0.55 ? x.match.text : x.text; // confident → save the clean sentence
+      txt = txt.charAt(0).toUpperCase() + txt.slice(1);
+      if (lines.some((l) => l.who === x.who && l.text === txt)) return; // already in this call
+      lines.push({ who: x.who, text: txt });
       const next = H.log[i + 1];
-      if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.hold) lines.push({ who: 'me', text: x.hold }); if (x.reply) lines.push({ who: 'me', text: x.reply }); else if (x.unclear) lines.push({ who: 'me', text: TR_REPEAT[0] }); }
+      const said = new Set(lines.filter((l) => l.who === 'me').map((l) => l.text));
+      const add = (t) => { if (t && !said.has(t)) { lines.push({ who: 'me', text: t }); said.add(t); } }; // never the same answer twice
+      if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.reply && !said.has(x.reply)) { add(x.hold); add(x.reply); } else if (x.unclear && lines[lines.length - 2]?.text !== TR_REPEAT[0]) lines.push({ who: 'me', text: TR_REPEAT[0] }); }
     });
     if (lines.length < 2 || H.savedLen === lines.length) return;
     const when = new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -3724,14 +3729,24 @@ function trHelp(box, r) {
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf) => {
     text = trFix(text);
+    if (trWords(text).length < 2 && !/^\d/.test(text)) return; // a single word – wait for more
+    const prev = H.log[H.log.length - 1];
+    if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) H.log.pop(); // same sentence, now longer
     const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
     let bt = best(text, inParty(them)); const all = best(text, them);
     if (!bt[0] || (all[0] && all[0].s > bt[0].s + 0.25)) bt = all; // much better match elsewhere – use it
     const bm = best(text, mine);
     const t0 = bt[0], m0 = bm[0];
     let who = 'them';
-    if (m0 && m0.s > 0.45 && (!t0 || m0.s > t0.s + 0.1)) who = 'me'; // sounds like a dispatcher line = you
+    // Who is talking? Free speech can't tell voices apart, so: the "Me" button, or it sounds like what we told you to say
+    const lastThem = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack);
+    const toldYou = [lastThem?.reply, lastThem?.hold, r.greeting, r.hold, ...TR_REPEAT].filter(Boolean);
+    const told = Math.max(0, ...toldYou.map((t) => trSim(text, t)));
+    if (H.meNext) { who = 'me'; H.meNext = false; }
+    else if (told >= 0.35 && (!t0 || told >= t0.s - 0.05)) who = 'me';
+    else if (m0 && m0.s > 0.45 && (!t0 || m0.s > t0.s + 0.1)) who = 'me'; // sounds like a dispatcher line = you
     const row = { at: now(), text, conf, who };
+    if (who === 'me') { H.log.push(row); if (H.log.length > 200) H.log.shift(); return paint(); }
     if (who === 'them') row.rules = trRuleHits(text, r.rules);
     const ack = who === 'them' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
@@ -3739,7 +3754,7 @@ function trHelp(box, r) {
       const asked = H.log.some((x) => /make and model/i.test(x.reply || '') || (x.who === 'me' && /make and model/i.test(x.text)));
       if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = asked && /make and model/i.test(t0.reply) && t0.later ? t0.later : t0.reply; /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); if (!H.fixed) H.party = H.party || t0.d.party; }
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
-      else row.unclear = true; // not understood well → ask to repeat
+      else if (trWords(text).length >= 4) row.unclear = true; // a real sentence we can't understand → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
     const party = row.match?.d.party || H.party;
@@ -3767,7 +3782,8 @@ function trHelp(box, r) {
              ${last.alts?.length ? `<div class="small muted">Other answers: ${last.alts.map((a) => `“${esc(a.reply)}”`).join(' · ')}</div>` : ''}`}
       </div>` : ''}
       <div class="row" style="gap:.4rem;flex-wrap:nowrap;margin-top:.6rem"><input id="trQ" placeholder="Or type what they said and press Enter"><button class="secondary" id="trQgo">Find</button></div>
-      ${H.log.length ? `<h3 style="margin:.8rem 0 .3rem">This call</h3><div class="tr-chat">${H.log.map((x) => `<div class="tr-msg ${x.who}">${x.who === 'me' ? '🧑 You' : (H.party ? TR_PARTY[H.party] : '👤 Them')}: ${esc(x.text)}${x.reply ? `<div class="small" style="margin-top:.2rem">💬 ${esc(x.reply)}</div>` : x.unclear ? '<div class="small bad-t">not clear – asked to repeat</div>' : ''}</div>`).join('')}</div>` : ''}
+      ${TR_STOPFN ? `<button type="button" id="trMe" class="tr-me ${H.meNext ? 'on' : ''}">${H.meNext ? '🧑 Next sentence = ME ✓' : '🧑 Tap before YOU speak'}</button>` : ''}
+      ${H.log.length ? `<h3 style="margin:.8rem 0 .3rem">This call <span class="small muted">(tap a line if the wrong person is shown)</span></h3><div class="tr-chat">${H.log.map((x, i) => `<div class="tr-msg ${x.who}" data-flip="${i}">${x.who === 'me' ? '🧑 You' : (H.party ? TR_PARTY[H.party] : '👤 Them')}: ${esc(x.text)}${x.reply ? `<div class="small" style="margin-top:.2rem">💬 ${esc(x.reply)}</div>` : x.unclear ? '<div class="small bad-t">not clear – asked to repeat</div>' : ''}</div>`).join('')}</div>` : ''}
     </div>`;
     const btn = box.querySelector('#trLis'), live = box.querySelector('#trLive');
     const begin = () => {
@@ -3785,6 +3801,9 @@ function trHelp(box, r) {
       });
     };
     box.querySelector('#trGreetSay')?.addEventListener('click', () => trSpeak(r.greeting));
+    box.querySelector('#trMe')?.addEventListener('click', () => { H.meNext = !H.meNext; paint(); });
+    box.querySelectorAll('[data-flip]').forEach((el) => el.onclick = () => { const x = H.log[+el.dataset.flip]; if (!x) return;
+      x.who = x.who === 'me' ? 'them' : 'me'; delete x.reply; delete x.hold; delete x.unclear; delete x.match; H.savedLen = -1; paint(); if (H.savedId && !TR_STOPFN) autoSave(); });
     const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };
     q.onkeydown = (e) => { if (e.key === 'Enter') go(); }; box.querySelector('#trQgo').onclick = go;
     box.querySelector('#trClear')?.addEventListener('click', () => { trStop(); H.log = []; H.party = null; H.fixed = false; H.savedId = null; H.savedLen = 0; paint(); });
@@ -3792,15 +3811,39 @@ function trHelp(box, r) {
   };
   paint();
 }
-/** Continuous listening with confidence; keeps going until stopped. */
+/** Listening for calls: one sentence at a time. Phones (Android Chrome) send every partial word as "final",
+ *  so we never trust that – a sentence is finished only after a short pause; growing text replaces itself. */
 function trListenConf(onText, onEnd) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
-  const r = new TR_REC(); r.lang = 'en-US'; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1; let stopped = false;
-  r.onresult = (e) => { for (let i = e.resultIndex; i < e.results.length; i++) { const a = e.results[i][0]; onText(a.transcript.trim(), e.results[i].isFinal, typeof a.confidence === 'number' && a.confidence > 0 ? a.confidence : null); } };
-  r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); } };
-  r.onend = () => { if (!stopped) { try { r.start(); } catch { /* */ } } };
-  try { r.start(); } catch { /* */ }
-  return () => { stopped = true; try { r.stop(); } catch { /* */ } };
+  let stopped = false, cur = '', conf = null, timer = null, lastSent = '', lastAt = 0, rec = null;
+  const flush = () => {
+    clearTimeout(timer); timer = null; const t = cur.trim(); cur = '';
+    if (!t) return;
+    const lt = t.toLowerCase();
+    if ((lt === lastSent || lastSent.startsWith(lt)) && Date.now() - lastAt < 6000) return; // same / shorter repeat
+    lastSent = lt; lastAt = Date.now(); onText(t, true, conf);
+  };
+  const start = () => {
+    if (stopped) return;
+    const r = new TR_REC(); rec = r; r.lang = 'en-US'; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+    r.onresult = (e) => {
+      let t = '';
+      for (let i = 0; i < e.results.length; i++) {
+        const x = e.results[i][0].transcript.trim(), lx = x.toLowerCase(), lt = t.toLowerCase(); if (!x) continue;
+        if (!t || lx.startsWith(lt)) t = x; // phones repeat the whole sentence so far
+        else if (!lt.includes(lx)) t = t + ' ' + x; // laptops send pieces
+        const c = e.results[i][0].confidence; if (typeof c === 'number' && c > 0) conf = c;
+      }
+      if (!t) return;
+      cur = t; onText(t, false, conf);
+      clearTimeout(timer); timer = setTimeout(flush, 1400); // a pause = end of the sentence
+    };
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); } };
+    r.onend = () => { flush(); if (!stopped) setTimeout(start, 120); };
+    try { r.start(); } catch { /* */ }
+  };
+  start();
+  return () => { stopped = true; flush(); try { rec?.stop(); } catch { /* */ } };
 }
 /* ----- Dialogues library: add / edit / delete (owner, admin, Ali, Raheel) ----- */
 function trParse(text, party) {
