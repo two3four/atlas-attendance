@@ -643,6 +643,19 @@ function migrate(state) {
     state.trainer.dialogues = (state.trainer.dialogues || []).filter((d) => !(d.by === 'Starter' && d.title === 'Customer asks where the car will go'));
     state.trainerNoDrop = true;
   }
+  // driver online / free / asks for a ticket → "no ticket right now, I'll send it right away"
+  if (state.trainer && !state.trainerOnline) {
+    const T = state.trainer, A = "Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.";
+    const fix = (title, them) => { const d = (T.dialogues || []).find((x) => x.by === 'Starter' && !x.editedBy && x.title === title); if (d) d.lines = [{ who: 'them', text: them }, { who: 'me', text: A }]; };
+    fix('Driver is online', "Hey, I'm online now.");
+    fix('No job right now', "I'm free. Please send me a job ticket.");
+    const j = (T.dialogues || []).find((x) => x.by === 'Starter' && !x.editedBy && x.title === 'Driver asks for a job');
+    if (j) j.title = 'Driver asks for a job (when there IS a ticket)';
+    T.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party: 'driver', title: 'Driver is free', situation: 'Driver says he is free and asks for work.', by: 'Starter', at: Date.now(), lines: [{ who: 'them', text: "I'm free now, do you have any ticket for me?" }, { who: 'me', text: A }] });
+    T.rules = T.rules || [];
+    T.rules.push({ id: crypto.randomBytes(6).toString('hex'), when: "online, i'm free, i am free, send me a job, send me a ticket, job ticket, any ticket, any job, any calls, assign me", rule: 'Driver wants work – if nothing is open, tell him you will send the next ticket right away.', say: A });
+    state.trainerOnline = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
