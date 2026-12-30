@@ -885,3 +885,4 @@ body.tr-focus-on { overflow: hidden; }
 .tr-fb.ok { background: #eef8f2; border-color: #1f9d63; } .tr-fb.bad { background: #fff3ee; border-color: #d0602f; }
 .tr-botcard { border: 2px solid var(--brand); }
 .tr-blog { border-top: 1px solid var(--line, #e3e7e5); padding: .45rem 0; } .tr-blog summary { cursor: pointer; }
+.tr-vote { margin-top: .3rem; padding-top: .3rem; border-top: 1px dashed #cfd8d3; }

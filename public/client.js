@@ -3744,6 +3744,14 @@ function trDrill(text, startAt = 0, onDone) {
   });
 }
 /* ----- 📞 Call with bot: a random driver / customer / insurance call in focus mode; feedback after every answer ----- */
+/** the answer the team prefers for a suggestion (after a 👎 "mine is better") */
+const trPref = (r, t) => { let x = t, n = 0; while (x && r.prefer?.[x] && n++ < 3) x = r.prefer[x]; return x; };
+async function trVote(r, suggested, better, accept, context, party, learnOnly) {
+  const res = await api('/api/trainer/prefer', { method: 'POST', body: { suggested, better, accept, context, party, learnOnly } });
+  if (!accept && context && party) { let d = r.dialogues.find((x) => x.learned && x.party === party); if (!d) r.dialogues.push(d = { id: 'tmp', party, title: '🧠 Learned', learned: true, lines: [] }); d.lines.push({ who: 'them', text: context }, { who: 'me', text: better }); } // use it right away
+  r.prefer = res.prefer; if (!accept && !learnOnly) { r.alts = r.alts || {}; (r.alts[suggested] = r.alts[suggested] || []).push(better); }
+  toast(accept ? '👍 Thanks – the app will keep suggesting this' : '👎 Learned – your answer will be suggested next time');
+}
 const trPick = (a) => a[Math.floor(Math.random() * a.length)];
 const TR_CARLIST = ['Toyota Camry', 'Honda Civic', 'Honda Accord', 'Nissan Altima', 'Nissan Rogue', 'Ford F-150', 'Ford Explorer', 'Chevy Malibu', 'Chevy Silverado', 'Jeep Grand Cherokee', 'Jeep Wrangler', 'Hyundai Elantra', 'Kia Sorento', 'Toyota RAV4', 'Toyota Highlander', 'Dodge Charger', 'Tesla Model 3', 'BMW X5', 'Subaru Outback', 'GMC Sierra'];
 const TR_COLORS = ['white', 'black', 'silver', 'gray', 'red', 'blue', 'dark green', 'gold'];
@@ -3805,11 +3813,11 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
           : them.length && B.voice ? `<div class="tr-hint-say">🎧 Listen to the ${esc(who.replace(/^\S+\s/, '').toLowerCase())} and answer. <button class="sm ghost" id="bSay">🔁 Repeat</button></div>`
           : them.length ? `<div class="tr-hint-heard"><span class="small muted">${esc(who)} says:</span></div><div class="tr-hint-say">“${esc(them.join(' '))}” <button class="sm ghost" id="bSay">🔊</button></div>`
           : `<div class="tr-hint-say">📞 The phone is ringing – ${d.party === 'driver' ? 'answer the driver' : 'answer the call'}.</div>`}</div>
-        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(d.lines[k].text)}</b> <button class="sm ghost" id="bHintSay">🔊</button></div>` : ''}
+        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trPref(r, d.lines[k].text))}</b> <button class="sm ghost" id="bHintSay">🔊</button></div>` : ''}
         <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
       </div>
       <div class="tr-f-mid tr-log">${B.log.map((x) => x.fb
-        ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}</div>`
+        ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}${x.score < 90 && !x.voted && trWords(x.said || '').length >= 3 ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" data-bup="${B.log.indexOf(x)}">👍 OK, I'll use it</button><button class="sm ghost" data-bdn="${B.log.indexOf(x)}">👎 My answer is better</button></div>` : x.voted ? `<br><span class="small muted">${x.voted === 'up' ? '👍 noted' : '👎 learned – your answer is now the best answer'}</span>` : ''}</div>`
         : `<div class="tr-msg ${x.who}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(who)}</span><br>${x.who !== 'me' && B.voice && !done ? '🔊 <i class="muted">(voice only)</i>' : esc(x.text)}</div>`).join('') || `<p class="small muted" style="text-align:center;margin-top:1.5rem">${esc(d.situation || '')}<br>Hold the button and answer like a real call.</p>`}</div>
       ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap;${B.voice ? 'display:none' : ''}"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
         <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer</button></div>`}
@@ -3818,7 +3826,9 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
     ov.querySelector('#bEnd').onclick = () => { if (!done && B.scores.length) finish(); close(); };
     if (ov.querySelector('#bSpk')) ov.querySelector('#bSpk').onclick = () => { B.speak = S.trBotSpeak = !B.speak; B.paint(); };
     ov.querySelector('#bHint')?.addEventListener('click', () => { B.hintAt = B.hintAt === k ? null : k; if (B.hintAt === k) B.hints = (B.hints || 0) + 1; B.paint(); });
-    ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(d.lines[k].text));
+    ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(trPref(r, d.lines[k].text)));
+    ov.querySelectorAll('[data-bup],[data-bdn]').forEach((b) => b.onclick = () => { const x = B.log[+(b.dataset.bup ?? b.dataset.bdn)]; const up = b.dataset.bup != null;
+      withBtn(b, async () => { await trVote(r, x.best, x.said, up, x.ctx, d.party); x.voted = up ? 'up' : 'down'; if (!up) { x.ok = true; const j = B.weak.lastIndexOf(x.said); if (j >= 0 && !x.tips?.length) B.weak.splice(j, 1); } B.paint(); }); });
     ov.querySelector('#bSay')?.addEventListener('click', () => trSpeak(them.join(' ')));
     ov.querySelector('#bNew')?.addEventListener('click', () => { close(); trBotCall(r, null, B.voice); });
     ov.querySelector('#bSame')?.addEventListener('click', () => { close(); trBotCall(r, again || d, B.voice); });
@@ -3826,14 +3836,14 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
     const answer = (said) => {
       said = trFix(said).trim(); if (!said) return;
       them.forEach((t) => B.log.push({ who: 'them', text: t }));
-      const want = d.lines[k].text, accepted = [want, ...((r.alts || {})[want] || [])];
+      const orig = d.lines[k].text, want = trPref(r, orig), accepted = [want, orig, ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || [])];
       let score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100); const g = trGrammar(said);
       const carGiven = d.lines.slice(0, k).some((l) => l.car) || B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
       if (d.party !== 'driver' && !carGiven && /\b(make|model)\b/i.test(said) && /\b(vehicle|car|make|model|details)\b/i.test(want)) score = Math.max(score, 85); // asking the make and model is always right before you know the ticket
       const needCar = /make and model/i.test(want) && !/\b(make|model|vehicle|car)\b/i.test(said) && d.lines.slice(k + 1).some((l) => l.car);
       const ok = score >= 60 && !needCar;
       B.hintAt = null;
-      B.log.push({ who: 'me', text: said }, { fb: true, ok, score, best: want, tips: needCar ? ['You forgot to ask the make and model of the vehicle.', ...g.tips] : g.tips, fixed: g.fixed });
+      B.log.push({ who: 'me', text: said }, { fb: true, ok, score, said, ctx: them.join(' '), best: want, tips: needCar ? ['You forgot to ask the make and model of the vehicle.', ...g.tips] : g.tips, fixed: g.fixed });
       B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length || needCar) B.weak.push(said);
       if (ok && score < 95 && !g.tips.length) api('/api/trainer/alt', { method: 'POST', body: { want, said } }).catch(() => {}); // learn his good wording
       if (needCar) { B.log.push({ who: 'them', text: trPick(['Hello? Can you check it for me?', 'So what do you need from me?', 'Okay… can you look it up?']) }); B.paint(); return; } // the bot waits until he asks for the car
@@ -4046,7 +4056,13 @@ function trHelp(box, r) {
     void told; void voice;
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
     const row = { at: now(), text, conf, who, snd, by: pressed ? 'button' : voice ? 'voice' : 'words' };
-    if (who === 'me') { H.log.push(row); if (H.log.length > 200) H.log.shift(); return paint(); }
+    if (who === 'me') {
+      const hr = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack && (x.reply || x.unclear)); // what the app suggested just before he spoke
+      if (hr && !hr.voted && !hr.reply && hr.unclear && trWords(text).length >= 3 && !/repeat|say that again|slower/i.test(text)) { row.sugg = 'Sorry, can you please repeat that?'; row.learnOnly = true; row.sugFrom = H.log.indexOf(hr); } // the app didn't know – learn his answer
+      else if (hr && !hr.voted && hr.reply) { const c = [hr.hold, hr.reply].filter(Boolean).map((t) => ({ t, s: trSim(text, t) })).sort((a, b) => b.s - a.s)[0];
+        if (c && c.s < 0.92 && trWords(text).length >= 3) { row.sugg = c.t; row.sugFrom = H.log.indexOf(hr); } }
+      H.log.push(row); if (H.log.length > 200) H.log.shift(); return paint();
+    }
     if (who === 'them') row.rules = trRuleHits(text, r.rules).filter((q) => H.party !== 'driver' || !/gave the vehicle|stay calm|make and model|they want the eta|never answer right away|driver's phone number/i.test(q.rule || '')); // customer rules don't apply to drivers
     const ack = who === 'them' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
@@ -4075,6 +4091,7 @@ function trHelp(box, r) {
     if (row.noHold) { /* a quick answer – no hold */ }
     else if (row.reply && party !== 'driver' && !askedMM && !givesCar && !/make and model/i.test(row.reply)) row.hold = 'Okay. Can you please tell me the make and model of the vehicle?', row.first = 'ask'; // always ask the vehicle first
     else if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check|make and model|\?\s*$/i.test(row.reply)) row.hold = r.hold; // (not before a question like "make and model?") // customers / insurance: always hold first
+    if (row.reply) row.reply = trPref(r, row.reply); if (row.hold) row.hold = trPref(r, row.hold); // the team's preferred wording
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
   };
@@ -4106,7 +4123,7 @@ function trHelp(box, r) {
         ${(last?.rules || []).filter((x) => x.rule).map((x) => `<div class="tr-rule">📏 <b>Rule:</b> ${esc(x.rule)}</div>`).join('')}
         ${hint}
       </div>`;
-    const logHtml = H.log.map((x, i) => `<div class="tr-msg ${x.who}" data-flip="${i}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(name)}</span><br>${trNums(esc(x.text))}${x.match && x.match.s >= 0.4 && x.who === 'them' ? `<div class="small muted">🧠 ${esc(x.match.text)}</div>` : ''}${x.reply ? `<div class="small" style="margin-top:.2rem">💬 ${esc(trEta(x.reply))}</div>` : ''}</div>`).join('');
+    const logHtml = H.log.map((x, i) => `<div class="tr-msg ${x.who}" data-flip="${i}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(name)}</span><br>${trNums(esc(x.text))}${x.match && x.match.s >= 0.4 && x.who === 'them' ? `<div class="small muted">🧠 ${esc(x.match.text)}</div>` : ''}${x.reply ? `<div class="small" style="margin-top:.2rem">💬 ${esc(trEta(x.reply))}</div>` : ''}${x.who === 'me' && x.sugg && !x.voted ? `<div class="tr-vote">${x.learnOnly ? `<span class="small muted">The app didn't know what to say here.</span><div class="row" style="gap:.3rem;margin-top:.2rem"><button class="sm ghost" data-vdn="${i}">🧠 Learn my answer</button></div>` : `<span class="small muted">App suggested: “${esc(x.sugg)}”</span><div class="row" style="gap:.3rem;margin-top:.2rem"><button class="sm ghost" data-vup="${i}">👍 App's answer is good</button><button class="sm ghost" data-vdn="${i}">👎 Mine is better</button></div>`}</div>` : x.voted ? `<div class="small muted">${x.voted === 'up' ? '👍 kept the app\'s answer' : '👎 learned your answer'}</div>` : ''}</div>`).join('');
     const meBtn = `<button type="button" id="trMe" class="tr-me ${H.meHold ? 'on' : ''}">${H.meHold ? '🧑 Dispatcher speaking… (let go when done)' : '🧑 HOLD while YOU speak'}</button>`;
     const typeRow = `<div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="trQ" placeholder="Type what they said and press Enter"><button class="secondary" id="trQgo">Find</button></div>`;
     document.body.classList.toggle('tr-focus-on', !!TR_STOPFN);
@@ -4175,6 +4192,8 @@ function trHelp(box, r) {
         document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up); };
       me.oncontextmenu = (e) => e.preventDefault();
     }
+    box.querySelectorAll('[data-vup],[data-vdn]').forEach((b) => b.onclick = (e) => { e.stopPropagation(); const x = H.log[+(b.dataset.vup ?? b.dataset.vdn)]; if (!x) return; const up = b.dataset.vup != null;
+      withBtn(b, async () => { await trVote(r, x.sugg, x.text, up, H.log[x.sugFrom]?.text, H.party || H.log[x.sugFrom]?.match?.d.party, x.learnOnly); x.voted = up ? 'up' : 'down'; const h = H.log[x.sugFrom]; if (h) h.voted = true; paint(); }); });
     box.querySelectorAll('[data-flip]').forEach((el) => el.onclick = () => { const x = H.log[+el.dataset.flip]; if (!x) return;
       x.who = x.who === 'me' ? 'them' : 'me'; trLearn(x.who, x.snd); delete x.reply; delete x.hold; delete x.unclear; delete x.match; H.savedLen = -1; paint(); if (H.savedId && !TR_STOPFN) autoSave(); });
     const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };

@@ -1141,7 +1141,7 @@ function cleanDialogue(b, old = {}) {
   const title = String(b.title ?? old.title ?? '').trim().slice(0, 120); if (!title) bad('Give the dialogue a title');
   const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').trim().slice(0, 600) })).filter((l) => l.text).slice(0, 200);
   if (!lines.length) bad('Add at least one line');
-  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly };
+  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly, learned: !!old.learned };
 }
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, anyTime: !!u.anyTime, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
@@ -3630,7 +3630,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
     }
     if (p === '/api/trainer' && m === 'POST') {
       const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
@@ -3665,6 +3665,32 @@ async function api(req, res, url, body) {
       if (m === 'DELETE') T.botLogs = T.botLogs.filter((x) => x !== L);
       else { const i = Number(body.i); if (L.lines[i]?.who === 'me') { L.lines[i].corrected = String(body.text || '').trim().slice(0, 400); L.editedBy = me.username; } }
       await saveDb(); return send(res, 200, { ok: true });
+    }
+    if (p === '/api/trainer/prefer' && m === 'POST') { // 👍 the app's suggestion was good / 👎 the dispatcher's own answer is better – learn it
+      const sug = String(body.suggested || '').trim().slice(0, 400);
+      let better = String(body.better || '').trim().replace(/\s+/g, ' ').replace(/\bi\b/g, 'I').slice(0, 400); // tidy the spoken words
+      if (better) { better = better.charAt(0).toUpperCase() + better.slice(1); if (!/[.?!]$/.test(better)) better += /^(can|could|may|what|where|when|how|is|are|do|does|will|would)\b/i.test(better) ? '?' : '.'; }
+      if (!sug) bad('Missing suggestion');
+      T.votes = T.votes || {}; const v = T.votes[sug] = T.votes[sug] || { up: 0, down: 0 };
+      if (body.accept) { v.up++; if (T.prefer?.[sug] && body.keepOriginal) delete T.prefer[sug]; }
+      else {
+        if (!better || better.split(/\s+/).length < 2) bad('Missing your answer');
+        if (!body.learnOnly) { // (learnOnly: the app had no answer – only learn it for this question)
+          v.down++; T.prefer = T.prefer || {}; T.prefer[sug] = better;
+          T.alts = T.alts || {}; const a = T.alts[sug] = T.alts[sug] || []; if (!a.some((x) => x.toLowerCase() === better.toLowerCase())) { a.push(better); if (a.length > 6) a.shift(); }
+        }
+        const ctx = String(body.context || '').trim().slice(0, 400), party = ['driver', 'client', 'insurance'].includes(body.party) ? body.party : '';
+        T.preferLog = (T.preferLog || []).concat({ sug, better, ctx, party, by: me.username, at: now }).slice(-300);
+        if (ctx && party) { // the caller's words + the dispatcher's better answer → a learned dialogue (used by live hints and bot calls)
+          const title = '🧠 Learned from the team – ' + { driver: 'driver', client: 'customer', insurance: 'insurance' }[party];
+          let d = T.dialogues.find((x) => x.learned && x.party === party);
+          if (!d) { d = { id: crypto.randomBytes(6).toString('hex'), party, title, situation: 'Answers the dispatchers said were better than the app\'s suggestion (👎 Mine is better).', by: displayName(me.username), at: now, learned: true, lines: [] }; T.dialogues.push(d); }
+          const k = d.lines.findIndex((l, i) => l.who === 'them' && l.text.toLowerCase() === ctx.toLowerCase() && d.lines[i + 1]);
+          if (k >= 0) d.lines[k + 1].text = better; else d.lines.push({ who: 'them', text: ctx }, { who: 'me', text: better });
+          d.lines = d.lines.slice(-200); d.editedBy = me.username;
+        }
+      }
+      await saveDb(); return send(res, 200, { prefer: T.prefer || {} });
     }
     if (p === '/api/trainer/botstat' && m === 'POST') { // how well this person handles each bot scenario (weak ones come back more often)
       T.botStats = T.botStats || {}; const st = T.botStats[me.username] = T.botStats[me.username] || {};
