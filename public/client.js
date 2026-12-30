@@ -3579,16 +3579,23 @@ const TR_PARTY = { driver: '🛻 Driver', client: '🙋 Customer', insurance: '�
 const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's": 'it is', "don't": 'do not', "can't": 'can not', "won't": 'will not', "you're": 'you are', "we'll": 'we will', "that's": 'that is', "let's": 'let us', "haven't": 'have not', "gonna": 'going to', "wanna": 'want to', "gotta": 'got to', "where's": 'where is', "he's": 'he is', "she's": 'she is', "there's": 'there is', "ain't": 'is not', "y'all": 'you all' };
 const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
 const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please'.split(' '));
-/** How close two sentences are (0–1): shared words + shared word pairs. */
+/** Words speech often gets wrong on tow calls → what was meant. */
+const TR_FIX = [[/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
+  [/\bticket (i\.?d|eye d)\b/gi, 'ticket ID'], [/\bpick up\b/gi, 'pickup'], [/\bdrop off\b/gi, 'drop-off'], [/\bfree way\b/gi, 'freeway'], [/\bhigh way\b/gi, 'highway'], [/\bmotor club\b/gi, 'motor club'], [/\bcolonial toeing\b/gi, 'Colonial Towing'], [/\bon line\b/gi, 'online'], [/\bnot their\b/gi, 'not there'], [/\bu\b/g, 'you'], [/\bur\b/g, 'your'], [/\bpls\b/gi, 'please']];
+const trFix = (t) => TR_FIX.reduce((x, [re, to]) => x.replace(re, to), String(t || '').trim());
+/** Rough "sounds like" key, so a misheard word ("tickit", "drivr") still matches. */
+const trSound = (w) => (w = w.length > 4 ? w.replace(/s$/, '') : w, w.length < 5 ? w : (w[0] + w.slice(1).replace(/[aeiouyhw]/g, '').replace(/ck|q/g, 'k').replace(/ph/g, 'f').replace(/z/g, 's').replace(/(.)\1+/g, '$1')).slice(0, 5));
+/** How close two sentences are (0–1): shared words (or sound-alike words) + shared word pairs. */
 function trSim(a, b) {
-  const A = trWords(a), B = trWords(b); if (!A.length || !B.length) return 0;
-  const key = (w) => w.filter((x) => !TR_STOP.has(x));
+  const A = trWords(trFix(a)), B = trWords(trFix(b)); if (!A.length || !B.length) return 0;
+  const key = (w) => w.filter((x) => !TR_STOP.has(x)).map(trSound);
   const ka = new Set(key(A)), kb = new Set(key(B));
   const inter = [...ka].filter((x) => kb.has(x)).length;
   const recall = inter / (kb.size || 1), prec = inter / (ka.size || 1); // b = the wanted sentence: did you use its key words?
   const bg = (w) => new Set(w.slice(1).map((x, i) => w[i] + ' ' + x)); const ba = bg(A), bb = bg(B);
   const bi = [...ba].filter((x) => bb.has(x)).length / (bb.size || 1);
-  return Math.min(1, recall * 0.65 + prec * 0.15 + bi * 0.35);
+  const short = Math.min(1, (kb.size + 1) / (ka.size || 1)); // a long sentence shouldn't match a one-word line like "Sure."
+  return Math.min(1, (recall * 0.65 + prec * 0.15 + bi * 0.35) * short);
 }
 const trMissing = (said, want) => { const s0 = new Set(trWords(said)); return [...new Set(trWords(want).filter((w) => !TR_STOP.has(w) && w.length > 2 && !s0.has(w)))]; };
 function trSpeak(text, rate = 0.92) { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'en-US'; u.rate = rate; speechSynthesis.speak(u); } catch { /* no voice */ } }
@@ -3686,14 +3693,16 @@ function trPractice(box, r) {
  *        when it can't understand, it tells the dispatcher to ask them to repeat. The call can be saved as a new dialogue. ----- */
 /** Rules ("never share the driver's number"…): a rule fires when one of its words / phrases is heard. */
 function trRuleHits(text, rules) {
-  const t = ' ' + trWords(text).join(' ') + ' ';
-  return (rules || []).filter((r) => String(r.when || '').split(',').map((w) => trWords(w).join(' ')).filter(Boolean).some((w) => t.includes(' ' + w + ' ')));
+  const snd = (x) => trWords(trFix(x)).map(trSound).join(' ');
+  const t = ' ' + snd(text) + ' ';
+  return (rules || []).filter((r) => String(r.when || '').split(',').map((w) => snd(w)).filter(Boolean).some((w) => t.includes(' ' + w + ' ')));
 }
 const TR_REPEAT = ['Sorry, can you please repeat that?', 'Sorry, could you say that a little slower, please?', 'Just to confirm, did you say …?'];
 function trHelp(box, r) {
   const them = [], mine = [];
   for (const d of r.dialogues) d.lines.forEach((l, i) => {
-    if (l.who === 'them') { const rep = d.lines.slice(i + 1).find((x) => x.who === 'me'); them.push({ d, text: l.text, reply: rep?.text || null }); }
+    if (l.who === 'them' && trWords(l.text).length <= 2) return; // "Okay." / "Sure." – nothing to match
+    if (l.who === 'them') { const rep = d.lines.slice(i + 1).find((x) => x.who === 'me'); const later = d.lines.slice(i + 1).find((x) => x.who === 'me' && /^thank you for holding/i.test(x.text)); them.push({ d, text: l.text, reply: rep?.text || null, later: later?.text || null }); }
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
@@ -3701,7 +3710,7 @@ function trHelp(box, r) {
   const autoSave = async () => {
     const lines = [];
     H.log.forEach((x, i) => {
-      lines.push({ who: x.who, text: x.text });
+      lines.push({ who: x.who, text: x.match && x.match.s >= 0.55 ? x.match.text : x.text }); // confident → save the clean sentence
       const next = H.log[i + 1];
       if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.hold) lines.push({ who: 'me', text: x.hold }); if (x.reply) lines.push({ who: 'me', text: x.reply }); else if (x.unclear) lines.push({ who: 'me', text: TR_REPEAT[0] }); }
     });
@@ -3714,6 +3723,7 @@ function trHelp(box, r) {
   const best = (text, list) => list.map((p) => ({ ...p, s: trSim(text, p.text) })).sort((a, b) => b.s - a.s);
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf) => {
+    text = trFix(text);
     const bt = best(text, them), bm = best(text, mine);
     const t0 = bt[0], m0 = bm[0];
     let who = 'them';
@@ -3723,7 +3733,8 @@ function trHelp(box, r) {
     const ack = who === 'them' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
-      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = t0.reply; row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); H.party = H.party || t0.d.party; }
+      const asked = H.log.some((x) => /make and model/i.test(x.reply || '') || (x.who === 'me' && /make and model/i.test(x.text)));
+      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = asked && /make and model/i.test(t0.reply) && t0.later ? t0.later : t0.reply; /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); H.party = H.party || t0.d.party; }
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
       else row.unclear = true; // not understood well → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
@@ -3747,7 +3758,7 @@ function trHelp(box, r) {
         <div class="small muted">They said:</div><div class="tr-said">“${esc(last.text)}”</div>
         ${(last.rules || []).filter((x) => x.rule).map((x) => `<div class="tr-rule">📏 <b>Rule:</b> ${esc(x.rule)}</div>`).join('')}
         ${last.unclear ? `<div class="tr-say">🙋 Say: <b>${esc(TR_REPEAT[0])}</b></div><div class="small muted">or: ${esc(TR_REPEAT[1])}</div>`
-          : `${last.match ? `<div class="small muted" style="margin-top:.3rem">Means like: “${esc(last.match.text)}” <span class="pill off">${Math.round(last.match.s * 100)}%</span></div>` : ''}
+          : `${last.match ? `<div class="tr-guess">🧠 Probably said: <b>“${esc(last.match.text)}”</b> <span class="pill off">${Math.round(last.match.s * 100)}%</span></div>` : ''}
              ${last.hold ? `<div class="tr-hold">⏳ First say: <b>${esc(last.hold)}</b> <span class="small muted">(check the dashboard / driver, then come back)</span></div>` : ''}
              <div class="tr-say">💬 ${last.hold ? 'Then say' : 'Say'}: <b>${esc(last.reply)}</b></div>
              ${last.alts?.length ? `<div class="small muted">Other answers: ${last.alts.map((a) => `“${esc(a.reply)}”`).join(' · ')}</div>` : ''}`}
@@ -3801,10 +3812,17 @@ function trEdit(d, fromCall = false) {
       <div class="full"><label>Situation (optional)</label><input name="situation" value="${esc(d?.situation || '')}" placeholder="What is happening in this call"></div>
       <div class="full"><label>Conversation – one line each, start with <b>Driver:</b> / <b>Client:</b> / <b>Insurance:</b> or <b>Me:</b> (the dispatcher). Fix any wrong words and put the <b>best answer</b> after each question.</label>
         <textarea name="text" rows="10" placeholder="Driver: I'm running late, ETA 3:30.&#10;Me: Thanks for letting me know, I'll update the shipper.">${esc(d ? trToText(d) : '')}</textarea>
-        <div class="row" style="gap:.4rem;margin-top:.3rem"><button type="button" class="sm secondary" data-dict="them">🎤 Speak their line</button><button type="button" class="sm secondary" data-dict="me">🎤 Speak my answer</button><span class="small muted" id="dictLive"></span></div></div>
+        <div class="row" style="gap:.4rem;margin-top:.3rem"><button type="button" class="sm secondary" data-dict="them">🎤 Speak their line</button><button type="button" class="sm secondary" data-dict="me">🎤 Speak my answer</button><button type="button" class="sm" id="trRefine">✨ Refine</button><span class="small muted" id="dictLive"></span></div></div>
       <div class="full row" style="gap:.5rem"><button>Save</button><button type="button" class="ghost" id="cx">Cancel</button></div></form>`, (m) => {
     const ta = m.querySelector('textarea[name=text]'), sel = m.querySelector('select[name=party]'), live = m.querySelector('#dictLive');
     m.querySelector('#cx').onclick = () => { trStop(); closeModal(); };
+    m.querySelector('#trRefine').onclick = () => { // fix misheard words and swap unclear lines for the closest known sentence
+      const known = []; for (const x of S.trData?.dialogues || []) if (!d || x.id !== d.id) x.lines.forEach((l) => known.push(l));
+      const lines = trParse(ta.value, sel.value); let n = 0;
+      const out = lines.map((l) => { const fixed = trFix(l.text); let best = null, bs = 0; for (const k of known) if (k.who === l.who) { const v = trSim(fixed, k.text); if (v > bs) { bs = v; best = k; } }
+        const t = best && bs >= 0.5 ? best.text : fixed; if (t !== l.text) n++; return { ...l, text: t[0] ? t[0].toUpperCase() + t.slice(1) : t }; });
+      ta.value = trToText({ party: sel.value, lines: out }); toast(n ? `Refined ${n} line${n === 1 ? '' : 's'} – check them, then Save` : 'Nothing to refine');
+    };
     m.querySelectorAll('[data-dict]').forEach((b) => b.onclick = () => {
       if (TR_STOPFN) { trStop(); return; }
       const who = b.dataset.dict, label = who === 'me' ? 'Me' : { driver: 'Driver', client: 'Client', insurance: 'Insurance' }[sel.value];
