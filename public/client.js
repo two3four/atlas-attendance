@@ -3682,6 +3682,23 @@ function trGrammar(t) {
   if (fixed) fixed = fixed.charAt(0).toUpperCase() + fixed.slice(1);
   return { fixed, tips };
 }
+/** clean up a dispatcher's spoken answer before the app suggests it: grammar fixes, I / contractions, commas, full stop */
+function trRefine(t) {
+  let x = String(t || '').trim().replace(/\s+/g, ' ');
+  if (!x) return x;
+  x = x.replace(/^(uh+|um+|hmm+|so|yeah so|okay so)[, ]+/i, '').replace(/\b(\w+) \1\b/gi, '$1'); // fillers, "the the"
+  x = trGrammar(x).fixed;
+  const C = [[/\bi\b/g, 'I'], [/\bim\b/gi, "I'm"], [/\bive\b/gi, "I've"], [/\bill\b(?= (send|call|check|update|let|ask|give|tell|keep|be))/gi, "I'll"], [/\bdont\b/gi, "don't"], [/\bcant\b/gi, "can't"], [/\bwont\b/gi, "won't"], [/\bdidnt\b/gi, "didn't"], [/\bdoesnt\b/gi, "doesn't"], [/\bisnt\b/gi, "isn't"], [/\bhes\b/gi, "he's"], [/\bthats\b/gi, "that's"], [/\bwhats\b/gi, "what's"], [/\btheres\b/gi, "there's"], [/\byoure\b/gi, "you're"], [/\bok\b/gi, 'okay'], [/\bpls\b|\bplz\b/gi, 'please']];
+  for (const [re, to] of C) x = x.replace(re, to);
+  x = x.replace(/^(okay|alright|all right|sure|yes|yeah|no problem|no sir|no ma'am|sorry|thank you|thanks|hi|hello)\b(?![,.!?])\s+(?=\w)/i, '$1, ');
+  x = x.replace(/\b(great|okay|alright)\s+(thanks|thank you)\b/gi, '$1, $2').replace(/\b(the driver|driver)(?:'s)? (number|phone number|phone)\b/gi, "the driver's $2").replace(/\bthe the\b/gi, 'the');
+  x = x.replace(/\b(know|driver|now|minutes|sir|ma'am|right away|today|ticket)\s+(I|he|she|we|they|the driver)\s+(will|'ll|am|is|just|can|should)\b/g, '$1, $2 $3'); // join two sentences with a comma
+  x = x.replace(/([a-z])\s+(but|so that)\s/gi, '$1, $2 '); // "Alright I just…" → "Alright, I just…"
+  x = x.replace(/\b(please hold on)(?![,.!?])\s+(let me)/i, '$1, $2').replace(/\s+([,.!?])/g, '$1');
+  x = x.charAt(0).toUpperCase() + x.slice(1);
+  if (!/[.?!]$/.test(x)) x += /^(can|could|may|what|where|when|how|is|are|do|does|did|will|would|who|which)\b/i.test(x) ? '?' : '.';
+  return x;
+}
 /** the coach: what you said on real calls → the better way, and practise it 10 times */
 function trCoach(box, r) {
   const good = []; for (const d of r.dialogues) if (!d.fromCall) d.lines.forEach((l) => { if (l.who === 'me') good.push(l.text); });
@@ -3749,13 +3766,14 @@ function trDrill(text, startAt = 0, onDone) {
 /** the answer the team prefers for a suggestion (after a 👎 "mine is better") */
 const trPref = (r, t) => { let x = t, n = 0; while (x && r.prefer?.[x] && n++ < 3) x = r.prefer[x]; return x; };
 async function trVote(r, suggested, better, accept, context, party, learnOnly) {
+  if (better) better = trRefine(better); // learn the cleaned-up version
   const res = await api('/api/trainer/prefer', { method: 'POST', body: { suggested, better, accept, context, party, learnOnly } });
   if (!accept && context && party) { let d = r.dialogues.find((x) => x.learned && x.party === party); if (!d) r.dialogues.push(d = { id: 'tmp', party, title: '🧠 Learned', learned: true, lines: [] }); d.lines.push({ who: 'them', text: context }, { who: 'me', text: better }); } // use it right away
   r.prefer = res.prefer; if (!accept && !learnOnly) { r.alts = r.alts || {}; (r.alts[suggested] = r.alts[suggested] || []).push(better); }
   toast(accept ? '👍 Thanks – the app will keep suggesting this' : '👎 Learned – your answer is now the first suggestion (the old one stays as another option)');
 }
 /** the model answer for a dialogue line: on a real call, the app's hint when the dispatcher's own words had mistakes */
-const trModel = (r, l) => trPref(r, l.hint && trGrammar(l.text).tips.length ? l.hint : l.text);
+const trModel = (r, l) => trRefine(trPref(r, l.hint && trGrammar(l.text).tips.length ? l.hint : l.text));
 const trPick = (a) => a[Math.floor(Math.random() * a.length)];
 const TR_CARLIST = ['Toyota Camry', 'Honda Civic', 'Honda Accord', 'Nissan Altima', 'Nissan Rogue', 'Ford F-150', 'Ford Explorer', 'Chevy Malibu', 'Chevy Silverado', 'Jeep Grand Cherokee', 'Jeep Wrangler', 'Hyundai Elantra', 'Kia Sorento', 'Toyota RAV4', 'Toyota Highlander', 'Dodge Charger', 'Tesla Model 3', 'BMW X5', 'Subaru Outback', 'GMC Sierra'];
 const TR_COLORS = ['white', 'black', 'silver', 'gray', 'red', 'blue', 'dark green', 'gold'];
@@ -3817,7 +3835,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
           : them.length && B.voice ? `<div class="tr-hint-say">🎧 Listen to the ${esc(who.replace(/^\S+\s/, '').toLowerCase())} and answer. <button class="sm ghost" id="bSay">🔁 Repeat</button></div>`
           : them.length ? `<div class="tr-hint-heard"><span class="small muted">${esc(who)} says:</span></div><div class="tr-hint-say">“${esc(them.join(' '))}” <button class="sm ghost" id="bSay">🔊</button></div>`
           : `<div class="tr-hint-say">📞 The phone is ringing – ${d.party === 'driver' ? 'answer the driver' : 'answer the call'}.</div>`}</div>
-        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trModel(r, d.lines[k]))}</b> <button class="sm ghost" id="bHintSay">🔊</button>${(() => { const o = d.lines[k].text, m = trModel(r, d.lines[k]), xs = [...new Set([o, ...((r.alts || {})[o] || [])])].filter((t) => t !== m).slice(0, 2); return xs.map((t) => `<div class="small">or: “${esc(t)}”</div>`).join(''); })()}</div>` : ''}
+        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trModel(r, d.lines[k]))}</b> <button class="sm ghost" id="bHintSay">🔊</button>${(() => { const o = d.lines[k].text, m = trModel(r, d.lines[k]), xs = [...new Set([o, ...((r.alts || {})[o] || [])].map(trRefine))].filter((t) => t.toLowerCase() !== m.toLowerCase()).slice(0, 2); return xs.map((t) => `<div class="small">or: “${esc(t)}”</div>`).join(''); })()}</div>` : ''}
         <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
       </div>
       <div class="tr-f-mid tr-log">${B.log.map((x) => x.fb
@@ -3841,7 +3859,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
       said = trFix(said).trim(); if (!said) return;
       them.forEach((t) => B.log.push({ who: 'them', text: t }));
       const ln = d.lines[k], orig = ln.text, hintAns = ln.hint && trGrammar(orig).tips.length ? ln.hint : null; // a real call: if the dispatcher's words had mistakes, the app's hint is the model answer
-      const want = trPref(r, hintAns || orig), accepted = [want, orig, ...(ln.hint ? [ln.hint] : []), ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || [])];
+      const want = trRefine(trPref(r, hintAns || orig)), accepted = [want, orig, ...(ln.hint ? [ln.hint] : []), ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || [])];
       let score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100); const g = trGrammar(said);
       const carGiven = d.lines.slice(0, k).some((l) => l.car) || B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
       if (d.party !== 'driver' && !carGiven && /\b(make|model)\b/i.test(said) && /\b(vehicle|car|make|model|details)\b/i.test(want)) score = Math.max(score, 85); // asking the make and model is always right before you know the ticket
@@ -4100,9 +4118,10 @@ function trHelp(box, r) {
       const orig = row.reply, main = trPref(r, orig), seen = new Set([main.toLowerCase()]);
       const opts = row.off || H.log.some((x) => x.off) ? [] : [orig, ...((r.alts || {})[orig] || []), ...((r.alts || {})[main] || []), ...(row.alts || []).map((a) => a.reply)]
         .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()) && !(/\byes,? i have one\b|it'?s a tow from/i.test(t)));
-      row.reply = main; row.alts = opts.slice(0, 3).map((t) => ({ reply: t }));
+      const R = trRefine(main), seen2 = new Set([R.toLowerCase()]);
+      row.reply = R; row.alts = opts.map(trRefine).filter((t) => !seen2.has(t.toLowerCase()) && seen2.add(t.toLowerCase())).slice(0, 3).map((t) => ({ reply: t })); // every suggestion is cleaned up first
     }
-    if (row.hold) row.hold = trPref(r, row.hold);
+    if (row.hold) row.hold = trRefine(trPref(r, row.hold));
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
   };
