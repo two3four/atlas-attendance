@@ -1349,6 +1349,7 @@ async function adminStaffDetail(v) {
         <div class="full"><label class="inline-check" style="font-weight:600"><input type="checkbox" name="rules" ${u.noAttendance ? '' : 'checked'}> Attendance rules apply (punch in/out, late, absent, leave limits, salary cuts, reminders)</label></div>
         <div class="full"><label class="inline-check"><input type="checkbox" name="minuteCut" ${u.minuteCut ? 'checked' : ''}> Cut pay for short time at the hourly rate (minutes late in + minutes early out)</label></div>
         <div class="full"><label class="inline-check"><input type="checkbox" name="anyLocation" ${u.anyLocation ? 'checked' : ''}> Can punch in from anywhere (not only at the office)</label></div>
+        <div class="full"><label class="inline-check"><input type="checkbox" name="anyTime" ${u.anyTime ? 'checked' : ''}> Works any day, any time – no late / absent rules (for staff paid by the hour)</label></div>
         <div class="full"><label>Projects, project days &amp; targets</label>
           ${projects.length ? `<div class="sched">${projects.map((p) => { const a = asg(p.id); return `
             <div class="proj-row ${a ? '' : 'off'}" data-pid="${esc(p.id)}">
@@ -1413,7 +1414,7 @@ async function adminStaffDetail(v) {
     const projectsBody = [...f.querySelectorAll('.proj-row')].filter((row) => row.querySelector('[data-k=on]').checked).map((row) => ({
       projectId: row.dataset.pid, dailyTarget: row.querySelector('[data-k=daily]').value || null, monthlyTarget: row.querySelector('[data-k=monthly]').value || null, days: readDays(row),
     }));
-    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules, minuteCut: !!d.minuteCut, anyLocation: !!d.anyLocation };
+    const body = { name: d.name, schedule: readSchedule(f), active: d.active === '1', projects: projectsBody, noAttendance: !d.rules, minuteCut: !!d.minuteCut, anyLocation: !!d.anyLocation, anyTime: !!d.anyTime };
     if (r.moneyVisible) body.salary = Number(d.salary || 0);
     if (d.password) body.password = d.password;
     await api('/api/admin/users/' + encodeURIComponent(username), { method: 'PUT', body });

@@ -493,6 +493,17 @@ function migrate(state) {
   // Markups: best day so far is 37 – the most in a day
   if (!state.mk37 && process.env.SKIP_COMPANY_DATA !== '1') { const g = (state.profitGoal = state.profitGoal || {}); g.daily = { ...(g.daily || {}), markups: 37 }; state.mk37 = true; }
   if (!state.aliHourly && process.env.SKIP_COMPANY_DATA !== '1') { const a = state.users.find((u) => u.username === 'aliakbar'); if (a) a.hourly = { hoursPerMonth: 240 }; state.aliHourly = true; }
+  // Ali Akbar: works any day, any time (weekends too, usually 5 PM – 5 AM); paid for every hour, no late/absent rules, no cap
+  if (!state.aliAnyTime && process.env.SKIP_COMPANY_DATA !== '1') {
+    const a = state.users.find((u) => u.username === 'aliakbar');
+    if (a) {
+      a.anyTime = true; a.minuteCut = false;
+      a.hourly = { ...(a.hourly || { hoursPerMonth: 240 }), noCap: true };
+      a.schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '17:00', end: '05:00' }));
+      for (const x of a.projects || []) x.days = null; // every day
+    }
+    state.aliAnyTime = true;
+  }
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
     state.settings.office = state.settings.office || { lat: 32.5675654, lng: 72.1512163, radiusFt: 500 };
@@ -812,7 +823,7 @@ async function saveDb() {
 }
 const findUser = (u) => { const n = String(u || '').toLowerCase().trim(); return db.users.find((x) => x.username === n) || (/\s/.test(n) ? db.users.find((x) => x.username === n.replace(/\s+/g, '')) : undefined); };
 const publicUser = (u) => ({
-  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
+  username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, anyTime: !!u.anyTime, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
   about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null,
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
@@ -1270,7 +1281,12 @@ function autoPunchOut(now = Date.now()) {
     if (u.role !== 'user' || !u.active || noRules(u)) continue;
     for (const [k, r] of Object.entries(db.attendance)) {
       const [name, date] = k.split('|');
-      if (name !== u.username || !r.in || r.out || isOffDay(u, date)) continue;
+      if (name !== u.username || !r.in || r.out) continue;
+      if (u.anyTime) { // works any time: close a forgotten punch after 12 hours (counted as 12 h)
+        if (now - r.in >= (12 * 60 + AUTO_OUT_MIN) * 60000 && now - r.in < 72 * 3600000) { r.out = r.in + 12 * 3600000; r.autoOut = true; if (!r.note) r.note = 'Auto punch-out after 12 hours'; n++; }
+        continue;
+      }
+      if (isOffDay(u, date)) continue;
       const { end } = shiftBounds(u, date);
       if (now < end + AUTO_OUT_MIN * 60000 || r.in >= end || now - r.in > 48 * 3600000) continue;
       r.out = end; r.autoOut = true;
@@ -1283,7 +1299,7 @@ function autoPunchOut(now = Date.now()) {
 function punchOutAlerts(now = Date.now()) {
   const out = [];
   for (const u of db.users) {
-    if (u.role !== 'user' || !u.active || noRules(u) || u.noOutReminder) continue;
+    if (u.role !== 'user' || !u.active || noRules(u) || u.anyTime || u.noOutReminder) continue;
     for (const [k, r] of Object.entries(db.attendance)) {
       const [name, date] = k.split('|');
       if (name !== u.username || !r.in || r.out) continue;
@@ -1390,8 +1406,8 @@ function computeMonth(u, month, now = Date.now()) {
     const off = isOffDay(u, date);
     const approved = leave && leave.status === 'approved';
     let status;
-    if (noRules(u)) {
-      // attendance rules don't apply: nothing is late, absent or cut
+    if (noRules(u) || u.anyTime) {
+      // attendance rules don't apply (or works any time, paid by the hour): nothing is late, absent or cut
       day.lateMinutes = 0;
       status = rec?.in ? 'present' : off ? 'off' : 'free';
       if (status === 'present') t.present++; else if (status === 'off') t.offDays++;
@@ -1466,8 +1482,8 @@ function computeMonth(u, month, now = Date.now()) {
   let hourPay = null;
   if (u.hourly?.hoursPerMonth) {
     const full = fullSalaryFor(u, month), rate = full / u.hourly.hoursPerMonth, hours = t.workedMinutes / 60;
-    const earned = Math.min(full, hours * rate);
-    hourPay = { rate: round2(rate), hours: round2(hours), hoursPerMonth: u.hourly.hoursPerMonth, earned: round2(earned), capped: hours * rate > full, full };
+    const earned = u.hourly.noCap ? hours * rate : Math.min(full, hours * rate); // noCap: every hour is paid, even above the monthly hours
+    hourPay = { rate: round2(rate), hours: round2(hours), hoursPerMonth: u.hourly.hoursPerMonth, earned: round2(earned), capped: !u.hourly.noCap && hours * rate > full, full };
     for (const d of days) d.deduction = 0;
     salary = earned; deduction = 0;
   }
@@ -1832,7 +1848,7 @@ function startingSoon(now = Date.now()) {
 /** Staff member is not to be disturbed that day: off day, holiday, approved leave, not started yet. */
 /** Attendance rules (punch in/out, late, absent, leave limits, salary cuts) switched off for this person? */
 const noRules = (u) => !!u?.noAttendance;
-const quietDay = (u, date) => noRules(u) || date < db.settings.startDate || (u.startDate && date < u.startDate) || isOffDay(u, date) || onApprovedLeave(u, date);
+const quietDay = (u, date) => noRules(u) || !!u.anyTime || date < db.settings.startDate || (u.startDate && date < u.startDate) || isOffDay(u, date) || onApprovedLeave(u, date);
 
 /** Timed notifications. Called every few minutes by an outside timer (see Settings → Notifications). */
 /** Ongoing side deals ending soon: 15 days, 5 days and on the end date (owner only, from 9 am). */
@@ -2571,7 +2587,7 @@ function lateStats(u, month, now) {
 }
 function lateInsights(month, now) {
   const s = db.settings;
-  const people = db.users.filter((u) => u.role === 'user' && u.active !== false && !noRules(u));
+  const people = db.users.filter((u) => u.role === 'user' && u.active !== false && !noRules(u) && !u.anyTime);
   const out = people.map((u) => {
     const { r, work, came, lates, mins, sum } = lateStats(u, month, now);
     const prev = lateStats(u, prevMonthOf(month), now);
@@ -4422,6 +4438,7 @@ async function api(req, res, url, body) {
         if (body.noAttendance !== undefined) u.noAttendance = !!body.noAttendance;
         if (body.minuteCut !== undefined) u.minuteCut = !!body.minuteCut;
         if (body.anyLocation !== undefined) u.anyLocation = !!body.anyLocation;
+        if (body.anyTime !== undefined) u.anyTime = !!body.anyTime;
         if (body.projects !== undefined) u.projects = validAssignments(body.projects);
         if (body.password) {
           if (String(body.password).length < 6) bad('Password must be at least 6 characters');

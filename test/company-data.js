@@ -18,7 +18,7 @@ const app = require('../server.js');
     assert.equal((a5.out - a5.in) / 36e5, 12); assert.equal((a6.out - a6.in) / 36e5, 7); assert.equal(a5.override, 'present'); }
   { const al = db.users.find((u) => u.username === 'aliakbar');
     assert.ok(al && al.name === 'Ali Akbar' && al.salary === 25000 && db.salaryMonth['aliakbar|2026-12'] == null && al.breakMinutes === 30 && al.noOutReminder && al.preShiftMinutes === 10);
-    assert.deepEqual(al.schedule.map((d) => d.on), [false, true, true, true, true, true, false]); assert.equal(al.schedule[1].start, '17:00');
+    assert.deepEqual(al.schedule.map((d) => d.on), [true, true, true, true, true, true, true]); assert.equal(al.schedule[1].start, '17:00'); assert.ok(al.anyTime);
     const hr0 = al.hourly; delete al.hourly; // salary rules below (proration, raise) – hourly pay is checked separately
     assert.equal(app.computeMonth(al, '2026-12').totals.salary, 15441.18, 'Dec (1 Dec – 3 Jan, 34 days): 25,000 × 21/34 days');
     assert.equal(al.salary, 25000); assert.deepEqual({ s: al.pendingRaise.salary, f: al.pendingRaise.from }, { s: 30000, f: '2027-01-13' });
@@ -77,6 +77,23 @@ const app = require('../server.js');
       const rp = app.roiPush("2026-12", Date.UTC(2026, 11, 20)); assert.equal(rp.target, 3);
       for (const x of rp.rows) { assert.equal(x.need, Math.round(x.salary * 4 * 100) / 100); if (!x.ok && x.rate) assert.ok(Math.abs(x.extra * x.rate - x.gap) <= x.rate); }
     }
+    { // Ali: any day, any time, paid for every hour, no cuts, no cap
+      const al2 = app.db.users.find((u) => u.username === "aliakbar"), tz = app.db.settings.timezone;
+      assert.ok(al2.anyTime && al2.hourly.noCap); assert.ok(al2.schedule.every((d) => d.on && d.start === "17:00" && d.end === "05:00"));
+      const saved = { ...app.db.attendance };
+      for (const k of Object.keys(app.db.attendance)) if (k.startsWith("aliakbar|2027-02")) delete app.db.attendance[k];
+      // Feb 2027 (Mon 1 Feb – Sun 28 Feb): Sat 6 Feb 17:00–05:00, and 25 nights of 12 h (300 h – above 240)
+      for (let d = 1; d <= 25; d++) { const date = `2027-02-${String(d).padStart(2, "0")}`; app.db.attendance[`aliakbar|${date}`] = { in: app.zonedToUtc(date, "17:00", tz), out: app.zonedToUtc(date, "17:00", tz) + 12 * 3600000 }; }
+      const cm = app.computeMonth(al2, "2027-02", Date.UTC(2027, 2, 5));
+      assert.equal(cm.totals.deduction, 0); assert.equal(cm.totals.lates, 0); assert.equal(cm.totals.absents, 0);
+      assert.equal(cm.totals.hourPay.hours, 287.5, "12 h nights minus the 30 min break"); assert.ok(!cm.totals.hourPay.capped);
+      assert.ok(Math.abs(cm.totals.netSalary - 287.5 * cm.totals.hourPay.rate) < 1, "every hour paid, above the monthly hours too");
+      // forgotten punch-out: closed after 12 hours
+      const k = "aliakbar|2027-02-26"; const tin = app.zonedToUtc("2027-02-26", "17:00", tz); app.db.attendance[k] = { in: tin, out: null };
+      app.autoPunchOut(tin + 11 * 3600000); assert.equal(app.db.attendance[k].out, null);
+      app.autoPunchOut(tin + 12.5 * 3600000); assert.equal(app.db.attendance[k].out, tin + 12 * 3600000);
+      app.db.attendance = saved;
+    }
     { // admin's daily work plan: Mon 4 Jan 2027 – card data, 6 PM push, next-morning summary
       const mkp2 = app.db.projects.find((x) => x.id === "markups"), r1 = mkp2.incomePerUnit; mkp2.incomePerUnit = 340;
       const tz = app.db.settings.timezone, six = app.zonedToUtc("2027-01-04", "18:30", tz);
@@ -94,7 +111,7 @@ const app = require('../server.js');
       assert.equal(app.projectRevenue(ro, "2026-12").prepaidHours, 35, "whole prepaid week is in December (Dec runs to Sun 3 Jan)"); assert.equal(app.projectRevenue(ro, "2027-01").prepaidHours, 0);
       const zub = app.db.users.find((u) => ro && (u.projects || []).some((x) => x.projectId === "rosor"));
       if (zub) { const before = app.projectRevenue(ro, "2026-12").revenue; app.db.hours[`${zub.username}|rosor|2026-12-28`] = 9; assert.equal(app.projectRevenue(ro, "2026-12").revenue, before, "logged hours in a prepaid week add nothing"); delete app.db.hours[`${zub.username}|rosor|2026-12-28`]; } }
-    assert.deepEqual(app.db.users.find((u) => u.username === "aliakbar").hourly, { hoursPerMonth: 240 }, "Ali paid by the hour");
+    assert.deepEqual(app.db.users.find((u) => u.username === "aliakbar").hourly, { hoursPerMonth: 240, noCap: true }, "Ali paid for every hour");
     { const mo = app.localParts(Date.now(), app.db.settings.timezone).date.slice(0, 7); const parts = app.db.salaryPays[`raheel|${mo}`] || []; assert.ok(parts.some((x) => x.amount === 40000 && /dispatch/i.test(x.payer) && x.dueDate && x.dueDate.endsWith("-15") && x.dueDate.slice(0, 7) > mo), "dispatch 40k due on the 15th of next month"); assert.ok(parts.some((x) => x.amount === 90000 && x.payer === "Owner"), "owner pays 90k"); const ids = parts.map((x) => x.id).join(); app.fillSalaryPlans(app.db); assert.equal((app.db.salaryPays[`raheel|${mo}`] || []).map((x) => x.id).join(), ids, "same parts on every load"); }
     assert.deepEqual(app.db.markupsBonus, { mode: "each", amount: 50 }, "Rs 50 per markup above target");
     assert.ok(["2026-12-24", "2026-12-25"].every((d) => app.db.settings.holidays.some((h) => h.date === d)), "24-25 Dec are holidays");
