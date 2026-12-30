@@ -53,8 +53,11 @@ const app = require('../server.js');
   assert.equal((await call('usman', 'POST', '/api/user/punch-in', { lat: office.lat + 0.0009, lng: office.lng, accuracy: 15 })).status, 200, '~330 ft away: inside 500 ft');
   assert.equal(app.db.attendance[Object.keys(app.db.attendance).find((k) => k.startsWith("usman|"))].inLoc.m, 100);
   assert.equal((await call('usman', 'POST', '/api/user/punch-in', office)).status, 400, 'no double punch in');
-  assert.equal((await call('usman', 'POST', '/api/user/punch-out')).status, 200);
-  assert.equal((await call('usman', 'POST', '/api/user/punch-out')).status, 400);
+  let pout = await call('usman', 'POST', '/api/user/punch-out'); assert.equal(pout.status, 400, 'punch-out needs location too'); assert.match(pout.d.error, /punch out/);
+  pout = await call('usman', 'POST', '/api/user/punch-out', { lat: 32.5760, lng: 72.1512, accuracy: 10 }); assert.equal(pout.status, 400, 'punch-out far from the office refused');
+  assert.equal((await call('usman', 'POST', '/api/user/punch-out', office)).status, 200);
+  assert.ok(app.db.attendance[Object.keys(app.db.attendance).find((k) => k.startsWith("usman|"))].outLoc);
+  assert.equal((await call('usman', 'POST', '/api/user/punch-out', office)).status, 400);
   // Admin resets the day -> user can punch in again
   const todayKey = Object.keys(app.db.attendance).find((k) => k.startsWith('usman|'));
   assert.equal((await call('admin', 'DELETE', '/api/admin/attendance', { username: 'usman', date: todayKey.split('|')[1] })).status, 200);

@@ -1262,15 +1262,15 @@ function distM(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 /** Punch-in location check: within the office radius (+ up to 50 m for GPS accuracy). Returns what to store, or throws. */
-function checkPunchLocation(u, body) {
+function checkPunchLocation(u, body, what = 'in') {
   const o = db.settings.office;
   if (!o || o.lat == null || o.off || u.anyLocation || noRules(u)) return null;
   const lat = Number(body?.lat), lng = Number(body?.lng), acc = Math.max(0, Number(body?.accuracy) || 0);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Turn on location (GPS) and allow it for this app – you can only punch in at the office.');
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Turn on location (GPS) and allow it for this app – you can only punch ' + what + ' at the office.');
   const d = distM(lat, lng, o.lat, o.lng), radius = (Number(o.radiusFt) || 500) * 0.3048;
   if (d > radius + Math.min(acc, 50)) {
     const ft = Math.round(d / 0.3048);
-    bad(`You are about ${ft >= 5280 ? (ft / 5280).toFixed(1) + ' miles' : ft.toLocaleString('en-US') + ' ft'} from the office. Punch in only works within ${o.radiusFt || 500} ft of the office.${acc > 50 ? ' (Your GPS is not exact right now – step outside or wait a few seconds and try again.)' : ''}`);
+    bad(`You are about ${ft >= 5280 ? (ft / 5280).toFixed(1) + ' miles' : ft.toLocaleString('en-US') + ' ft'} from the office. Punch ${what} only works within ${o.radiusFt || 500} ft of the office.${acc > 50 ? ' (Your GPS is not exact right now – step outside or wait a few seconds and try again.)' : ''}`);
   }
   return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, acc: Math.round(acc), m: Math.round(d) };
 }
@@ -3808,7 +3808,8 @@ async function api(req, res, url, body) {
     if (p === '/api/user/punch-out' && m === 'POST') {
       const open = openRecord(me, now);
       if (!open) bad('You are not punched in.');
-      open.rec.out = now;
+      const outLoc = checkPunchLocation(me, body, 'out'); // punch-out also only at the office
+      open.rec.out = now; if (outLoc) open.rec.outLoc = outLoc;
       const auto = autoShiftHours(me, open.date);
       await saveDb();
       return send(res, 200, { ok: true, date: open.date, out: now, autoHours: auto });

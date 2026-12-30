@@ -122,12 +122,12 @@ const app = require('../server.js');
   await call('hamza', 'POST', '/api/login', { username: 'hamza', password: 'hamza@0092' });
   const hk = `hamza|${disp.id}|${today}`;
   db.attendance[`hamza|${today}`] = { in: Date.now() - 6.5 * 3600000 };
-  const po = await call('hamza', 'POST', '/api/user/punch-out');
+  const OFF = { lat: 32.5675654, lng: 72.1512163, accuracy: 10 }; const po = await call('hamza', 'POST', '/api/user/punch-out', OFF);
   assert.equal(po.status, 200); assert.equal(po.d.autoHours.hours, 6.5, '6h30 shift -> 6.5 H'); assert.equal(db.hours[hk], 6.5);
   // the admin's typed hours are not overwritten
   await call('sidd', 'PUT', '/api/admin/production', { date: today, entries: [{ username: 'hamza', projectId: disp.id, done: null, hours: 7 }] });
   db.attendance[`hamza|${today}`] = { in: Date.now() - 3 * 3600000 };
-  await call('hamza', 'POST', '/api/user/punch-out');
+  await call('hamza', 'POST', '/api/user/punch-out', OFF);
   assert.equal(db.hours[hk], 7, 'typed hours kept');
   const hz = (await call('sidd', 'GET', '/api/achievements')).d.board.find((x) => x.username === 'hamza');
   assert.ok(hz.monthHours >= 7, 'hours show on the board');

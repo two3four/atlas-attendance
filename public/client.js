@@ -736,7 +736,7 @@ function punchOutReminder(d) {
     </div>`, (m) => {
     m.querySelector('#poLater').onclick = () => { closeModal(); toast("OK, we'll remind you in 15 minutes"); };
     m.querySelector('#poNow').onclick = (e) => withBtn(e.target, async () => {
-      await api('/api/user/punch-out', { method: 'POST' }); closeModal(); toast('Punched out. Good work!');
+      const loc = await getLocation(); await api('/api/user/punch-out', { method: 'POST', body: loc || {} }); closeModal(); toast('Punched out. Good work!');
       if (S.tab === 'today') renderView();
     });
   }, 'pout');
@@ -986,7 +986,7 @@ async function userToday(v) {
     openModal(`<h2>Punch out now?</h2><p class="muted">Your shift ends at ${t12(d.shiftEnd)}.</p>
       <div class="row"><button class="secondary" id="no" style="flex:1">Cancel</button><button class="danger" id="yes" style="flex:1">Punch Out</button></div>`, (m) => {
       m.querySelector('#no').onclick = closeModal;
-      m.querySelector('#yes').onclick = (e) => withBtn(e.target, async () => { await api('/api/user/punch-out', { method: 'POST' }); closeModal(); toast('Punched out. Good work!'); renderView(); });
+      m.querySelector('#yes').onclick = (e) => withBtn(e.target, async () => { const loc = await getLocation(); await api('/api/user/punch-out', { method: 'POST', body: loc || {} }); closeModal(); toast('Punched out. Good work!'); renderView(); });
     });
   };
 }
