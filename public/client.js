@@ -3586,7 +3586,7 @@ TR_FIX.push(
   [/\b(two|too|total|toe|tool|toll|towel|tole)\s+(service|services|driver|drivers|truck|trucks|company|guy|call|request|job)\b/gi, 'tow $2'],
   [/\b(two|too|total|toe)\s+(the|my|your|his)\s+(car|vehicle|truck)\b/gi, 'tow $2 $3'], [/\btotaling\b/gi, 'towing'], [/\bflat bed\b/gi, 'flatbed'], [/\bwinch out\b/gi, 'winch-out'],
   [/\b(cheruki|cherokie|cherokey|chair oki)\b/gi, 'Cherokee'], [/\b(camery|camri)\b/gi, 'Camry'], [/\b(corola|carolla)\b/gi, 'Corolla'], [/\b(sylvia|silverado)\b/gi, 'Silverado'], [/\b(ultima|altimo)\b/gi, 'Altima'],
-  [/\b(acord|a chord)\b/gi, 'Accord'], [/\b(civics?)\b/gi, 'Civic'], [/\bjeep\b/gi, 'Jeep'], [/\bpolice report\b/gi, 'police report'], [/\bmotor club\b/gi, 'motor club']);
+  [/\b(tonial|colonial|clonial|colonel|kolonial|cologne)\s+(twin|town|toeing|towing|toying|tolling|tooling|toning)\b/gi, 'Colonial Towing'], [/\b(acord|a chord)\b/gi, 'Accord'], [/\b(civics?)\b/gi, 'Civic'], [/\bjeep\b/gi, 'Jeep'], [/\bpolice report\b/gi, 'police report'], [/\bmotor club\b/gi, 'motor club']);
 const trFix = (t) => TR_FIX.reduce((x, [re, to]) => x.replace(re, to), String(t || '').trim());
 /** "14" and "40" sound almost the same to the speech engine – show both so nobody is misled. */
 const TR_TEEN = { 13: 30, 14: 40, 15: 50, 16: 60, 17: 70, 18: 80, 19: 90 };
@@ -3745,7 +3745,7 @@ function trHelp(box, r) {
       const next = H.log[i + 1];
       const said = new Set(lines.filter((l) => l.who === 'me').map((l) => l.text));
       const add = (t) => { if (t && !said.has(t)) { lines.push({ who: 'me', text: t }); said.add(t); } }; // never the same answer twice
-      if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.reply && !said.has(x.reply)) { add(x.hold); add(x.reply); } }
+      if (x.who === 'them' && (!next || next.who !== 'me') && x.reply && !said.has(x.reply) && !/^thank you\.? please hold on/i.test(x.reply)) add(x.reply); // the dispatcher's own reply wasn't heard – keep our best answer
     });
     while (lines.length && TR_REPEAT.some((t) => lines[lines.length - 1].text === t)) lines.pop();
     if (lines.length < 2 || !lines.some((l) => l.who === 'them') || H.savedLen === lines.length) return; // nothing useful to keep
@@ -3777,6 +3777,7 @@ function trHelp(box, r) {
     let sure = false;
     // simple rule: button held = dispatcher, not held = the caller
     if (pressed) { who = 'me'; sure = true; }
+    else if (/\b(make|model)\b.*\b(vehicle|car)\b|colonial towing|how (can|may) i help you|confirm (your|the) (correct )?(pickup |exact )?location/i.test(text)) { who = 'me'; sure = true; } // only the dispatcher says these
     void told; void voice;
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
     const row = { at: now(), text, conf, who, snd, by: pressed ? 'button' : voice ? 'voice' : 'words' };
