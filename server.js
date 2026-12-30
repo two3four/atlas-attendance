@@ -1147,7 +1147,8 @@ const TRAINER_PARTIES = ['driver', 'client', 'insurance'];
 function cleanDialogue(b, old = {}) {
   const party = TRAINER_PARTIES.includes(b.party) ? b.party : old.party || 'driver';
   const title = String(b.title ?? old.title ?? '').trim().slice(0, 120); if (!title) bad('Give the dialogue a title');
-  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').trim().slice(0, 600) })).filter((l) => l.text).slice(0, 200);
+  const oldHint = new Map((old.lines || []).filter((l) => l.hint).map((l) => [l.text, l.hint]));
+  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => { const text = String(l.text || '').trim().slice(0, 600), hint = String(l.hint || oldHint.get(text) || '').trim().slice(0, 600); return { who: l.who === 'me' ? 'me' : 'them', text, ...(hint && l.who === 'me' ? { hint } : {}) }; }).filter((l) => l.text).slice(0, 200); // hint: what the app suggested on the real call
   if (!lines.length) bad('Add at least one line');
   return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly, learned: !!old.learned };
 }

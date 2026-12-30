@@ -3648,6 +3648,8 @@ let TR_STOPFN = null, TR_ONSTOP = null, TR_CUT = () => {}; const H_HOLD = () => 
 const trUnfocus = () => document.body.classList.remove('tr-focus-on'); const trStop = () => { trUnfocus(); if (TR_STOPFN) { const f = TR_STOPFN; TR_STOPFN = null; f(); const g = TR_ONSTOP; TR_ONSTOP = null; g?.(); } try { speechSynthesis.cancel(); } catch { /* */ } };
 /* ----- 🧑‍🏫 Coach: common dispatcher English mistakes (free, rule-based) ----- */
 const TR_GRAM = [
+  [/\b(will|can|should|must|would|could) (be )?(send|call|check|assign|update|come|go|drop|pick|give|let|tell|ask)ing\b/gi, '$1 $3', 'After “will / can / should”, use the plain verb: “will send”, not “will sending”.'],
+  [/\bwhen come\b/gi, 'when one comes', 'Say “when one comes” (or “when I get one”).'],
   [/\bi (just )?check with\b/gi, 'I $1checked with', 'Past tense: say “checked” (you already did it).'],
   [/\bi (just )?(confirm|call|talk|speak) (to|with) the driver\b/gi, 'I $1$2ed $3 the driver', 'Past tense: add “-ed” (you already did it).'],
   [/\bi say\b/gi, 'I said', 'Past tense: “I said”.'],
@@ -3752,6 +3754,8 @@ async function trVote(r, suggested, better, accept, context, party, learnOnly) {
   r.prefer = res.prefer; if (!accept && !learnOnly) { r.alts = r.alts || {}; (r.alts[suggested] = r.alts[suggested] || []).push(better); }
   toast(accept ? '👍 Thanks – the app will keep suggesting this' : '👎 Learned – your answer is now the first suggestion (the old one stays as another option)');
 }
+/** the model answer for a dialogue line: on a real call, the app's hint when the dispatcher's own words had mistakes */
+const trModel = (r, l) => trPref(r, l.hint && trGrammar(l.text).tips.length ? l.hint : l.text);
 const trPick = (a) => a[Math.floor(Math.random() * a.length)];
 const TR_CARLIST = ['Toyota Camry', 'Honda Civic', 'Honda Accord', 'Nissan Altima', 'Nissan Rogue', 'Ford F-150', 'Ford Explorer', 'Chevy Malibu', 'Chevy Silverado', 'Jeep Grand Cherokee', 'Jeep Wrangler', 'Hyundai Elantra', 'Kia Sorento', 'Toyota RAV4', 'Toyota Highlander', 'Dodge Charger', 'Tesla Model 3', 'BMW X5', 'Subaru Outback', 'GMC Sierra'];
 const TR_COLORS = ['white', 'black', 'silver', 'gray', 'red', 'blue', 'dark green', 'gold'];
@@ -3786,10 +3790,10 @@ function trGenScenarios(r) {
   ];
 }
 function trBotCall(r, again, voice = !!S.trBotVoice) {
-  const ds = r.dialogues.filter((d) => d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r));
+  const ds = r.dialogues.concat(r.botLearn || []).filter((d) => d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
   if (!ds.length) return toast('Add some dialogues first', true);
   // weak scenarios come back more often; never-tried ones are likely too
-  const st = r.botStats || {}, wgt = (x) => (st[x.id] ? Math.max(10, 110 - st[x.id].avg) : 80);
+  const st = r.botStats || {}, wgt = (x) => (st[x.id] ? Math.max(10, 110 - st[x.id].avg) : 80) * (x.fromCall || x.learned ? 1.6 : 1); // real calls come up more often
   let d = again; if (!d) { let tot = ds.reduce((a, x) => a + wgt(x), 0), roll = Math.random() * tot; d = ds.find((x) => (roll -= wgt(x)) <= 0) || ds[0]; }
   // a different car every call – the bot only says it when asked
   const car = trCar(); d = { ...d, lines: d.lines.map((l) => (l.who === 'them' && TR_CARS.test(l.text) && trWords(l.text).length <= 9 ? { ...l, text: `It's a ${car}.`, car: true } : l)) };
@@ -3813,7 +3817,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
           : them.length && B.voice ? `<div class="tr-hint-say">🎧 Listen to the ${esc(who.replace(/^\S+\s/, '').toLowerCase())} and answer. <button class="sm ghost" id="bSay">🔁 Repeat</button></div>`
           : them.length ? `<div class="tr-hint-heard"><span class="small muted">${esc(who)} says:</span></div><div class="tr-hint-say">“${esc(them.join(' '))}” <button class="sm ghost" id="bSay">🔊</button></div>`
           : `<div class="tr-hint-say">📞 The phone is ringing – ${d.party === 'driver' ? 'answer the driver' : 'answer the call'}.</div>`}</div>
-        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trPref(r, d.lines[k].text))}</b> <button class="sm ghost" id="bHintSay">🔊</button>${(() => { const o = d.lines[k].text, m = trPref(r, o), xs = [...new Set([o, ...((r.alts || {})[o] || [])])].filter((t) => t !== m).slice(0, 2); return xs.map((t) => `<div class="small">or: “${esc(t)}”</div>`).join(''); })()}</div>` : ''}
+        ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trModel(r, d.lines[k]))}</b> <button class="sm ghost" id="bHintSay">🔊</button>${(() => { const o = d.lines[k].text, m = trModel(r, d.lines[k]), xs = [...new Set([o, ...((r.alts || {})[o] || [])])].filter((t) => t !== m).slice(0, 2); return xs.map((t) => `<div class="small">or: “${esc(t)}”</div>`).join(''); })()}</div>` : ''}
         <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
       </div>
       <div class="tr-f-mid tr-log">${B.log.map((x) => x.fb
@@ -3826,7 +3830,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
     ov.querySelector('#bEnd').onclick = () => { if (!done && B.scores.length) finish(); close(); };
     if (ov.querySelector('#bSpk')) ov.querySelector('#bSpk').onclick = () => { B.speak = S.trBotSpeak = !B.speak; B.paint(); };
     ov.querySelector('#bHint')?.addEventListener('click', () => { B.hintAt = B.hintAt === k ? null : k; if (B.hintAt === k) B.hints = (B.hints || 0) + 1; B.paint(); });
-    ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(trPref(r, d.lines[k].text)));
+    ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(trModel(r, d.lines[k])));
     ov.querySelectorAll('[data-bup],[data-bdn]').forEach((b) => b.onclick = () => { const x = B.log[+(b.dataset.bup ?? b.dataset.bdn)]; const up = b.dataset.bup != null;
       withBtn(b, async () => { await trVote(r, x.best, x.said, up, x.ctx, d.party); x.voted = up ? 'up' : 'down'; if (!up) { x.ok = true; const j = B.weak.lastIndexOf(x.said); if (j >= 0 && !x.tips?.length) B.weak.splice(j, 1); } B.paint(); }); });
     ov.querySelector('#bSay')?.addEventListener('click', () => trSpeak(them.join(' ')));
@@ -3836,7 +3840,8 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
     const answer = (said) => {
       said = trFix(said).trim(); if (!said) return;
       them.forEach((t) => B.log.push({ who: 'them', text: t }));
-      const orig = d.lines[k].text, want = trPref(r, orig), accepted = [want, orig, ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || [])];
+      const ln = d.lines[k], orig = ln.text, hintAns = ln.hint && trGrammar(orig).tips.length ? ln.hint : null; // a real call: if the dispatcher's words had mistakes, the app's hint is the model answer
+      const want = trPref(r, hintAns || orig), accepted = [want, orig, ...(ln.hint ? [ln.hint] : []), ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || [])];
       let score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100); const g = trGrammar(said);
       const carGiven = d.lines.slice(0, k).some((l) => l.car) || B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
       if (d.party !== 'driver' && !carGiven && /\b(make|model)\b/i.test(said) && /\b(vehicle|car|make|model|details)\b/i.test(want)) score = Math.max(score, 85); // asking the make and model is always right before you know the ticket
@@ -4013,7 +4018,7 @@ function trHelp(box, r) {
       let txt = x.match && x.match.s >= 0.55 ? x.match.text : x.text; // confident → save the clean sentence
       txt = txt.charAt(0).toUpperCase() + txt.slice(1);
       if (lines.some((l) => l.who === x.who && l.text === txt)) return; // already in this call
-      lines.push({ who: x.who, text: txt });
+      lines.push({ who: x.who, text: txt, ...(x.who === 'me' && x.sugg && !x.learnOnly && x.voted !== 'down' ? { hint: x.sugg } : {}) }); // keep what the app suggested – the bot uses it too
       const next = H.log[i + 1];
       const said = new Set(lines.filter((l) => l.who === 'me').map((l) => l.text));
       const add = (t) => { if (t && !said.has(t)) { lines.push({ who: 'me', text: t }); said.add(t); } }; // never the same answer twice
