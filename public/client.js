@@ -1379,7 +1379,8 @@ async function adminStaffDetail(v) {
         <tr><td>Half days${t.lateHalfDays ? ` (${t.lateHalfDays} from lates)` : ''} × ${money(r.perDay / 2)}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(t.halfDays * r.perDay / 2)}</td></tr>
         `}${t.hourPay ? `<tr><td colspan="2" class="small" style="color:var(--info,#2563eb)">⏱ Paid by the hour: ${money(t.hourPay.full)} ÷ ${t.hourPay.hoursPerMonth} h = <b>${money(t.hourPay.rate)}/h</b> × <b>${num(t.hourPay.hours)} h</b> worked = <b>${money(t.hourPay.earned)}</b>${t.hourPay.capped ? ' (capped at the monthly salary)' : ''}. No late/absent cuts – missing time is just not paid.</td></tr>` : ''}
         ${t.waived ? `<tr><td>Not deducted (allowed by admin)</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.waived)}</td></tr>` : ''}
-        ${t.bonus ? `<tr><td>Bonus${t.bonusNote ? ' – ' + esc(t.bonusNote) : ''}</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.bonus)}</td></tr>` : ''}
+        ${t.bonus ? `<tr><td>Bonus from manager${t.bonusNote ? ' – ' + esc(t.bonusNote) : ''}</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.bonus)}</td></tr>` : ''}
+        ${t.extraBonus ? `<tr><td>Extra bonus${t.extraNote ? ' – ' + esc(t.extraNote) : ''}</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(t.extraBonus)}</td></tr>` : ''}
         <tr><td><b>Net salary</b></td><td class="money" style="text-align:right"><b>${money(t.netSalary)}</b></td></tr>
         ${r.clientPays ? `<tr><td class="small">Client pays (${esc(r.clientPays.names.join(', '))})</td><td class="money" style="text-align:right">${money(r.clientPays.amount)}</td></tr>
         <tr><td class="small"><b>You keep</b> (client − ${esc(u.name.split(' ')[0])}'s pay)</td><td class="money" style="text-align:right;color:var(--ok)"><b>${money(r.clientPays.keep)}</b></td></tr>` : ''}
@@ -3420,7 +3421,7 @@ function slipReason(d) {
   return bits.join(' · ');
 }
 /** Salary slip as a picture (logo, work done, attendance, pay) – no hours × rate shown. */
-async function slipCanvas({ r, t, c, cut, bonus, bonusNote, note }) {
+async function slipCanvas({ r, t, c, cut, bonus, bonusNote, extra = 0, extraNote = '', note }) {
   const u = r.user, W = 1080, pad = 64;
   const logo = await new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = '/icon-512.png'; });
   const font = (w, sz) => `${w} ${sz}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
@@ -3436,7 +3437,7 @@ async function slipCanvas({ r, t, c, cut, bonus, bonusNote, note }) {
   if (t.paidLeaves) att.push(['Paid leaves', String(t.paidLeaves)]);
   const ded = []; if (absCut) ded.push(['Absent days', absCut]); if (lateCut) ded.push(['Lates / half days', lateCut]); if (shortCut) ded.push(['Short time', shortCut]);
   const rowH = 64, sec = (n) => 90 + n * rowH;
-  const H = 370 + sec(work.length || 1) + 30 + sec(att.length) + 30 + sec(3 + (ded.length ? ded.length : 0)) + (note ? 90 : 0) + 120;
+  const H = 370 + sec(work.length || 1) + 30 + sec(att.length) + 30 + sec(2 + Math.max(1, ded.length) + (bonus ? 1 : 0) + (extra ? 1 : 0)) + (note ? 90 : 0) + 120;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
   const rr = (x, y, w, h, rad, fill, stroke) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, rad); else g.rect(x, y, w, h); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 2; g.stroke(); } };
   g.fillStyle = '#f4f6f5'; g.fillRect(0, 0, W, H);
@@ -3468,6 +3469,7 @@ async function slipCanvas({ r, t, c, cut, bonus, bonusNote, note }) {
   for (const [k, v] of ded) pay.push([`Deduction – ${k}`, `− ${money(v)}`, '#c0392b']);
   if (!ded.length) pay.push(['Deductions', 'None', '#1f8a4c']);
   if (bonus) pay.push([`Bonus from manager${bonusNote ? ' – ' + bonusNote.slice(0, 28) : ''}`, `+ ${money(bonus)}`, '#1f8a4c']);
+  if (extra) pay.push([`Extra bonus${extraNote ? ' – ' + extraNote.slice(0, 32) : ''}`, `+ ${money(extra)}`, '#1f8a4c']);
   pay.push(['Total salary', money(c.net)]);
   section('Pay', pay, { total: true });
   if (note) { g.fillStyle = '#54656f'; g.font = font(500, 28); g.fillText(note.slice(0, 70), pad, y + 20); y += 70; }
@@ -3506,7 +3508,7 @@ async function slipCard(el, r) {
   const u = r.user, t = r.totals;
   const lines = r.days.filter((d) => d.deduction > 0 || d.waived > 0);
   let waiveAll = !!t.waiveAll; const waived = new Set(lines.filter((d) => d.waived > 0 && !t.waiveAll).map((d) => d.date));
-  let bonus = t.bonus || 0, bonusNote = t.bonusNote || '', note = t.slipNote || '';
+  let bonus = t.bonus || 0, bonusNote = t.bonusNote || '', note = t.slipNote || '', extra = t.extraBonus || 0, extraNote = t.extraNote || '';
   // owner: suggest the markups bonus (Rs per markup above target)
   let mk = null;
   if (isOwner()) { try { const f = await api('/api/owner/markups-forecast?month=' + S.month); const x = f?.people?.find((y) => y.username === u.username); if (x && f.bonus?.amount) { const extra = Math.max(0, x.done - x.target); const b = f.bonus.mode === 'per10' ? Math.floor(extra / 10) * f.bonus.amount : extra * f.bonus.amount; if (b) mk = { extra, b }; } } catch {} }
@@ -3514,11 +3516,12 @@ async function slipCard(el, r) {
   const calc = () => {
     const all = lines.reduce((a, d) => a + amt(d), 0);
     const off = lines.filter((d) => waiveAll || waived.has(d.date)).reduce((a, d) => a + amt(d), 0);
-    return { all, off, cut: all - off, net: Math.max(0, t.salary - (all - off)) + (Number(bonus) || 0) };
+    return { all, off, cut: all - off, net: Math.max(0, t.salary - (all - off)) + (Number(bonus) || 0) + (Number(extra) || 0) };
   };
   const totHTML = () => { const c = calc(); return `<tr><td>${t.hourPay ? 'Earned' : 'Salary'}</td><td class="money" style="text-align:right">${money(t.salary)}</td></tr>
         <tr><td>Deductions${c.off ? ` <span class="small muted">(${money(c.off)} allowed, not deducted)</span>` : ''}</td><td class="money" style="text-align:right;color:var(--bad)">− ${money(c.cut)}</td></tr>
-        <tr><td>Bonus</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(Number(bonus) || 0)}</td></tr>
+        <tr><td>Bonus from manager</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(Number(bonus) || 0)}</td></tr>
+        ${Number(extra) ? `<tr><td>Extra bonus</td><td class="money" style="text-align:right;color:var(--ok)">+ ${money(Number(extra))}</td></tr>` : ''}
         <tr><td><b>Total salary</b></td><td class="money" style="text-align:right;font-size:1.15rem"><b>${money(c.net)}</b></td></tr>`; };
   const paint = () => {
     
@@ -3533,9 +3536,11 @@ async function slipCard(el, r) {
           <span><b>${esc(fmtDate(d.date))}</b> <span class="small muted">${esc(slipReason(d))}</span></span>
           <span class="money" style="${off ? 'text-decoration:line-through;color:var(--muted)' : 'color:var(--bad)'}">− ${money(amt(d))}</span></label>`; }).join('')}</div>
         <div class="small muted" style="margin-top:.2rem">Tick a line = don't deduct it (you allow it).</div>` : '<p class="small muted">No deductions this month. 👍</p>'}
-      <h3 style="margin:.7rem 0 .3rem">Bonus</h3>
+      <h3 style="margin:.7rem 0 .3rem">Bonus from manager</h3>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slBonus" inputmode="numeric" value="${bonus || ''}" placeholder="0" style="width:7rem"><input id="slBonusNote" placeholder="What for (e.g. markups, Eid)" value="${esc(bonusNote)}"></div>
       ${mk ? `<button type="button" class="ghost sm" id="slMk" style="margin-top:.3rem">+ Markups bonus: ${num(mk.extra)} above target = ${money(mk.b)}</button>` : ''}
+      <h3 style="margin:.7rem 0 .3rem">Extra bonus</h3>
+      <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slExtra" inputmode="numeric" value="${extra || ''}" placeholder="0" style="width:7rem"><input id="slExtraNote" placeholder="What for (e.g. Eid, overtime, performance)" value="${esc(extraNote)}"></div>
       <div style="margin-top:.5rem"><input id="slNote" placeholder="Note on the slip (optional)" value="${esc(note)}"></div>
       <table class="calc" style="margin-top:.7rem"><tbody id="slTot">${totHTML()}</tbody></table>
       <div class="row" style="gap:.5rem;margin-top:.7rem"><button id="slSave" class="block">Save slip</button><button id="slPrint" class="secondary block" type="button">🖨 Print / share</button></div>
@@ -3546,17 +3551,20 @@ async function slipCard(el, r) {
     const B = el.querySelector('#slBonus');
     B.oninput = () => { bonus = Number(B.value.replace(/[^\d.]/g, '')) || 0; el.querySelector('#slTot').innerHTML = totHTML(); };
     el.querySelector('#slBonusNote').oninput = (e) => { bonusNote = e.target.value; };
+    const X = el.querySelector('#slExtra');
+    X.oninput = () => { extra = Number(X.value.replace(/[^\d.]/g, '')) || 0; el.querySelector('#slTot').innerHTML = totHTML(); };
+    el.querySelector('#slExtraNote').oninput = (e) => { extraNote = e.target.value; };
     el.querySelector('#slNote').oninput = (e) => { note = e.target.value; };
     el.querySelector('#slMk')?.addEventListener('click', () => { bonus = (Number(bonus) || 0) + mk.b; bonusNote = bonusNote || `Markups: ${mk.extra} above target`; mk = null; paint(); });
     el.querySelector('#slSave').onclick = (e) => withBtn(e.target, async () => {
       bonus = Number(B.value.replace(/[^\d.]/g, '')) || 0;
-      await api('/api/admin/slip', { method: 'PUT', body: { username: u.username, month: S.month, waiveAll, waived: [...waived], bonus, bonusNote, note } });
+      await api('/api/admin/slip', { method: 'PUT', body: { username: u.username, month: S.month, waiveAll, waived: [...waived], bonus, bonusNote, extra: Number(X.value.replace(/[^\d.]/g, '')) || 0, extraNote, note } });
       toast('Salary slip saved'); renderView();
     });
     el.querySelector('#slPrint').onclick = (e) => withBtn(e.target, async () => {
       const c2 = calc();
       const cut = lines.filter((d) => !(waiveAll || waived.has(d.date)));
-      const canvas = await slipCanvas({ r, t, c: c2, cut, bonus: Number(bonus) || 0, bonusNote, note });
+      const canvas = await slipCanvas({ r, t, c: c2, cut, bonus: Number(bonus) || 0, bonusNote, extra: Number(extra) || 0, extraNote, note });
       shareSlip(canvas, `salary-slip-${u.username}-${S.month}.png`, `${u.name} – ${fmtMonth(S.month)}`);
     });
   };

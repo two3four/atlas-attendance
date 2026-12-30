@@ -69,6 +69,8 @@ const app = require('../server.js');
   db.slips['gull|2030-03'].waiveAll = true;
   const sa = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).totals;
   assert.equal(sa.deduction, 0); assert.equal(sa.netSalary, sa.salary + 1500);
+  db.slips['gull|2030-03'].extra = 1000; db.slips['gull|2030-03'].extraNote = 'Eid';
+  const sx = app.computeMonth(gull, '2030-03', Date.UTC(2030, 3, 5)).totals; assert.equal(sx.netSalary, sx.salary + 2500, 'extra bonus added'); assert.equal(sx.extraNote, 'Eid');
   delete db.slips;
   // salaries count in the month they are paid: on 1 Feb 2030 everyone gets a "due" entry with January's net
   db.salaryPays = {}; db.salaryPlans = {}; gull.salary = 30000;

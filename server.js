@@ -1495,7 +1495,7 @@ function computeMonth(u, month, now = Date.now()) {
   let waived = 0;
   for (const d of days) if (d.deduction > 0 && (slip.waiveAll || (slip.waived || []).includes(d.date))) { d.waived = d.deduction; waived += d.deduction; d.deduction = 0; }
   deduction -= waived;
-  const bonus = Math.max(0, Number(slip.bonus) || 0);
+  const bonus = Math.max(0, Number(slip.bonus) || 0), extraBonus = Math.max(0, Number(slip.extra) || 0);
   return {
     month,
     user: publicUser(u),
@@ -1507,8 +1507,8 @@ function computeMonth(u, month, now = Date.now()) {
       lateLimit: s.lateLimit,
       latesBeforeHalfDay: Math.max(0, s.lateLimit - t.lates),
       deductionDays: t.absents + t.halfDays * 0.5, minuteCut: round2(t.minuteCut), lateHourCut: round2(t.lateHourCut), hourlyRate: perMinute ? round2(perMinute * 60) : null,
-      salary: round2(salary), deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction) + bonus), hourPay,
-      waived: round2(waived), waiveAll: !!slip.waiveAll, bonus: round2(bonus), bonusNote: slip.bonusNote || '', slipNote: slip.note || '', slipBy: slip.by || null, slipAt: slip.at || null,
+      salary: round2(salary), deduction: round2(deduction), netSalary: round2(Math.max(0, salary - deduction) + bonus + extraBonus), hourPay,
+      waived: round2(waived), waiveAll: !!slip.waiveAll, bonus: round2(bonus), bonusNote: slip.bonusNote || '', extraBonus: round2(extraBonus), extraNote: slip.extraNote || '', slipNote: slip.note || '', slipBy: slip.by || null, slipAt: slip.at || null,
     },
     work: workForMonth(u, month),
     days: days.map((d) => ({ ...d, work: d.status === 'upcoming' ? [] : workForDay(u, d.date), deduction: round2(d.deduction), ...(d.waived ? { waived: round2(d.waived) } : {}), statusLabel: STATUS_LABEL[d.status] || d.status })),
@@ -3822,7 +3822,7 @@ async function api(req, res, url, body) {
       const r = computeMonth(me, month, now);
       // Staff see counts, not salary figures.
       delete r.perDay; r.user.salary = undefined;
-      for (const k of ['salary', 'deduction', 'netSalary', 'waived', 'bonus', 'bonusNote', 'slipNote', 'slipBy', 'minuteCut', 'lateHourCut', 'hourPay', 'hourlyRate']) delete r.totals[k];
+      for (const k of ['salary', 'deduction', 'netSalary', 'waived', 'bonus', 'bonusNote', 'extraBonus', 'extraNote', 'slipNote', 'slipBy', 'minuteCut', 'lateHourCut', 'hourPay', 'hourlyRate']) delete r.totals[k];
       r.days.forEach((d) => { delete d.deduction; delete d.waived; delete d.minuteCut; delete d.lateHourCut; });
       return send(res, 200, r);
     }
@@ -4360,7 +4360,7 @@ async function api(req, res, url, body) {
       r.moneyVisible = moneyVisible;
       if (moneyVisible) return r;
       delete r.perDay; hideUser(r.user);
-      for (const k of ['salary', 'deduction', 'netSalary', 'waived', 'bonus', 'bonusNote', 'minuteCut', 'lateHourCut', 'hourPay', 'hourlyRate']) delete r.totals[k];
+      for (const k of ['salary', 'deduction', 'netSalary', 'waived', 'bonus', 'bonusNote', 'extraBonus', 'extraNote', 'minuteCut', 'lateHourCut', 'hourPay', 'hourlyRate']) delete r.totals[k];
       r.days.forEach((d) => { delete d.deduction; delete d.waived; delete d.minuteCut; delete d.lateHourCut; });
       return r;
     };
@@ -4387,6 +4387,8 @@ async function api(req, res, url, body) {
       if (body.waived !== undefined) { if (!Array.isArray(body.waived) || body.waived.some((d) => !isDate(d) || monthOf(d) !== body.month)) bad('Bad days'); next.waived = [...new Set(body.waived)].sort(); }
       if (body.bonus !== undefined) { const b = Number(String(body.bonus).replace(/[, ]/g, '')) || 0; if (!(b >= 0 && b <= 1e7)) bad('Bad bonus'); next.bonus = r2(b); }
       if (body.bonusNote !== undefined) next.bonusNote = String(body.bonusNote).trim().slice(0, 120);
+      if (body.extra !== undefined) { const b = Number(String(body.extra).replace(/[, ]/g, '')) || 0; if (!(b >= 0 && b <= 1e7)) bad('Bad extra bonus'); next.extra = r2(b); }
+      if (body.extraNote !== undefined) next.extraNote = String(body.extraNote).trim().slice(0, 120);
       if (body.note !== undefined) next.note = String(body.note).trim().slice(0, 300);
       next.by = me.name || me.username; next.at = now;
       db.slips[k] = next;
