@@ -656,6 +656,27 @@ function migrate(state) {
     T.rules.push({ id: crypto.randomBytes(6).toString('hex'), when: "online, i'm free, i am free, send me a job, send me a ticket, job ticket, any ticket, any job, any calls, assign me", rule: 'Driver wants work – if nothing is open, tell him you will send the next ticket right away.', say: A });
     state.trainerOnline = true;
   }
+  // car not at the pickup: driver calls → dispatcher checks with the client, then calls the client
+  if (state.trainer && !state.trainerNoCar) {
+    const T = state.trainer, id = () => crypto.randomBytes(6).toString('hex');
+    const old = (T.dialogues || []).find((x) => x.by === 'Starter' && !x.editedBy && x.title === 'Driver cannot find the vehicle');
+    const lines = [
+      { who: 'them', text: "I'm at the pickup location, but the car is not there. Can you please check with the client?" },
+      { who: 'me', text: 'Yeah, no problem. Please hold on, let me check with the client.' },
+      { who: 'them', text: "Okay, I'll wait here." },
+      { who: 'me', text: "Thanks. I'm calling the client now to confirm the location. I'll call you back in a couple of minutes." },
+    ];
+    if (old) { old.title = 'Car not at the pickup location'; old.situation = 'Driver is at the pickup but the car is not there.'; old.lines = lines; }
+    else T.dialogues.push({ id: id(), party: 'driver', title: 'Car not at the pickup location', situation: 'Driver is at the pickup but the car is not there.', by: 'Starter', at: Date.now(), lines });
+    T.dialogues.push({ id: id(), party: 'client', title: 'Calling the client – car not at pickup', situation: 'You call the client because the driver cannot find the car.', by: 'Starter', at: Date.now(), lines: [
+      { who: 'me', text: "Hi, this is Colonial Towing. Our driver is at the pickup location, but he can't find your car. Can you please confirm the exact location?" },
+      { who: 'them', text: "Oh, it's in the back parking lot, behind the building." },
+      { who: 'me', text: 'Thank you. Can you please confirm the make, model and color of the car?' },
+      { who: 'them', text: "It's a gray Nissan Altima." },
+      { who: 'me', text: "Perfect, thank you. I'll tell the driver right now. He's already there, so it won't be long." },
+    ] });
+    state.trainerNoCar = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
