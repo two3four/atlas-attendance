@@ -602,6 +602,42 @@ function migrate(state) {
     ];
     state.trainerTow = true;
   }
+  // Colonial Towing: greeting first on customer / insurance calls; job ID → always ask make and model
+  if (state.trainer && !state.trainerGreet) {
+    const T = state.trainer, G = 'Hi, this is Colonial Towing, how can I help you?';
+    T.greeting = T.greeting || G;
+    for (const d of T.dialogues || []) if (d.party !== 'driver' && d.by === 'Starter' && !d.editedBy && d.lines[0]?.who !== 'me') d.lines.unshift({ who: 'me', text: G });
+    T.rules = T.rules || [];
+    T.rules.push({ id: crypto.randomBytes(6).toString('hex'), when: 'job id, job number, job #, ticket number, ticket id, ticket #, po number, reference number, case number, dispatch number, claim number', rule: 'Always ask for the make and model of the vehicle, so you can find the ticket on the dashboard.', say: 'Sure. Can you please tell me the make and model of the vehicle?' });
+    T.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party: 'insurance', title: 'Insurance gives a job ID', situation: 'Insurance calls about a job with a job / ticket number – ask the make and model.', by: 'Starter', at: Date.now(), lines: [
+      { who: 'me', text: G },
+      { who: 'them', text: "Hi, I'm calling about job ID 4 5 8 2 1. Can you give me an update?" },
+      { who: 'me', text: 'Sure. Can you please tell me the make and model of the vehicle?' },
+      { who: 'them', text: "It's a black Honda Accord." },
+      { who: 'me', text: "Thank you. I see it. The driver is on the way, about 20 minutes out. I'll update the ETA now." },
+    ] });
+    state.trainerGreet = true;
+  }
+  // always put customers / insurance on hold first: "Please hold on, let me check" (and check with the driver)
+  if (state.trainer && !state.trainerHold) {
+    const T = state.trainer, id = () => crypto.randomBytes(6).toString('hex');
+    T.hold = T.hold || 'Please hold on, let me check.';
+    const jd = (T.dialogues || []).find((d) => d.by === 'Starter' && !d.editedBy && d.title === 'Insurance gives a job ID');
+    if (jd) { const i = jd.lines.findIndex((l) => /black Honda Accord/.test(l.text)); if (i > -1) jd.lines.splice(i + 1, 1, { who: 'me', text: 'Thank you. Please hold on, let me check.' }, { who: 'them', text: 'Sure.' }, { who: 'me', text: "Thank you for holding. I found it. The driver is on the way, about 20 minutes out. I'll update the ETA now." }); }
+    T.rules = T.rules || [];
+    T.rules.push(
+      { id: id(), when: 'honda, toyota, ford, chevy, chevrolet, nissan, hyundai, kia, jeep, dodge, ram, gmc, bmw, mercedes, audi, lexus, tesla, subaru, mazda, volkswagen, vw, acura, infiniti, buick, cadillac, chrysler, volvo, mitsubishi, make and model, model is, sedan, suv, pickup, minivan', rule: 'They gave the vehicle – put them on hold while you check the dashboard.', say: 'Thank you. Please hold on, let me check.' },
+      { id: id(), when: 'update, status, eta, where is the driver, is he coming, how long, any news', rule: 'Never answer right away – say "Please hold on, let me check" (or check with the driver) first.', say: 'Please hold on, let me check with the driver.' },
+    );
+    T.dialogues.push({ id: id(), party: 'client', title: 'Is the problem the driver or the customer?', situation: 'Hold the call, check with the driver, then come back.', by: 'Starter', at: Date.now(), lines: [
+      { who: 'me', text: T.greeting || 'Hi, this is Colonial Towing, how can I help you?' },
+      { who: 'them', text: "The driver called me and said he can't find my car. What's going on?" },
+      { who: 'me', text: 'Sorry about that. Please hold on, let me check with the driver.' },
+      { who: 'them', text: 'Okay.' },
+      { who: 'me', text: 'Thank you for holding. The driver is at the gas station on Main Street. Can you please tell me the exact location of your car, or the nearest exit?' },
+    ] });
+    state.trainerHold = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3418,7 +3454,7 @@ async function api(req, res, url, body) {
     const T = (db.trainer = db.trainer || { users: ['aliakbar', 'raheel'], scores: {}, dialogues: [] });
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined });
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined });
     }
     if (p === '/api/trainer' && m === 'POST') {
       const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
@@ -3433,6 +3469,7 @@ async function api(req, res, url, body) {
       cur.sessions++; cur.lines += n; cur.total += sc * n; cur.avg = cur.lines ? Math.round(cur.total / cur.lines) : 0; cur.last = now;
       T.scores[me.username] = cur; await saveDb(); return send(res, 200, cur);
     }
+    if (p === '/api/trainer/greeting' && m === 'PUT') { T.greeting = String(body.greeting || '').trim().slice(0, 200); if (body.hold !== undefined) T.hold = String(body.hold || '').trim().slice(0, 200); await saveDb(); return send(res, 200, { greeting: T.greeting, hold: T.hold }); }
     if (p === '/api/trainer/rules' && m === 'PUT') {
       T.rules = (Array.isArray(body.rules) ? body.rules : []).slice(0, 100).map((x) => ({ id: /^[a-f0-9]{12}$/.test(x.id) ? x.id : crypto.randomBytes(6).toString('hex'), when: String(x.when || '').trim().slice(0, 400), rule: String(x.rule || '').trim().slice(0, 300), say: String(x.say || '').trim().slice(0, 400) })).filter((x) => x.when && (x.rule || x.say));
       await saveDb(); return send(res, 200, { rules: T.rules });

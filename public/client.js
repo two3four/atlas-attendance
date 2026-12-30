@@ -3656,6 +3656,7 @@ function trPractice(box, r) {
       ${P.d.situation ? `<p class="small muted" style="margin:.3rem 0">📍 ${esc(P.d.situation)}</p>` : ''}
       <div class="tr-chat">${past}
         ${them ? `<div class="tr-msg them big">${TR_PARTY[P.d.party]}: ${esc(them.text)} <span class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" id="trSay">🔊 Listen</button><button class="sm ghost" id="traSlow">🐢 Slowly</button></span></div>` : ''}</div>
+      ${!them && mine && P.i === 0 ? `<div class="tr-greet">📞 The phone rings – ${P.d.party === 'driver' ? 'answer the driver' : 'start with the greeting'}.</div>` : ''}
       ${mine ? `<label style="margin-top:.6rem">Your answer</label>
       <textarea id="trAns" rows="2" placeholder="Say it with 🎤 or type it">${esc(P.said)}</textarea>
       <div class="row" style="gap:.5rem;margin-top:.4rem"><button id="trMic" class="secondary">🎤 Speak</button><button id="trCheck">✓ Check</button><button class="ghost" id="trShow">Show best answer</button></div>
@@ -3711,6 +3712,8 @@ function trHelp(box, r) {
       else row.unclear = true; // not understood well → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
+    const party = row.match?.d.party || H.party;
+    if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check/i.test(row.reply)) row.hold = r.hold; // customers / insurance: always hold first
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
   };
@@ -3722,12 +3725,14 @@ function trHelp(box, r) {
       <div class="row" style="gap:.5rem"><button id="trLis" class="${TR_STOPFN ? 'danger' : ''}">${TR_STOPFN ? '⏹ Stop listening' : '▶ Start listening'}</button>
         ${H.log.length ? '<button class="secondary" id="trSave">💾 Save call as dialogue</button><button class="ghost" id="trClear">Clear</button>' : ''}</div>
       <div id="trLive" class="small muted" style="margin-top:.4rem;min-height:1.2em"></div>
+      ${r.greeting && H.party !== 'driver' && !H.log.some((x) => x.who === 'me') ? `<div class="tr-greet">👋 Customer / insurance call? Start with: <b>${esc(r.greeting)}</b> <button class="sm ghost" id="trGreetSay">🔊</button></div>` : ''}
       ${last ? `<div class="tr-now ${last.unclear ? 'warn' : ''}">
         <div class="small muted">They said:</div><div class="tr-said">“${esc(last.text)}”</div>
         ${(last.rules || []).filter((x) => x.rule).map((x) => `<div class="tr-rule">📏 <b>Rule:</b> ${esc(x.rule)}</div>`).join('')}
         ${last.unclear ? `<div class="tr-say">🙋 Say: <b>${esc(TR_REPEAT[0])}</b></div><div class="small muted">or: ${esc(TR_REPEAT[1])}</div>`
           : `${last.match ? `<div class="small muted" style="margin-top:.3rem">Means like: “${esc(last.match.text)}” <span class="pill off">${Math.round(last.match.s * 100)}%</span></div>` : ''}
-             <div class="tr-say">💬 Say: <b>${esc(last.reply)}</b></div>
+             ${last.hold ? `<div class="tr-hold">⏳ First say: <b>${esc(last.hold)}</b> <span class="small muted">(check the dashboard / driver, then come back)</span></div>` : ''}
+             <div class="tr-say">💬 ${last.hold ? 'Then say' : 'Say'}: <b>${esc(last.reply)}</b></div>
              ${last.alts?.length ? `<div class="small muted">Other answers: ${last.alts.map((a) => `“${esc(a.reply)}”`).join(' · ')}</div>` : ''}`}
       </div>` : ''}
       <div class="row" style="gap:.4rem;flex-wrap:nowrap;margin-top:.6rem"><input id="trQ" placeholder="Or type what they said and press Enter"><button class="secondary" id="trQgo">Find</button></div>
@@ -3739,6 +3744,7 @@ function trHelp(box, r) {
       TR_STOPFN = trListenConf((t, fin, conf) => { if (!fin) { live.textContent = '… ' + t; return; } live.textContent = ''; if (t) handle(t, conf); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
       paint();
     };
+    box.querySelector('#trGreetSay')?.addEventListener('click', () => trSpeak(r.greeting));
     const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };
     q.onkeydown = (e) => { if (e.key === 'Enter') go(); }; box.querySelector('#trQgo').onclick = go;
     box.querySelector('#trClear')?.addEventListener('click', () => { H.log = []; H.party = null; paint(); });
@@ -3794,11 +3800,18 @@ function trEdit(d, fromCall = false) {
 function trLibrary(box, r) {
   const F = S.trF || (S.trF = { party: 'all' });
   const list = r.dialogues.filter((d) => F.party === 'all' || d.party === F.party);
-  box.innerHTML = `<div class="card"><div class="row between"><h3 style="margin:0">📚 Dialogues (${r.dialogues.length})</h3><button class="sm" id="trAdd">+ Add dialogue</button></div>
+  box.innerHTML = `<div class="card"><h3 style="margin:0 0 .3rem">👋 Greeting</h3>
+    <p class="small muted" style="margin:0 0 .3rem">First thing to say on every customer and insurance call (not drivers).</p>
+    <input id="trGreet" value="${esc(r.greeting || '')}" placeholder="Hi, this is Colonial Towing, how can I help you?">
+    <h3 style="margin:.7rem 0 .3rem">⏳ Hold line</h3><p class="small muted" style="margin:0 0 .3rem">Customers and insurance are always put on hold first, before any answer.</p>
+    <input id="trHold" value="${esc(r.hold || '')}" placeholder="Please hold on, let me check.">
+    <button class="sm secondary" id="trGreetSave" style="margin-top:.5rem">Save</button></div>
+    <div class="card"><div class="row between"><h3 style="margin:0">📚 Dialogues (${r.dialogues.length})</h3><button class="sm" id="trAdd">+ Add dialogue</button></div>
+    <p class="small muted" style="margin:.2rem 0 0">Every dialogue can be changed – tap ✏️ Edit (the starter ones too).</p>
     <div class="chips" style="margin:.5rem 0">${[['all', 'All'], ...Object.entries(TR_PARTY)].map(([k, l]) => `<button type="button" class="chip-btn ${F.party === k ? 'on' : ''}" data-fp="${k}">${l}</button>`).join('')}</div>
     <ul class="list">${list.map((d) => `<li style="padding:.5rem 0"><div class="row between"><span><b>${esc(d.title)}</b> <span class="small muted">${TR_PARTY[d.party]} · ${d.lines.length} lines · by ${esc(d.editedBy || d.by || '')}</span></span>
-      <span class="row" style="gap:.3rem"><button class="sm ghost" data-ed="${d.id}">Edit</button><button class="sm ghost" data-del="${d.id}">🗑</button></span></div>
-      ${d.situation ? `<div class="small muted">📍 ${esc(d.situation)}</div>` : ''}</li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
+      <span class="row" style="gap:.3rem"><button class="sm secondary" data-ed="${d.id}">✏️ Edit</button><button class="sm ghost" data-del="${d.id}" aria-label="Delete">🗑</button></span></div>
+      ${d.situation ? `<div class="small muted">📍 ${esc(d.situation)}</div>` : ''}<div class="small tr-peek" data-ed="${d.id}">${esc(d.lines.slice(0, 2).map((l) => (l.who === 'me' ? 'Me: ' : '') + l.text).join(' → ')).slice(0, 140)}…</div></li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
     <div class="row between" style="margin-top:1rem"><h3 style="margin:0">📏 Rules (${(r.rules || []).length})</h3><button class="sm secondary" id="trRuleAdd">+ Add rule</button></div>
     <p class="small muted" style="margin:.2rem 0 .4rem">During a call, when the other person says one of the words, the helper shows the rule and what to say.</p>
     <ul class="list">${(r.rules || []).map((x) => `<li style="padding:.45rem 0"><div class="row between"><b>${esc(x.rule || x.say)}</b><span class="row" style="gap:.3rem"><button class="sm ghost" data-red="${x.id}">Edit</button><button class="sm ghost" data-rdel="${x.id}">🗑</button></span></div>
@@ -3807,6 +3820,7 @@ function trLibrary(box, r) {
   box.querySelectorAll('[data-fp]').forEach((b) => b.onclick = () => { F.party = b.dataset.fp; trLibrary(box, r); });
   const edit = (d) => trEdit(d);
   box.querySelector('#trAdd').onclick = () => edit(null);
+  box.querySelector('#trGreetSave').onclick = (e) => withBtn(e.target, async () => { await api('/api/trainer/greeting', { method: 'PUT', body: { greeting: box.querySelector('#trGreet').value, hold: box.querySelector('#trHold').value } }); toast('Saved'); });
   const saveRules = async (rules) => { await api('/api/trainer/rules', { method: 'PUT', body: { rules } }); trainerView(document.getElementById('view')); };
   const editRule = (x) => openModal(`<h2>${x ? 'Edit' : 'Add'} rule</h2><form id="trR" class="grid">
       <div class="full"><label>When they say (words or short phrases, separated by commas)</label><input name="when" required value="${esc(x?.when || '')}" placeholder="driver number, his number, call the driver"></div>
