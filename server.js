@@ -1283,7 +1283,7 @@ function autoPunchOut(now = Date.now()) {
       const [name, date] = k.split('|');
       if (name !== u.username || !r.in || r.out) continue;
       if (u.anyTime) { // works any time: close a forgotten punch after 12 hours (counted as 12 h)
-        if (now - r.in >= (12 * 60 + AUTO_OUT_MIN) * 60000 && now - r.in < 72 * 3600000) { r.out = r.in + 12 * 3600000; r.autoOut = true; if (!r.note) r.note = 'Auto punch-out after 12 hours'; n++; }
+        if (now - r.in >= (12 * 60 + AUTO_OUT_MIN) * 60000) { /* any age: old forgotten punches are closed too */ r.out = r.in + 12 * 3600000; r.autoOut = true; if (!r.note) r.note = 'Auto punch-out after 12 hours'; n++; }
         continue;
       }
       if (isOffDay(u, date)) continue;
@@ -1394,6 +1394,7 @@ function computeMonth(u, month, now = Date.now()) {
     if (leave && leave.status === 'pending') t.pendingLeaves++;
     if (rec?.in && rec?.out) {
       const span = countedSpan(u, date, rec);
+      if (u.anyTime && span.out - span.in > 12 * 3600000) { day.extraMinutes = Math.round((span.out - span.in - 12 * 3600000) / 60000); span.out = span.in + 12 * 3600000; } // one shift is never more than 12 hours
       day.workedMinutes = Math.max(0, Math.round((span.out - span.in) / 60000) - (u.breakMinutes && span.out - span.in > u.breakMinutes * 120000 ? u.breakMinutes : 0)); // dinner break not counted
       if (span.extra) day.extraMinutes = span.extra; // time outside the shift – not counted
       t.workedMinutes += day.workedMinutes;

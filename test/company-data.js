@@ -92,6 +92,11 @@ const app = require('../server.js');
       const k = "aliakbar|2027-02-26"; const tin = app.zonedToUtc("2027-02-26", "17:00", tz); app.db.attendance[k] = { in: tin, out: null };
       app.autoPunchOut(tin + 11 * 3600000); assert.equal(app.db.attendance[k].out, null);
       app.autoPunchOut(tin + 12.5 * 3600000); assert.equal(app.db.attendance[k].out, tin + 12 * 3600000);
+      // a punch longer than 12 h counts as 12 h; an old forgotten punch (days ago) is closed at 12 h too
+      app.db.attendance["aliakbar|2027-02-27"] = { in: app.zonedToUtc("2027-02-27", "17:00", tz), out: app.zonedToUtc("2027-02-28", "11:00", tz) };
+      const d27 = app.computeMonth(al2, "2027-02", Date.UTC(2027, 2, 5)).days.find((x) => x.date === "2027-02-27"); assert.equal(d27.workedMinutes, 12 * 60 - 30);
+      const old = "aliakbar|2027-02-20"; const t20 = app.db.attendance[old].in; app.db.attendance[old].out = null;
+      app.autoPunchOut(t20 + 9 * 24 * 3600000); assert.equal(app.db.attendance[old].out, t20 + 12 * 3600000);
       app.db.attendance = saved;
     }
     { // admin's daily work plan: Mon 4 Jan 2027 – card data, 6 PM push, next-morning summary
