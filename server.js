@@ -4427,6 +4427,8 @@ async function api(req, res, url, body) {
       if (!u || u.role !== 'user') throw new HttpError(404, 'User not found');
       if (um[2] && m === 'GET') {
         const r = hideMonth(computeMonth(u, month, now));
+        // for the salary slip: what they did this month (markups / hours) – no rates
+        r.slipWork = workForMonth(u, month).map((w) => { const pr = projectById(w.projectId); const perHour = pr?.billing === 'hour'; let done = w.done; if (!perHour && u.username === adminProfileUser() && pr?.includeAdmin) done += adminMonthDone(pr.id, month) || 0; return { name: w.name, unit: perHour ? 'hours' : w.unit, perHour, qty: perHour ? w.hours : Math.round(done * 10) / 10 }; });
         if (me.role === 'owner') { // client income for projects only this person works on (e.g. Ali's weekday dispatch Rs 1 lakh)
           const own = db.projects.filter((pr) => pr.monthlyIncome && (u.projects || []).some((a) => a.projectId === pr.id) && projectMembers(pr.id).every((x) => x.username === u.username));
           if (own.length) { const inc = own.reduce((a, pr) => a + pr.monthlyIncome, 0); r.clientPays = { amount: inc, names: own.map((pr) => pr.name), keep: r2(inc - r.totals.netSalary) }; }

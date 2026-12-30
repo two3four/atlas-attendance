@@ -3419,6 +3419,88 @@ function slipReason(d) {
   if (d.halfReason) bits.push('worked < half shift');
   return bits.join(' · ');
 }
+/** Salary slip as a picture (logo, work done, attendance, pay) – no hours × rate shown. */
+async function slipCanvas({ r, t, c, cut, bonus, bonusNote, note }) {
+  const u = r.user, W = 1080, pad = 64;
+  const logo = await new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = '/icon-512.png'; });
+  const font = (w, sz) => `${w} ${sz}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  // what they did (no rates)
+  const work = (r.slipWork || []).map((w) => w.perHour ? [`Your hours${(r.slipWork || []).filter((x) => x.perHour).length > 1 ? ' – ' + w.name : ''} this month`, `${num(w.qty)} h`] : [`Your ${w.unit || 'work'} this month`, num(w.qty)]);
+  if (t.hourPay && !work.some((x) => x[0].startsWith('Your hours'))) work.unshift(['Your hours this month', `${num(t.hourPay.hours)} h`]);
+  // deductions grouped – shown only if something was really deducted
+  const kind = (d) => (['absent', 'leave_unpaid'].includes(d.status) ? 'abs' : ['late', 'late_half', 'late_hour', 'halfday'].includes(d.status) ? 'late' : 'short');
+  const sum = (k) => cut.filter((d) => kind(d) === k).reduce((a, d) => a + d.deduction + (d.waived || 0), 0);
+  const absCut = sum('abs'), lateCut = sum('late'), shortCut = sum('short');
+  const att = [['Days present', String(t.present)], ['Lates', String(t.lates)], ['Absent', `${t.absents}${t.unpaidLeaves ? ` (+${t.unpaidLeaves} unpaid leave)` : ''}`]];
+  if (t.halfDays) att.push(['Half days', String(t.halfDays)]);
+  if (t.paidLeaves) att.push(['Paid leaves', String(t.paidLeaves)]);
+  const ded = []; if (absCut) ded.push(['Absent days', absCut]); if (lateCut) ded.push(['Lates / half days', lateCut]); if (shortCut) ded.push(['Short time', shortCut]);
+  const rowH = 64, sec = (n) => 90 + n * rowH;
+  const H = 370 + sec(work.length || 1) + 30 + sec(att.length) + 30 + sec(3 + (ded.length ? ded.length : 0)) + (note ? 90 : 0) + 120;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const rr = (x, y, w, h, rad, fill, stroke) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, rad); else g.rect(x, y, w, h); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 2; g.stroke(); } };
+  g.fillStyle = '#f4f6f5'; g.fillRect(0, 0, W, H);
+  // header
+  const grad = g.createLinearGradient(0, 0, W, 260); grad.addColorStop(0, '#17927a'); grad.addColorStop(1, '#0a4a40');
+  g.fillStyle = grad; g.fillRect(0, 0, W, 260);
+  if (logo) { g.save(); rr(pad, 56, 140, 140, 30); g.clip(); g.drawImage(logo, pad, 56, 140, 140); g.restore(); }
+  const tx = logo ? pad + 170 : pad;
+  g.fillStyle = '#fff'; g.font = font(800, 50); g.fillText(S.settings?.companyName || 'Atlas Geo Mapping', tx, 112);
+  g.font = font(600, 30); g.fillStyle = '#cdeee6'; g.fillText('SALARY SLIP', tx, 158);
+  g.font = font(500, 30); g.fillStyle = '#fff'; g.fillText(fmtMonth(S.month), tx, 198);
+  let y = 335;
+  g.fillStyle = '#111b21'; g.font = font(800, 44); g.fillText(u.name, pad, y); y += 34;
+  const section = (title, rows, opts = {}) => {
+    const h = sec(rows.length); rr(pad - 8, y, W - 2 * pad + 16, h, 22, '#fff', '#e3e8e6');
+    g.fillStyle = '#0f6b5c'; g.font = font(700, 30); g.fillText(title, pad + 24, y + 56);
+    let yy = y + 56 + 18;
+    rows.forEach((row, i) => {
+      yy += rowH; const last = opts.total && i === rows.length - 1;
+      if (last) { g.strokeStyle = '#111b21'; g.lineWidth = 3; g.beginPath(); g.moveTo(pad + 24, yy - 46); g.lineTo(W - pad - 24, yy - 46); g.stroke(); }
+      g.fillStyle = last ? '#111b21' : '#3b4a54'; g.font = font(last ? 800 : 500, last ? 36 : 31); g.textAlign = 'left'; g.fillText(row[0], pad + 24, yy - 6);
+      g.textAlign = 'right'; g.fillStyle = row[2] || (last ? '#0f6b5c' : '#111b21'); g.font = font(last ? 800 : 700, last ? 40 : 32); g.fillText(row[1], W - pad - 24, yy - 6); g.textAlign = 'left';
+    });
+    y += h + 30;
+  };
+  section('This month', work.length ? work : [['Work', '—']]);
+  section('Attendance', att);
+  const pay = [[t.hourPay ? 'Earned this month' : 'Monthly salary', money(t.salary)]];
+  for (const [k, v] of ded) pay.push([`Deduction – ${k}`, `− ${money(v)}`, '#c0392b']);
+  if (!ded.length) pay.push(['Deductions', 'None', '#1f8a4c']);
+  if (bonus) pay.push([`Bonus from manager${bonusNote ? ' – ' + bonusNote.slice(0, 28) : ''}`, `+ ${money(bonus)}`, '#1f8a4c']);
+  pay.push(['Total salary', money(c.net)]);
+  section('Pay', pay, { total: true });
+  if (note) { g.fillStyle = '#54656f'; g.font = font(500, 28); g.fillText(note.slice(0, 70), pad, y + 20); y += 70; }
+  g.fillStyle = '#8696a0'; g.font = font(400, 24);
+  g.fillText(`Made ${new Date(now()).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: tz() })}`, pad, H - 50);
+  g.textAlign = 'right'; g.fillText(S.settings?.companyName || 'Atlas Geo Mapping', W - pad, H - 50); g.textAlign = 'left';
+  return cv;
+}
+function shareSlip(canvas, fname, title) {
+  const src = canvas.toDataURL('image/png');
+  openModal(`<h2>🧾 Salary slip</h2>
+    <img src="${src}" alt="Salary slip" style="width:100%;border-radius:12px;border:1px solid var(--line)">
+    <div class="grid" style="margin-top:.8rem">
+      <button id="sShare">📤 Share (WhatsApp, etc.)</button>
+      <button class="secondary" id="sPrint">🖨 Print / save PDF</button>
+      <button class="secondary" id="sDl">⬇ Download image</button>
+      <button class="ghost" id="cx">Close</button>
+    </div>`, (m) => {
+    m.querySelector('#cx').onclick = closeModal;
+    const download = () => { const a = document.createElement('a'); a.href = src; a.download = fname; a.click(); };
+    m.querySelector('#sDl').onclick = download;
+    m.querySelector('#sShare').onclick = () => canvas.toBlob(async (blob) => {
+      const file = new File([blob], fname, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Salary slip – ' + title }); } catch { /* cancelled */ } }
+      else { download(); toast('Slip downloaded — attach it in WhatsApp'); }
+    }, 'image/png');
+    m.querySelector('#sPrint').onclick = () => {
+      const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print the slip', true);
+      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Salary slip – ${esc(title)}</title><style>@page{margin:10mm}body{margin:0;display:flex;justify-content:center}img{width:100%;max-width:720px}</style></head><body><img src="${src}"><script>document.querySelector('img').onload=()=>setTimeout(()=>print(),200)<\/script></body></html>`);
+      w.document.close();
+    };
+  });
+}
 async function slipCard(el, r) {
   if (!el) return;
   const u = r.user, t = r.totals;
@@ -3471,25 +3553,12 @@ async function slipCard(el, r) {
       await api('/api/admin/slip', { method: 'PUT', body: { username: u.username, month: S.month, waiveAll, waived: [...waived], bonus, bonusNote, note } });
       toast('Salary slip saved'); renderView();
     });
-    el.querySelector('#slPrint').onclick = () => {
+    el.querySelector('#slPrint').onclick = (e) => withBtn(e.target, async () => {
       const c2 = calc();
-      const rows = lines.map((d) => { const off = waiveAll || waived.has(d.date); return `<tr><td>${esc(fmtDate(d.date))}</td><td>${esc(slipReason(d))}</td><td style="text-align:right">${off ? '<s>' : ''}− ${money(amt(d))}${off ? '</s> (allowed)' : ''}</td></tr>`; }).join('');
-      const w = window.open('', '_blank');
-      if (!w) return toast('Allow pop-ups to print the slip', true);
-      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Salary slip – ${esc(u.name)} – ${esc(fmtMonth(S.month))}</title>
-        <style>body{font-family:system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#111}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin-top:12px}td,th{padding:6px 4px;border-bottom:1px solid #ddd;font-size:14px;text-align:left}.tot td{font-weight:700;font-size:16px;border-top:2px solid #111}.muted{color:#666;font-size:13px}</style></head><body>
-        <h1>Atlas Geo Mapping – Salary slip</h1><div class="muted">${esc(fmtMonth(S.month))}</div>
-        <p><b>${esc(u.name)}</b> (${esc(u.username)})</p>
-        <table><tr><td>${t.hourPay ? `Earned (${num(t.hourPay.hours)} h × ${money(t.hourPay.rate)})` : 'Salary'}</td><td style="text-align:right">${money(t.salary)}</td></tr>
-        <tr><td>Present ${t.present} · Late ${t.lates} · Half days ${t.halfDays} · Leave ${t.paidLeaves + t.unpaidLeaves} · Absent ${t.absents}</td><td></td></tr></table>
-        ${rows ? `<table><tr><th>Date</th><th>Deduction</th><th style="text-align:right">Amount</th></tr>${rows}</table>` : '<p class="muted">No deductions.</p>'}
-        <table><tr><td>Deductions</td><td style="text-align:right">− ${money(c2.cut)}</td></tr>
-        <tr><td>Bonus${bonusNote ? ' – ' + esc(bonusNote) : ''}</td><td style="text-align:right">+ ${money(Number(bonus) || 0)}</td></tr>
-        <tr class="tot"><td>Total salary</td><td style="text-align:right">${money(c2.net)}</td></tr></table>
-        ${note ? `<p class="muted">${esc(note)}</p>` : ''}<p class="muted">Made ${esc(new Date(now()).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: tz() }))}</p>
-        <script>setTimeout(()=>print(),300)<\/script></body></html>`);
-      w.document.close();
-    };
+      const cut = lines.filter((d) => !(waiveAll || waived.has(d.date)));
+      const canvas = await slipCanvas({ r, t, c: c2, cut, bonus: Number(bonus) || 0, bonusNote, note });
+      shareSlip(canvas, `salary-slip-${u.username}-${S.month}.png`, `${u.name} – ${fmtMonth(S.month)}`);
+    });
   };
   paint();
 }
