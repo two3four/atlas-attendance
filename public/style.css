@@ -848,3 +848,8 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .tr-me { width: 100%; margin-top: .6rem; padding: .8rem; font-size: 1.1rem; background: #eef3f2; color: var(--brand); border: 2px dashed var(--brand); }
 .tr-me.on { background: var(--brand); color: #fff; border-style: solid; }
 [data-flip] { cursor: pointer; }
+.tr-livetext { font-size: 1.2rem; line-height: 1.35; padding: .5rem .7rem; border-radius: 12px; background: #f6f7f9; border: 1px solid var(--line); }
+.tr-livehint { margin-top: .35rem; font-size: 1.1rem; color: #1f4d43; padding: .35rem .6rem; border-left: 3px solid var(--brand); }
+.tr-dot { animation: trBlink 1s infinite; } @keyframes trBlink { 50% { opacity: .2; } }
+.tr-livetext.me { background: #dff3ec; }
+.tr-me { user-select: none; -webkit-user-select: none; touch-action: none; min-height: 3.4rem; }
