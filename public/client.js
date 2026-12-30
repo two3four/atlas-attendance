@@ -3587,6 +3587,7 @@ TR_FIX.push(
   [/\b(two|too|total|toe)\s+(the|my|your|his)\s+(car|vehicle|truck)\b/gi, 'tow $2 $3'], [/\btotaling\b/gi, 'towing'], [/\bflat bed\b/gi, 'flatbed'], [/\bwinch out\b/gi, 'winch-out'],
   [/\b(cheruki|cherokie|cherokey|chair oki)\b/gi, 'Cherokee'], [/\b(camery|camri)\b/gi, 'Camry'], [/\b(corola|carolla)\b/gi, 'Corolla'], [/\b(sylvia|silverado)\b/gi, 'Silverado'], [/\b(ultima|altimo)\b/gi, 'Altima'],
   [/\b(checking|check|what's|whats|what is|for|on) (on |for )?the (80|eighty|eta|e t a|8 a|a t a)\b/gi, '$1 $2the ETA'], [/\bthe 80 for\b/gi, 'the ETA for'],
+  [/\bplease (for download|hold down|old on|hold own|whole don|fold on)\b/gi, 'please hold on'], [/\b(14|40) ?(50)\b/g, '40 to 50'], [/\b40 (to )?50\b/g, '40 to 50'], [/\bi say 1440\b/gi, 'I said 40'],
   [/\b(wind turned|wind|when|win) (dolly|dollies|dolley)\b/gi, 'dollies'], [/\b(dolly|dolley|dollys)\b/gi, 'dollies'], [/\ba dollies\b/gi, 'dollies'], [/\b(jerocky|jerokee|cherokey|charon ki|charonki|cheroki|chair okie|sharon key)\b/gi, 'Cherokee'], [/\bwench\b/gi, 'winch'],
   [/\bheading (to word|towards|to wards|to ward)\b/gi, 'heading towards'], [/\broadside assistant\b/gi, 'roadside assistance'],
   [/\b(tonial|colonial|clonial|colonel|kolonial|cologne)\s+(twin|town|toeing|towing|toying|tolling|tooling|toning)\b/gi, 'Colonial Towing'], [/\b(acord|a chord)\b/gi, 'Accord'], [/\b(civics?)\b/gi, 'Civic'], [/\bjeep\b/gi, 'Jeep'], [/\bpolice report\b/gi, 'police report'], [/\bmotor club\b/gi, 'motor club']);
@@ -3596,6 +3597,7 @@ const TR_TEEN = { 13: 30, 14: 40, 15: 50, 16: 60, 17: 70, 18: 80, 19: 90 };
 const TR_CARS = /\b(honda|toyota|ford|chevy|chevrolet|nissan|hyundai|kia|jeep|dodge|ram|gmc|bmw|mercedes|benz|audi|lexus|tesla|subaru|mazda|volkswagen|vw|acura|infiniti|buick|cadillac|chrysler|volvo|mitsubishi|lincoln|camry|corolla|civic|accord|altima|sentra|rogue|cherokee|wrangler|tahoe|silverado|malibu|equinox|explorer|escape|mustang|elantra|sonata|tucson|santa fe|optima|sorento|prius|rav4|highlander|tacoma|tundra|odyssey|pilot|cr-?v|f-?150|charger|durango|model [3sxy]|sedan|suv|pickup|minivan|coupe|hatchback)\b/i;
 const TR_ETAQ = /\b(eta|how long|how much (longer|time)|when (will|is|does|would) (he|she|the driver|the truck|someone|somebody|they)|arriv|how far|where is the driver|where's the driver|is he coming|is the driver coming|on (his|the) way|checking on the job)\b/i;
 const TR_OFF = /\b(last (call|ticket|job|tow|one|run)|going (to )?(close|home|off|offline)|go(ing)? off duty|off duty|done for (the|to) ?day|done for today|log(ging)? off|sign(ing)? off|calling it a day|closing for (the day|today)|clock(ing)? out|after this (one|call|ticket)? ?i'?m (done|closing|going))\b/i;
+const TR_CANCEL = /\b(cancel+ed|cancel+ing|cancel+ation|got cancel|been cancel|is it cancel|was it cancel)\b/i;
 const TR_SAYQ = /\b(did you say|you said|was that|is it|did he say)\b.*\b(1[3-9]|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/i;
 const trNums = (html) => html.replace(/\b(1[3-9]|[3-9]0)\b/g, (n) => { const o = TR_TEEN[n] || Object.keys(TR_TEEN).find((k) => TR_TEEN[k] === +n); return `${n} <span class="tr-num">(or ${o}?)</span>`; });
 /** words from all our dialogues – used to pick the best of the engine's guesses */
@@ -3741,6 +3743,118 @@ function trDrill(text, startAt = 0, onDone) {
     show(); trSpeak(text);
   });
 }
+/* ----- 📞 Call with bot: a random driver / customer / insurance call in focus mode; feedback after every answer ----- */
+const trPick = (a) => a[Math.floor(Math.random() * a.length)];
+const TR_CARLIST = ['Toyota Camry', 'Honda Civic', 'Honda Accord', 'Nissan Altima', 'Nissan Rogue', 'Ford F-150', 'Ford Explorer', 'Chevy Malibu', 'Chevy Silverado', 'Jeep Grand Cherokee', 'Jeep Wrangler', 'Hyundai Elantra', 'Kia Sorento', 'Toyota RAV4', 'Toyota Highlander', 'Dodge Charger', 'Tesla Model 3', 'BMW X5', 'Subaru Outback', 'GMC Sierra'];
+const TR_COLORS = ['white', 'black', 'silver', 'gray', 'red', 'blue', 'dark green', 'gold'];
+const trCar = () => `${trPick(TR_COLORS)} ${trPick(TR_CARLIST)}`;
+/** made-up calls from the scenarios you described – different names, cars, job IDs every time */
+function trGenScenarios(r) {
+  const ETA = r.eta || '40 to 50 minutes', G = r.greeting || 'Hi, this is Colonial Towing, how can I help you?';
+  const name = trPick(['John', 'Sarah', 'Mike', 'Lisa', 'David', 'Emily', 'Chris', 'Jessica']), club = trPick(['roadside assistance', 'the motor club', 'Allstate roadside', 'Geico roadside', 'AAA']);
+  const job = String(Math.floor(10000000 + Math.random() * 89999999)), hrs = trPick(['two', 'three', 'almost three', 'over two']), city = trPick(['Houston', 'Dallas', 'Austin', 'San Antonio', 'Katy', 'Pasadena']);
+  const L = (...a) => a.map((t, i) => ({ who: i % 2 ? 'me' : 'them', text: t }));
+  return [
+    { id: 'gen-ins-eta', gen: true, party: 'insurance', title: 'Insurance asks the ETA and why it is delayed', situation: 'Motor club checks on a job that is running late.', lines: [{ who: 'me', text: G }, ...L(
+      `Hi, this is ${name} from ${club}. I'm checking on the ETA for job ID ${job}.`, 'Sure. Can you please tell me the make and model of the vehicle?',
+      `It's a ${trCar()}.`, 'Thank you. Please hold on, let me check with the driver.',
+      'Okay.', `Are you there? Thank you for holding. I just checked with the driver, he will be there in ${ETA}.`,
+      `Why has there been a delay? The customer has been waiting for ${hrs} hours.`, `I'm really sorry for the delay. The driver had a lot of calls today, but this job is next. He will be there in ${ETA}.`,
+      'Okay, please update the ETA in the system.', "Sure, I'm updating it right now. Thank you for calling.")] },
+    { id: 'gen-ins-assign', gen: true, party: 'insurance', title: 'Surprise: insurance wants to assign a new ticket', situation: 'Motor club asks if you have a driver available for a new job.', lines: [{ who: 'me', text: G }, ...L(
+      `Hi, this is ${name} from ${club}. We have a ticket in ${city}. Do you have a driver available? Can we assign it to you guys?`, 'Sure. Can you please send me the details – the pickup location and the vehicle?',
+      `It's a ${trCar()}, broken down near ${city}, going to the dealer.`, 'Thank you. Please hold on, let me check with my drivers.',
+      'Okay.', `Are you there? Thank you for holding. Yes, we can take it. The ETA will be ${ETA}.`,
+      "Great, I'm assigning it to you now.", "Thank you. Please send it over, and I'll dispatch the driver right away.")] },
+    { id: 'gen-ins-nodriver', gen: true, party: 'insurance', title: 'Surprise: new ticket but the area is far', situation: 'Motor club asks to assign a job far away – check before you accept.', lines: [{ who: 'me', text: G }, ...L(
+      `Hi, it's ${name} from ${club}. Can you take a tow in ${city} right now?`, 'Sure. Can you please tell me the pickup location and the make and model of the vehicle?',
+      `It's a ${trCar()} at a gas station in ${city}.`, 'Thank you. Please hold on, let me check if a driver is available.',
+      'Sure.', `Are you there? Thank you for holding. Yes, I have a driver. The ETA will be ${ETA}.`)] },
+    { id: 'gen-cust-delay', gen: true, party: 'client', title: 'Customer: why is it taking so long?', situation: 'Upset customer, waiting a long time.', lines: [{ who: 'me', text: G }, ...L(
+      `I've been waiting for ${hrs} hours. Why is it taking so long?`, "I'm really sorry for the wait. Can you please tell me the make and model of the vehicle?",
+      `It's a ${trCar()}.`, 'Thank you. Please hold on, let me check with the driver.',
+      'Okay.', `Are you there, sir? Thank you for holding. I just checked with the driver, he will be there in ${ETA}.`,
+      'Can you give me his number?', "Sorry, we can't share the driver's number, but I can give him any message, and he'll call you when he's close.")] },
+  ];
+}
+function trBotCall(r, again) {
+  const ds = r.dialogues.filter((d) => d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r));
+  if (!ds.length) return toast('Add some dialogues first', true);
+  // weak scenarios come back more often; never-tried ones are likely too
+  const st = r.botStats || {}, wgt = (x) => (st[x.id] ? Math.max(10, 110 - st[x.id].avg) : 80);
+  let d = again; if (!d) { let tot = ds.reduce((a, x) => a + wgt(x), 0), roll = Math.random() * tot; d = ds.find((x) => (roll -= wgt(x)) <= 0) || ds[0]; }
+  // a different car every call – the bot only says it when asked
+  const car = trCar(); d = { ...d, lines: d.lines.map((l) => (l.who === 'them' && TR_CARS.test(l.text) && trWords(l.text).length <= 9 ? { ...l, text: `It's a ${car}.`, car: true } : l)) };
+  const B = { d, i: 0, log: [], scores: [], weak: [], listening: null, heard: '', speak: !!S.trBotSpeak };
+  const who = TR_PARTY[d.party];
+  const ov = document.createElement('div'); ov.className = 'tr-focus'; document.body.appendChild(ov); document.body.classList.add('tr-focus-on');
+  const close = () => { try { B.listening?.(); } catch { /* */ } try { speechSynthesis.cancel(); } catch { /* */ } ov.remove(); trUnfocus(); };
+  const mineAt = () => { let k = B.i; while (k < d.lines.length && d.lines[k].who === 'them') k++; return k < d.lines.length ? k : -1; };
+  const themNow = () => { const k = mineAt(); const lines = []; for (let j = B.i; j < (k === -1 ? d.lines.length : k); j++) lines.push(d.lines[j].text); return lines; };
+  const paint = () => {
+    const k = mineAt(), done = k === -1, them = themNow();
+    const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
+    ov.innerHTML = `<div class="tr-f-in">
+      <div class="tr-f-top">
+        <div class="row between" style="flex-wrap:nowrap;gap:.5rem"><b>📞 Call with ${esc(who)} <span class="small muted">(bot)</span></b>
+          <span class="row" style="gap:.3rem;flex-wrap:nowrap"><button class="sm ghost" id="bSpk">${B.speak ? '🔊 Voice on' : '🔇 Voice off'}</button><button id="bEnd" class="danger sm">${done ? 'Close' : '⏹ End'}</button></span></div>
+        <div class="tr-hint">${done
+          ? `<div class="tr-hint-say">🏁 Call finished – your score: <b>${avg}%</b></div><div class="small muted">${B.scores.length} answers · ${B.weak.length ? B.weak.length + ' to practise in 🧑‍🏫 Coach' : 'no weak answers 🎉'}</div>
+             <div class="row" style="gap:.4rem;margin-top:.5rem"><button id="bNew">📞 New random call</button><button class="secondary" id="bSame">↻ Same call again</button></div>`
+          : them.length ? `<div class="tr-hint-heard"><span class="small muted">${esc(who)} says:</span></div><div class="tr-hint-say">“${esc(them.join(' '))}” <button class="sm ghost" id="bSay">🔊</button></div>`
+          : `<div class="tr-hint-say">📞 The phone is ringing – ${d.party === 'driver' ? 'answer the driver' : 'answer the call'}.</div>`}</div>
+        <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
+      </div>
+      <div class="tr-f-mid tr-log">${B.log.map((x) => x.fb
+        ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}</div>`
+        : `<div class="tr-msg ${x.who}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(who)}</span><br>${esc(x.text)}</div>`).join('') || `<p class="small muted" style="text-align:center;margin-top:1.5rem">${esc(d.situation || '')}<br>Hold the button and answer like a real call.</p>`}</div>
+      ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
+        <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer</button></div>`}
+    </div>`;
+    const lg = ov.querySelector('.tr-log'); lg.scrollTop = lg.scrollHeight;
+    ov.querySelector('#bEnd').onclick = () => { if (!done && B.scores.length) finish(); close(); };
+    ov.querySelector('#bSpk').onclick = () => { B.speak = S.trBotSpeak = !B.speak; paint(); };
+    ov.querySelector('#bSay')?.addEventListener('click', () => trSpeak(them.join(' ')));
+    ov.querySelector('#bNew')?.addEventListener('click', () => { close(); trBotCall(r); });
+    ov.querySelector('#bSame')?.addEventListener('click', () => { close(); trBotCall(r, d); });
+    if (done) return;
+    const answer = (said) => {
+      said = trFix(said).trim(); if (!said) return;
+      them.forEach((t) => B.log.push({ who: 'them', text: t }));
+      const want = d.lines[k].text, accepted = [want, ...((r.alts || {})[want] || [])];
+      const score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100), g = trGrammar(said);
+      const needCar = /make and model/i.test(want) && !/\b(make|model|vehicle|car)\b/i.test(said) && d.lines.slice(k + 1).some((l) => l.car);
+      const ok = score >= 60 && !needCar;
+      B.log.push({ who: 'me', text: said }, { fb: true, ok, score, best: want, tips: needCar ? ['You forgot to ask the make and model of the vehicle.', ...g.tips] : g.tips, fixed: g.fixed });
+      B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length) B.weak.push(said);
+      if (ok && score < 95 && !g.tips.length) api('/api/trainer/alt', { method: 'POST', body: { want, said } }).catch(() => {}); // learn his good wording
+      if (needCar) { B.log.push({ who: 'them', text: trPick(['Hello? Can you check it for me?', 'So what do you need from me?', 'Okay… can you look it up?']) }); B.paint(); return; } // the bot waits until he asks for the car
+      B.i = k + 1; B.paint(); const nx = themNow(); if (B.speak && nx.length) trSpeak(nx.join(' '));
+    };
+    const ty = ov.querySelector('#bType'); const go = () => { const v = ty.value; ty.value = ''; answer(v); };
+    ov.querySelector('#bGo').onclick = go; ty.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    const mic = ov.querySelector('#bMic'), live = ov.querySelector('#bLive');
+    mic.onpointerdown = (e) => {
+      e.preventDefault(); if (B.listening) return; let got = '';
+      mic.classList.add('on'); mic.textContent = '🎤 Listening… (let go when done)';
+      B.listening = trListen((t) => { got = t; live.innerHTML = `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; }, { continuous: true });
+      const up = () => { document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up);
+        setTimeout(() => { const f = B.listening; B.listening = null; try { f?.(); } catch { /* */ } answer(got); }, 350); };
+      document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up);
+    };
+    mic.oncontextmenu = (e) => e.preventDefault();
+  };
+  const finish = () => {
+    const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
+    api('/api/trainer/botstat', { method: 'POST', body: { key: d.id, score: avg } }).catch(() => {}); // weak scenarios come back more often
+    api('/api/trainer/score', { method: 'POST', body: { score: avg, lines: B.scores.length } }).catch(() => {});
+    if (B.weak.length) api('/api/trainer/said', { method: 'POST', body: { lines: B.weak } }).catch(() => {}); // weak answers → Coach
+  };
+  const origPaint = paint;
+  const wrapped = () => { origPaint(); if (mineAt() === -1 && !B.finished && B.scores.length) { B.finished = true; finish(); } };
+  // repaint through the wrapper so the score is saved once at the end
+  B.paint = wrapped; wrapped(); const first = themNow(); if (B.speak && first.length) trSpeak(first.join(' '));
+}
 /* ----- Practice: the bot plays driver / client / insurance; you answer by voice or typing ----- */
 function trPractice(box, r) {
   const ds = r.dialogues.filter((d) => d.lines.some((l) => l.who === 'me'));
@@ -3750,12 +3864,14 @@ function trPractice(box, r) {
   const pick = () => { const list = ds.filter((d) => P.party === 'any' || (P.party === 'calls' ? d.fromCall : d.party === P.party)); return list[Math.floor(Math.random() * list.length)]; };
   const paint = () => {
     if (!P.d) {
-      box.innerHTML = `<div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
+      box.innerHTML = `<div class="card tr-botcard"><h3 style="margin-top:0">📞 Call with bot</h3><p class="small muted" style="margin:.2rem 0 .5rem">A random driver, customer or insurance call from your dialogues and real calls – full screen, like a real call. You get feedback after every answer.</p><button id="trBot" class="tr-me" style="position:static">📞 Start a call with the bot</button></div>
+        <div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
         <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY), ['calls', '📞 Real calls']].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
         <button id="trGo" style="margin-top:.8rem">▶ Start practice</button>
         <h3>Or pick a dialogue</h3><ul class="list">${ds.filter((d) => P.party === 'any' || (P.party === 'calls' ? d.fromCall : d.party === P.party)).map((d) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(d.title)}</b><br><span class="small muted">${TR_PARTY[d.party]}${d.situation ? ' · ' + esc(d.situation) : ''}</span></span><button class="sm secondary" data-pd="${d.id}">Practice</button></li>`).join('')}</ul></div>`;
       box.querySelectorAll('[data-pp]').forEach((b) => b.onclick = () => { P.party = b.dataset.pp; paint(); });
       box.querySelector('#trGo').onclick = () => start(pick());
+      box.querySelector('#trBot').onclick = () => trBotCall(r);
       box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => start(ds.find((d) => d.id === b.dataset.pd)));
       return;
     }
@@ -3870,6 +3986,7 @@ function trHelp(box, r) {
     text = trFix(text);
     const snd = span ? TR_VOICE.measure(span.from, span.to) : null;
     if (trWords(text).length < 2 && !/^\d/.test(text)) return; // a single word – wait for more
+    { const w = trWords(text), ur = w.filter((x) => /^(yaar|yar|abhi|thodi|thoda|kya|hai|hain|nahi|nahin|acha|achha|theek|thik|bhai|haan|han|kar|karo|raha|rahi|wala|wali|kam|hamen|humein|mein|aur|ye|yeh|wo|woh|jaldi|chalo|bas|ji|kahan|kidhar|batao|dekho|suno)$/.test(x)).length; if (ur >= 2 || (w.length <= 4 && ur >= 1 && ur / w.length >= 0.5)) return; } // Urdu side-talk – not part of the call
     const prev = H.log[H.log.length - 1];
     if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) H.log.pop(); // same sentence, now longer
     const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
@@ -3887,7 +4004,7 @@ function trHelp(box, r) {
     let sure = false;
     // simple rule: button held = dispatcher, not held = the caller
     if (pressed) { who = 'me'; sure = true; }
-    else if (/\b(make|model)\b.*\b(vehicle|car)\b|colonial towing|how (can|may) i help you|confirm (your|the) (correct )?(pickup |exact )?location|\bi (just |have )?(check|checked) with the driver|are you there,? (sir|ma'?am)|thank you for holding/i.test(text)) { who = 'me'; sure = true; } // only the dispatcher says these
+    else if (/\b(make|model)\b.*\b(vehicle|car)\b|colonial towing|how (can|may) i help you|confirm (your|the) (correct )?(pickup |exact )?location|\bi (just |have )?(check|checked) with the driver|are you there,? (sir|ma'?am)|thank you for holding|^(you'?re|your|are|you are) welcome\b|^yes,? (how|colonial)|how may (i )?help/i.test(text)) { who = 'me'; sure = true; } // only the dispatcher says these
     void told; void voice;
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
     const row = { at: now(), text, conf, who, snd, by: pressed ? 'button' : voice ? 'voice' : 'words' };
@@ -3903,8 +4020,11 @@ function trHelp(box, r) {
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
     const ETA = r.eta || '40 to 50 minutes';
-    if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; row.off = true; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
+    const confirms = who === 'them' && H.log.some((x) => x.who === 'me') && (/(hasn'?t|has not|not) been cancel|\b(ok|okay|alright|got it|perfect|thanks?|thank you)\W*$/i.test(text)) && !/\?\s*$/.test(text) && trWords(text).length <= 16;
+    if (confirms && H.party !== 'driver') { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.rules = []; row.noHold = true; row.alts = []; delete row.unclear; } // they confirm what you said – close nicely
+    else if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; row.off = true; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
     else if (who === 'them' && TR_SAYQ.test(text)) { row.reply = `No sir, I said forty – four zero. ${ETA.charAt(0).toUpperCase() + ETA.slice(1)}.`; row.noHold = true; delete row.unclear; row.match = null; } // "did you say 14?"
+    else if (who === 'them' && TR_CANCEL.test(text) && !/hasn'?t been|not been|isn'?t|is not|wasn'?t|not cancel/i.test(text) && !H.log.some((x) => x.cancel)) { row.cancel = true; row.eta = true; row.reply = 'Please hold on, let me check with the driver.'; delete row.unclear; } // "was my ticket cancelled?" – check first
     else if (who === 'them' && TR_ETAQ.test(text)) { row.eta = true; if (!row.match || row.match.s < 0.5 || !/minutes|check with the driver|hold on/i.test(row.reply || '')) { row.reply = 'Please hold on, let me check with the driver.'; delete row.unclear; } }
     if (row.reply && H.log.some((x) => x.off) && /no ticket|send (it|you)|i have one|tow from/i.test(row.reply)) { row.reply = 'Alright, thank you. Please update me when you drop the car.'; row.alts = []; } // he is finishing – no more ticket talk
     else if (row.reply && /\byes,? i have one\b|it'?s a tow from/i.test(row.reply)) { row.reply = 'Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.'; } // never invent a job
@@ -3912,6 +4032,8 @@ function trHelp(box, r) {
     const askedMM = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && ((x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || TR_CARS.test(x.text))));
     const givesCar = (row.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || (party !== 'driver' && TR_CARS.test(text));
     if (givesCar && party !== 'driver' && (!row.reply || row.unclear || !/hold on|let me check/i.test(row.reply))) { row.reply = 'Thank you. Please hold on, let me check.'; delete row.unclear; delete row.hold; } // they described the car → check the dashboard
+    if (!row.noHold && askedMM && row.reply && /make and model/i.test(row.reply)) { row.reply = row.match?.later || null; row.hold = null; }
+    if (askedMM && !row.reply && who === 'them' && /\b(ok|okay|alright|thank|thanks|fine|great)\b/i.test(text)) { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.noHold = true; delete row.unclear; } // they confirm – close nicely
     if (row.noHold) { /* a quick answer – no hold */ }
     else if (row.reply && party !== 'driver' && !askedMM && !givesCar && !/make and model/i.test(row.reply)) row.hold = 'Okay. Can you please tell me the make and model of the vehicle?', row.first = 'ask'; // always ask the vehicle first
     else if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check|make and model|\?\s*$/i.test(row.reply)) row.hold = r.hold; // (not before a question like "make and model?") // customers / insurance: always hold first
@@ -3936,9 +4058,10 @@ function trHelp(box, r) {
     const lastRow = H.log[H.log.length - 1];
     if (lastRow && lastRow.who === 'me' && /hold on|let me check/i.test(lastRow.text) && !/thank you for holding/i.test(lastRow.text)) {
       let ans = hintRow && !hintRow.unclear ? (/hold on|let me check|make and model/i.test(hintRow.reply || '') ? hintRow.match?.later : hintRow.reply) : null;
-      if ((!ans || /hold on|let me check/i.test(ans)) && H.log.some((x) => x.eta)) ans = `I just checked with the driver, he will be there in ${r.eta || '40 to 50 minutes'}.`; // they asked for the ETA
+      if (H.log.some((x) => x.cancel)) { ans = `I just checked, your ticket is not cancelled. The driver is on the way, he will be there in ${r.eta || '40 to 50 minutes'}.`; var ansOr = 'If it WAS cancelled: “I just checked, and yes, this ticket was cancelled. Please call your roadside assistance to request a new tow.”'; }
+      else if ((!ans || /hold on|let me check/i.test(ans)) && H.log.some((x) => x.eta)) ans = `I just checked with the driver, he will be there in ${r.eta || '40 to 50 minutes'}.`; // they asked for the ETA
       const back = (r.back || "Are you there, sir / ma'am? Thank you for holding.");
-      hint = `<div class="tr-hint-hold">🔙 WHEN YOU'RE BACK, SAY: <b>${esc(back)}</b></div>${ans ? `<div class="tr-hint-say">💬 THEN SAY: <b>${esc(String(ans).replace(/^thank you for holding\.\s*/i, ''))}</b> <button class="sm ghost" data-say="${esc(ans)}">🔊</button></div>` : '<div class="small muted" style="margin-top:.25rem">Then tell them what you found (ETA, driver status…).</div>'}`;
+      hint = `<div class="tr-hint-hold">🔙 WHEN YOU'RE BACK, SAY: <b>${esc(back)}</b></div>${ans ? `<div class="tr-hint-say">💬 THEN SAY: <b>${esc(String(ans).replace(/^thank you for holding\.\s*/i, ''))}</b> <button class="sm ghost" data-say="${esc(ans)}">🔊</button></div>${typeof ansOr !== 'undefined' && ansOr ? `<div class="small muted" style="margin-top:.3rem">${esc(ansOr)}</div>` : ''}` : '<div class="small muted" style="margin-top:.25rem">Then tell them what you found (ETA, driver status…).</div>'}`;
     }
     const hintBox = `<div class="tr-hint ${hintRow?.unclear ? 'warn' : ''}">
         ${last ? `<div class="tr-hint-heard"><span class="small muted">${esc(name)} said:</span> “${trNums(esc(last.text))}”</div>` : ''}

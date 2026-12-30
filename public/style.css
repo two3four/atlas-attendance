@@ -881,3 +881,6 @@ body.tr-focus-on { overflow: hidden; }
 .tr-drill-text { font-size: 1.35rem; line-height: 1.4; text-align: center; margin: .6rem 0; padding: .7rem; border-radius: 12px; background: #f1faf7; border: 2px solid var(--brand); }
 .tr-drill-count { text-align: center; margin: .6rem 0 .3rem; } .tr-dot2 { display: inline-block; width: 16px; height: 16px; border-radius: 50%; background: #e3e7e6; margin: 0 3px; } .tr-dot2.on { background: var(--brand); }
 .ok-t { color: #137a4b; font-weight: 600; }
+.tr-fb { align-self: stretch; font-size: .9rem; padding: .35rem .6rem; border-radius: 10px; border-left: 4px solid; }
+.tr-fb.ok { background: #eef8f2; border-color: #1f9d63; } .tr-fb.bad { background: #fff3ee; border-color: #d0602f; }
+.tr-botcard { border: 2px solid var(--brand); }

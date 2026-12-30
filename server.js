@@ -770,6 +770,32 @@ function migrate(state) {
     T.rules.push({ id: id(), when: "last call, last ticket, last job, last tow, last one, going to close, going home, going off, done for the day, done for today, logging off, signing off, calling it a day, off duty, closing for today", rule: 'The driver is finishing for the day – do NOT offer a new job.', say: 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.' });
     state.trainerLast = true;
   }
+  // "was my ticket cancelled?"
+  if (state.trainer && !state.trainerCancel) {
+    const T = state.trainer, id = () => crypto.randomBytes(6).toString('hex'), G = T.greeting || 'Hi, this is Colonial Towing, how can I help you?';
+    T.dialogues.push(
+      { id: id(), party: 'client', title: 'Was my ticket cancelled? (not cancelled)', situation: 'Customer was told the tow was cancelled. Check, then confirm it is NOT cancelled and give the ETA.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'me', text: G },
+        { who: 'them', text: 'I requested a tow, and someone told me it was cancelled. Can you please check the status?' },
+        { who: 'me', text: 'Sure. Can you please tell me the make and model of the vehicle?' },
+        { who: 'them', text: "It's a white Toyota Camry." },
+        { who: 'me', text: 'Thank you. Please hold on, let me check with the driver.' },
+        { who: 'them', text: 'Okay.' },
+        { who: 'me', text: 'Are you there, sir? Thank you for holding. I just checked, your ticket is not cancelled. The driver is on the way, he will be there in 40 to 50 minutes.' },
+        { who: 'them', text: "Okay, so it hasn't been cancelled. Thank you." },
+        { who: 'me', text: "You're welcome. The driver is on the way, and I'll keep you updated." } ] },
+      { id: id(), party: 'client', title: 'Was my ticket cancelled? (it was cancelled)', situation: 'Customer asks if the tow was cancelled – it really was.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'me', text: G },
+        { who: 'them', text: 'Was my tow cancelled? Nobody is coming.' },
+        { who: 'me', text: 'Sure. Can you please tell me the make and model of the vehicle?' },
+        { who: 'them', text: "It's a black Ford Explorer." },
+        { who: 'me', text: 'Thank you. Please hold on, let me check.' },
+        { who: 'them', text: 'Okay.' },
+        { who: 'me', text: 'Are you there, sir? Thank you for holding. I just checked, and yes, this ticket was cancelled. Please call your roadside assistance to request a new tow, and we will send a driver right away.' } ] },
+    );
+    T.rules.push({ id: id(), when: 'cancelled, canceled, cancel, cancellation, got cancelled, been cancelled', rule: 'They ask if the ticket was cancelled – put them on hold, check, then tell them clearly (not cancelled → give the ETA 40 to 50 minutes).', say: 'Please hold on, let me check with the driver.' });
+    state.trainerCancel = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3587,7 +3613,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {} });
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {} });
     }
     if (p === '/api/trainer' && m === 'POST') {
       const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
@@ -3607,6 +3633,18 @@ async function api(req, res, url, body) {
       for (const t of (Array.isArray(body.lines) ? body.lines : []).slice(0, 60)) { const text = String(t || '').trim().slice(0, 400); if (text.split(/\s+/).length >= 3 && !list.some((x) => x.text.toLowerCase() === text.toLowerCase())) list.push({ text, at: now }); }
       if (list.length > 300) list.splice(0, list.length - 300);
       await saveDb(); return send(res, 200, { ok: true, count: list.length });
+    }
+    if (p === '/api/trainer/botstat' && m === 'POST') { // how well this person handles each bot scenario (weak ones come back more often)
+      T.botStats = T.botStats || {}; const st = T.botStats[me.username] = T.botStats[me.username] || {};
+      const key = String(body.key || '').slice(0, 80); if (!key) bad('Missing key');
+      const sc = Math.max(0, Math.min(100, Number(body.score) || 0)), o = st[key] || { n: 0, avg: 0 };
+      st[key] = { n: o.n + 1, avg: Math.round((o.avg * Math.min(o.n, 4) + sc) / (Math.min(o.n, 4) + 1)), last: sc, at: now };
+      await saveDb(); return send(res, 200, st[key]);
+    }
+    if (p === '/api/trainer/alt' && m === 'POST') { // a good answer in the dispatcher's own words – accepted next time too
+      T.alts = T.alts || {}; const want = String(body.want || '').trim().slice(0, 400), said = String(body.said || '').trim().slice(0, 400);
+      if (want && said && said.split(/\s+/).length >= 3) { const a = T.alts[want] = T.alts[want] || []; if (!a.some((x) => x.toLowerCase() === said.toLowerCase())) { a.push(said); if (a.length > 6) a.shift(); } }
+      await saveDb(); return send(res, 200, { ok: true });
     }
     if (p === '/api/trainer/drill' && m === 'POST') { // a sentence practised 10 times
       T.drills = T.drills || {}; const dr = T.drills[me.username] = T.drills[me.username] || {};
