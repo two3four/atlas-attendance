@@ -504,6 +504,47 @@ function migrate(state) {
     }
     state.aliAnyTime = true;
   }
+  // English trainer: starter dispatch dialogues (the team edits / adds their own)
+  if (!state.trainer) {
+    const D = (party, title, situation, ...ls) => ({ id: crypto.randomBytes(6).toString('hex'), party, title, situation, by: 'Starter', at: Date.now(), lines: ls.map((t, i) => ({ who: i % 2 ? 'me' : 'them', text: t })) });
+    state.trainer = { users: ['aliakbar', 'raheel'], scores: {}, dialogues: [
+      D('driver', 'Driver running late', 'Driver calls: he will be late for the pickup.',
+        "Hey, this is Mike. I'm stuck in traffic, I'm gonna be about forty minutes late for the pickup.",
+        "Thanks for letting me know, Mike. What's your ETA to the shipper now?",
+        'Probably around 3:30.',
+        "Okay, 3:30. I'll update the shipper and call you back if they say anything. Drive safe."),
+      D('driver', 'Driver loaded, asks for next load', 'Driver is loaded and wants the next load.',
+        "I'm loaded and rolling. Do you have anything for me out of Dallas tomorrow?",
+        'Great job. Send me the BOL picture please. I am checking loads out of Dallas for tomorrow morning and will text you the options in 30 minutes.',
+        'Sounds good, sending the BOL now.',
+        'Got it, thank you. Talk to you soon.'),
+      D('driver', 'Detention at the receiver', 'Driver has been waiting at the receiver for hours.',
+        "I've been sitting at the receiver for three hours, they still haven't unloaded me.",
+        "Sorry about that. What time did you check in? I'll call the broker and start the detention request.",
+        'I checked in at 8 AM.',
+        "Okay, check-in 8 AM. Please send me a picture of the check-in paper. I'll ask for detention pay after two hours free time."),
+      D('client', 'Broker asks for an update', 'Broker / client calls for a status update on a load.',
+        'Hi, this is Sarah from ABC Logistics, calling for an update on load 4521.',
+        'Hi Sarah. The driver is on the way to the receiver, about 120 miles out. ETA is around 4 PM.',
+        'Okay, can you send me the tracking link?',
+        "Sure, I'll send the tracking link to your email right now."),
+      D('client', 'Rate negotiation', 'Booking a load and talking about the rate.',
+        'The load pays 1,800 dollars, Chicago to Atlanta, picks up tomorrow at 9.',
+        "The miles are about 720. Can you do 2,100? The driver is empty nearby and can be there on time.",
+        'Best I can do is 1,950.',
+        "Okay, 1,950 works. Please send me the rate confirmation and I'll send the driver details."),
+      D('insurance', 'Certificate of insurance request', 'Insurance agent / broker needs a COI.',
+        'Hi, we need a certificate of insurance for a new broker. Can you send me the details?',
+        "Sure. The broker is ABC Logistics. I'll email you their name, address and MC number. Can you add them as certificate holder?",
+        'Yes, we can. Do you need it today?',
+        'Yes please, today if possible. Please send it to me and to the broker by email. Thank you.'),
+      D('insurance', 'Reporting an accident', 'Calling insurance to report a small accident.',
+        'Thank you for calling. How can I help you?',
+        "Hi, I'm calling to report a small accident. Our truck hit a pole at a customer's yard. Nobody is hurt.",
+        'Okay, I need the policy number, date, time and location.',
+        "The policy number is on the way by email. It happened today around 10 AM in Dallas, Texas. I'll send pictures and the driver's statement."),
+    ] };
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -824,9 +865,19 @@ async function saveDb() {
   return Promise.resolve();
 }
 const findUser = (u) => { const n = String(u || '').toLowerCase().trim(); return db.users.find((x) => x.username === n) || (/\s/.test(n) ? db.users.find((x) => x.username === n.replace(/\s+/g, '')) : undefined); };
+/** English trainer (dispatch talk): owner, admin and the people the owner picks (Ali, Raheel). */
+const canTrain = (u) => !!u && (u.role === 'owner' || u.role === 'admin' || (db?.trainer?.users || ['aliakbar', 'raheel']).includes(u.username));
+const TRAINER_PARTIES = ['driver', 'client', 'insurance'];
+function cleanDialogue(b, old = {}) {
+  const party = TRAINER_PARTIES.includes(b.party) ? b.party : old.party || 'driver';
+  const title = String(b.title ?? old.title ?? '').trim().slice(0, 120); if (!title) bad('Give the dialogue a title');
+  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').trim().slice(0, 600) })).filter((l) => l.text).slice(0, 60);
+  if (!lines.length) bad('Add at least one line');
+  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines };
+}
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, anyTime: !!u.anyTime, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
-  about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null,
+  about: u.about || '', phone: u.phone || '', photoAt: u.photoAt || null, trainer: canTrain(u),
   schedule: u.role === 'user' ? scheduleOf(u) : undefined,
   projects: u.role === 'user' ? (u.projects || []) : undefined,
 });
@@ -3304,6 +3355,33 @@ async function api(req, res, url, body) {
   // set up the built-in 5-minute timer once (on any saved request) – replaces the outside cron service
   if (SERVERLESS && m !== 'GET') await setupDbTimer(req.headers['x-forwarded-host'] || req.headers.host, now).catch((e) => console.error('db timer:', e.message));
 
+  /* ----- English trainer (dispatch dialogues) ----- */
+  if (p.startsWith('/api/trainer')) {
+    if (!canTrain(me)) throw new HttpError(403, 'The English trainer is only for the dispatch team');
+    const T = (db.trainer = db.trainer || { users: ['aliakbar', 'raheel'], scores: {}, dialogues: [] });
+    if (p === '/api/trainer' && m === 'GET') {
+      const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
+      return send(res, 200, { dialogues: T.dialogues, me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined });
+    }
+    if (p === '/api/trainer' && m === 'POST') {
+      const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
+      T.dialogues.push(d); await saveDb(); return send(res, 200, d);
+    }
+    const tm = p.match(/^\/api\/trainer\/([a-f0-9]{12})$/);
+    if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); await saveDb(); return send(res, 200, d); }
+    if (tm && m === 'DELETE') { T.dialogues = T.dialogues.filter((x) => x.id !== tm[1]); await saveDb(); return send(res, 200, { ok: true }); }
+    if (p === '/api/trainer/score' && m === 'POST') {
+      const sc = Math.max(0, Math.min(100, Number(body.score) || 0)), n = Math.max(0, Math.min(60, Number(body.lines) || 0));
+      const cur = (T.scores = T.scores || {})[me.username] || { sessions: 0, lines: 0, total: 0 };
+      cur.sessions++; cur.lines += n; cur.total += sc * n; cur.avg = cur.lines ? Math.round(cur.total / cur.lines) : 0; cur.last = now;
+      T.scores[me.username] = cur; await saveDb(); return send(res, 200, cur);
+    }
+    if (p === '/api/trainer/users' && m === 'PUT') {
+      if (me.role !== 'owner') throw new HttpError(403, 'Owner only');
+      T.users = (Array.isArray(body.users) ? body.users : []).filter((un) => findUser(un)); await saveDb(); return send(res, 200, { users: T.users });
+    }
+    throw new HttpError(404, 'Not found');
+  }
   if (p === '/api/push/key' && m === 'POST') {
     const v = pushSetup();
     await saveDb();

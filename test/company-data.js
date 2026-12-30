@@ -99,6 +99,10 @@ const app = require('../server.js');
       app.autoPunchOut(t20 + 9 * 24 * 3600000); assert.equal(app.db.attendance[old].out, t20 + 12 * 3600000);
       app.db.attendance = saved;
     }
+    { // English trainer: owner, admin, Ali and Raheel only; starter dialogues
+      const T = app.db.trainer; assert.ok(T.dialogues.length >= 7); assert.deepEqual(T.users, ["aliakbar", "raheel"]);
+      assert.ok(["insurance", "driver", "client"].every((k) => T.dialogues.some((d) => d.party === k)));
+    }
     { // admin's daily work plan: Mon 4 Jan 2027 – card data, 6 PM push, next-morning summary
       const mkp2 = app.db.projects.find((x) => x.id === "markups"), r1 = mkp2.incomePerUnit; mkp2.incomePerUnit = 340;
       const tz = app.db.settings.timezone, six = app.zonedToUtc("2027-01-04", "18:30", tz);

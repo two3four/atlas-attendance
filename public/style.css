@@ -822,3 +822,19 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .plan-nums .ok-t b { color: var(--ok, #1f8a4c); }
 #planAck { width: 100%; }
 @media (min-width: 640px) { .plan-nums { grid-template-columns: repeat(4, 1fr); } #planAck { width: auto; } }
+
+/* English trainer */
+.tr-chat { display: flex; flex-direction: column; gap: .4rem; margin-top: .5rem; }
+.tr-msg { padding: .5rem .7rem; border-radius: 12px; max-width: 92%; font-size: .95rem; }
+.tr-msg.them { background: #eef3f2; align-self: flex-start; }
+.tr-msg.me { background: #dff3ec; align-self: flex-end; }
+.tr-msg.big { font-size: 1.05rem; border: 1px solid var(--line); }
+.tr-heard { margin: .6rem 0 .3rem; }
+.tr-hit { border: 1px solid var(--line); border-radius: 12px; padding: .5rem .7rem; margin-top: .4rem; }
+.tr-hit.best { border-color: var(--brand); background: #f1faf7; }
+.tr-reply { margin-top: .25rem; font-size: 1.02rem; }
+
+.tr-now { margin-top: .7rem; border: 2px solid var(--brand); border-radius: 14px; padding: .7rem .8rem; background: #f1faf7; }
+.tr-now.warn { border-color: #d99a1e; background: #fff8ea; }
+.tr-said { font-size: 1.05rem; margin: .15rem 0; }
+.tr-say { font-size: 1.25rem; margin-top: .4rem; line-height: 1.35; }

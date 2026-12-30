@@ -229,7 +229,9 @@ function setMe(r) {
   S.tab = isMgr() ? 'dashboard' : 'today';
   routeFromHash();
 }
-const currentTabs = () => (isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS.filter(([k]) => !(S.me.noAttendance && k === 'leave')));
+const TRAINER_TAB = ['trainer', '🗣', 'English'];
+const withTrainer = (t) => (S.me?.trainer ? [...t.slice(0, -1), TRAINER_TAB, t[t.length - 1]] : t);
+const currentTabs = () => withTrainer(isOwner() ? OWNER_TABS : S.me.role === 'admin' ? adminTabs() : USER_TABS.filter(([k]) => !(S.me.noAttendance && k === 'leave')));
 /** Read "#tab/extra" from the address so a refresh or the Back button keeps you where you were. */
 function routeFromHash() {
   const [tab, extra] = decodeURIComponent(location.hash.replace(/^#/, '')).split('/');
@@ -827,6 +829,7 @@ function ensureOwnerCode() {
 async function renderView() {
   if (isOwner()) { try { await ensureOwnerCode(); } catch (e) { toast(e.message, true); } }
   clearInterval(S.clockTimer); clearInterval(S.chatPoll); document.body.classList.remove('in-chat');
+  if (S.tab !== 'trainer' && typeof trStop === 'function') trStop(); // leaving the trainer stops the mic
   document.body.dataset.tab = S.tab; document.getElementById('chatPanel')?.remove(); setTimeout(vPaint, 0);
   if (S.stopRec) { S.stopRec(); S.stopRec = null; } // never keep the microphone on after leaving a chat
   writeHash();
@@ -837,7 +840,7 @@ async function renderView() {
     const views = {
       today: userToday, team: userTeam, leave: userLeave, history: userHistory, account: accountView,
       chat: S.chatGroup ? chatRoom : chatList,
-      dashboard: adminDashboard, owner: (v) => window.ownerView(v), reports: (v) => window.ownerReports(v), expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings,
+      dashboard: adminDashboard, owner: (v) => window.ownerView(v), reports: (v) => window.ownerReports(v), expenses: expensesView, leaves: adminLeaves, markups: adminMarkups, projects: adminProjects, staff: S.staffUser ? adminStaffDetail : adminStaff, settings: adminSettings, trainer: trainerView,
     };
     await views[S.tab](v);
   } catch (e) { v.innerHTML = `<div class="card notice bad">${esc(e.message)}</div>`; }
@@ -3569,4 +3572,229 @@ async function slipCard(el, r) {
     });
   };
   paint();
+}
+
+/* ---------------- 🗣 English trainer (dispatch talk) – free: browser speech + matching your own dialogues ---------------- */
+const TR_PARTY = { driver: '🚚 Driver', client: '🏢 Client / broker', insurance: '🛡 Insurance' };
+const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's": 'it is', "don't": 'do not', "can't": 'can not', "won't": 'will not', "you're": 'you are', "we'll": 'we will', "that's": 'that is', "let's": 'let us', "haven't": 'have not', "gonna": 'going to', "wanna": 'want to' };
+const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
+const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please'.split(' '));
+/** How close two sentences are (0–1): shared words + shared word pairs. */
+function trSim(a, b) {
+  const A = trWords(a), B = trWords(b); if (!A.length || !B.length) return 0;
+  const key = (w) => w.filter((x) => !TR_STOP.has(x));
+  const ka = new Set(key(A)), kb = new Set(key(B));
+  const inter = [...ka].filter((x) => kb.has(x)).length;
+  const recall = inter / (kb.size || 1), prec = inter / (ka.size || 1); // b = the wanted sentence: did you use its key words?
+  const bg = (w) => new Set(w.slice(1).map((x, i) => w[i] + ' ' + x)); const ba = bg(A), bb = bg(B);
+  const bi = [...ba].filter((x) => bb.has(x)).length / (bb.size || 1);
+  return Math.min(1, recall * 0.65 + prec * 0.15 + bi * 0.35);
+}
+const trMissing = (said, want) => { const s0 = new Set(trWords(said)); return [...new Set(trWords(want).filter((w) => !TR_STOP.has(w) && w.length > 2 && !s0.has(w)))]; };
+function trSpeak(text, rate = 0.92) { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'en-US'; u.rate = rate; speechSynthesis.speak(u); } catch { /* no voice */ } }
+const TR_REC = window.SpeechRecognition || window.webkitSpeechRecognition;
+/** One listening session: calls onText(text, final) – returns a stop function. */
+function trListen(onText, { continuous = false, onEnd } = {}) {
+  if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome (or type)', true); return null; }
+  const r = new TR_REC(); r.lang = 'en-US'; r.interimResults = true; r.continuous = continuous; let stopped = false;
+  r.onresult = (e) => { for (let i = e.resultIndex; i < e.results.length; i++) onText(e.results[i][0].transcript.trim(), e.results[i].isFinal); };
+  r.onerror = (e) => { if (e.error === 'not-allowed') toast('Allow the microphone for this app', true); };
+  r.onend = () => { if (continuous && !stopped) { try { r.start(); } catch { /* */ } } else onEnd?.(); };
+  try { r.start(); } catch { /* already */ }
+  return () => { stopped = true; try { r.stop(); } catch { /* */ } onEnd?.(); };
+}
+async function trainerView(v) {
+  S.trTab = S.trTab || 'help';
+  const r = await api('/api/trainer'); S.trData = r;
+  const tabs = [['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['library', '📚 Teach / dialogues']];
+  v.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🗣 English trainer</h2>${r.me ? `<span class="small muted">You: ${r.me.sessions} practice${r.me.sessions === 1 ? '' : 's'} · avg ${r.me.avg}%</span>` : ''}</div>
+    <p class="small muted" style="margin:.3rem 0 .6rem">Dispatch English with drivers, clients and insurance – practice with your own dialogues. Works best in Chrome (mic + voice are free, built into the browser).</p>
+    <div class="chips">${tabs.map(([k, l]) => `<button type="button" class="chip-btn ${S.trTab === k ? 'on' : ''}" data-trt="${k}">${l}</button>`).join('')}</div></div><div id="trBody"></div>`;
+  v.querySelectorAll('[data-trt]').forEach((b) => b.onclick = () => { S.trTab = b.dataset.trt; trStop(); trainerView(v); });
+  const box = v.querySelector('#trBody');
+  if (S.trTab === 'library') return trLibrary(box, r);
+  if (S.trTab === 'help') return trHelp(box, r);
+  return trPractice(box, r);
+}
+let TR_STOPFN = null; const trStop = () => { if (TR_STOPFN) { const f = TR_STOPFN; TR_STOPFN = null; f(); } try { speechSynthesis.cancel(); } catch { /* */ } };
+/* ----- Practice: the bot plays driver / client / insurance; you answer by voice or typing ----- */
+function trPractice(box, r) {
+  const ds = r.dialogues.filter((d) => d.lines.some((l) => l.who === 'me'));
+  if (!ds.length) { box.innerHTML = '<div class="card"><p class="muted">No dialogues yet – add some in 📚 Dialogues.</p></div>'; return; }
+  const P = S.trP || (S.trP = { party: 'any' });
+  const start = (d) => { P.d = d; P.i = 0; P.scores = []; P.said = ''; P.checked = null; paint(); };
+  const pick = () => { const list = ds.filter((d) => P.party === 'any' || d.party === P.party); return list[Math.floor(Math.random() * list.length)]; };
+  const paint = () => {
+    if (!P.d) {
+      box.innerHTML = `<div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
+        <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY)].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
+        <button id="trGo" style="margin-top:.8rem">▶ Start practice</button>
+        <h3>Or pick a dialogue</h3><ul class="list">${ds.filter((d) => P.party === 'any' || d.party === P.party).map((d) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(d.title)}</b><br><span class="small muted">${TR_PARTY[d.party]}${d.situation ? ' · ' + esc(d.situation) : ''}</span></span><button class="sm secondary" data-pd="${d.id}">Practice</button></li>`).join('')}</ul></div>`;
+      box.querySelectorAll('[data-pp]').forEach((b) => b.onclick = () => { P.party = b.dataset.pp; paint(); });
+      box.querySelector('#trGo').onclick = () => start(pick());
+      box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => start(ds.find((d) => d.id === b.dataset.pd)));
+      return;
+    }
+    const L = P.d.lines;
+    while (P.i < L.length && L[P.i].who === 'them' && L[P.i + 1]?.who === 'them') P.i++; // several "them" lines in a row: show the last
+    const them = L[P.i]?.who === 'them' ? L[P.i] : null, mine = them ? L[P.i + 1] : L[P.i];
+    const done = P.i >= L.length || (!mine && !them);
+    const past = L.slice(0, P.i).map((l) => `<div class="tr-msg ${l.who}">${l.who === 'me' ? '🧑 You' : TR_PARTY[P.d.party]}: ${esc(l.text)}</div>`).join('');
+    if (done) {
+      const avg = P.scores.length ? Math.round(P.scores.reduce((a, b) => a + b, 0) / P.scores.length) : 0;
+      box.innerHTML = `<div class="card"><h3 style="margin-top:0">${esc(P.d.title)} – finished</h3><div class="tr-chat">${past}</div>
+        <div class="stat ${avg >= 60 ? 'ok' : 'bad'}" style="margin:.6rem 0"><div class="v">${avg}%</div><div class="l">Your score (${P.scores.length} answer${P.scores.length === 1 ? '' : 's'})</div></div>
+        <div class="row" style="gap:.5rem"><button id="trAgain">↻ Same again</button><button class="secondary" id="trNext">▶ Next dialogue</button><button class="ghost" id="trBack">Back</button></div></div>`;
+      if (P.scores.length && !P.saved) { P.saved = true; api('/api/trainer/score', { method: 'POST', body: { score: avg, lines: P.scores.length } }).catch(() => {}); }
+      box.querySelector('#trAgain').onclick = () => { P.saved = false; start(P.d); };
+      box.querySelector('#trNext').onclick = () => { P.saved = false; start(pick()); };
+      box.querySelector('#trBack').onclick = () => { P.d = null; P.saved = false; paint(); };
+      return;
+    }
+    const ch = P.checked;
+    box.innerHTML = `<div class="card"><div class="row between"><h3 style="margin:0">${esc(P.d.title)}</h3><button class="ghost sm" id="trBack">✕ Stop</button></div>
+      ${P.d.situation ? `<p class="small muted" style="margin:.3rem 0">📍 ${esc(P.d.situation)}</p>` : ''}
+      <div class="tr-chat">${past}
+        ${them ? `<div class="tr-msg them big">${TR_PARTY[P.d.party]}: ${esc(them.text)} <span class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" id="trSay">🔊 Listen</button><button class="sm ghost" id="traSlow">🐢 Slowly</button></span></div>` : ''}</div>
+      ${mine ? `<label style="margin-top:.6rem">Your answer</label>
+      <textarea id="trAns" rows="2" placeholder="Say it with 🎤 or type it">${esc(P.said)}</textarea>
+      <div class="row" style="gap:.5rem;margin-top:.4rem"><button id="trMic" class="secondary">🎤 Speak</button><button id="trCheck">✓ Check</button><button class="ghost" id="trShow">Show best answer</button></div>
+      ${ch ? `<div class="notice ${ch.score >= 60 ? 'ok' : 'warn'}" style="margin-top:.6rem"><b>${ch.score >= 80 ? 'Excellent!' : ch.score >= 60 ? 'Good ✓' : ch.score >= 35 ? 'Close – try again' : 'Not quite'}</b> (${ch.score}%)<br>
+        <span class="small">Best answer:</span> <b>${esc(mine.text)}</b> <button class="sm ghost" id="trSayMine">🔊</button>
+        ${ch.miss.length ? `<div class="small" style="margin-top:.3rem">Try to use: ${ch.miss.slice(0, 8).map((w) => `<span class="pill off">${esc(w)}</span>`).join(' ')}</div>` : ''}</div>
+        <button style="margin-top:.5rem" id="trCont">Next ▶</button>` : ''}` : '<button id="trCont" style="margin-top:.6rem">Next ▶</button>'}</div>`;
+    box.querySelector('#trBack').onclick = () => { trStop(); P.d = null; paint(); };
+    if (them) { box.querySelector('#trSay').onclick = () => trSpeak(them.text); box.querySelector('#traSlow').onclick = () => trSpeak(them.text, 0.7); if (!ch && !P.spoke?.[P.i]) { (P.spoke = P.spoke || {})[P.i] = true; trSpeak(them.text); } }
+    const ta = box.querySelector('#trAns');
+    if (ta) ta.oninput = () => { P.said = ta.value; };
+    const mic = box.querySelector('#trMic');
+    if (mic) mic.onclick = () => {
+      if (TR_STOPFN) { trStop(); mic.textContent = '🎤 Speak'; return; }
+      mic.textContent = '⏹ Stop'; let base = '';
+      TR_STOPFN = trListen((t, fin) => { ta.value = (base + ' ' + t).trim(); P.said = ta.value; if (fin) base = ta.value; }, { onEnd: () => { TR_STOPFN = null; mic.textContent = '🎤 Speak'; } });
+    };
+    const check = () => { trStop(); const score = Math.round(trSim(P.said, mine.text) * 100); P.checked = { score, miss: trMissing(P.said, mine.text) }; paint(); };
+    box.querySelector('#trCheck')?.addEventListener('click', check);
+    box.querySelector('#trShow')?.addEventListener('click', () => { P.checked = { score: Math.round(trSim(P.said, mine.text) * 100), miss: [] }; paint(); });
+    box.querySelector('#trSayMine')?.addEventListener('click', () => trSpeak(mine.text));
+    box.querySelector('#trCont')?.addEventListener('click', () => { if (ch) P.scores.push(ch.score); P.i += them ? 2 : 1; P.said = ''; P.checked = null; paint(); });
+  };
+  paint();
+}
+/* ----- Live call helper: listens on speaker, works out who is talking (from your dialogues), shows what to say back fast;
+ *        when it can't understand, it tells the dispatcher to ask them to repeat. The call can be saved as a new dialogue. ----- */
+const TR_REPEAT = ['Sorry, can you please repeat that?', 'Sorry, could you say that a little slower, please?', 'Just to confirm, did you say …?'];
+function trHelp(box, r) {
+  const them = [], mine = [];
+  for (const d of r.dialogues) d.lines.forEach((l, i) => {
+    if (l.who === 'them') { const rep = d.lines.slice(i + 1).find((x) => x.who === 'me'); them.push({ d, text: l.text, reply: rep?.text || null }); }
+    else mine.push({ d, text: l.text });
+  });
+  const H = S.trH || (S.trH = { log: [], party: null });
+  const best = (text, list) => list.map((p) => ({ ...p, s: trSim(text, p.text) })).sort((a, b) => b.s - a.s);
+  /** one heard sentence → who said it + what to say */
+  const handle = (text, conf) => {
+    const bt = best(text, them), bm = best(text, mine);
+    const t0 = bt[0], m0 = bm[0];
+    let who = 'them';
+    if (m0 && m0.s > 0.45 && (!t0 || m0.s > t0.s + 0.1)) who = 'me'; // sounds like a dispatcher line = you
+    const row = { at: now(), text, conf, who };
+    if (who === 'them') {
+      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = t0.reply; row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); H.party = H.party || t0.d.party; }
+      else row.unclear = true; // not understood well → ask to repeat
+      if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
+    }
+    H.log.push(row); if (H.log.length > 200) H.log.shift();
+    paint();
+  };
+  const paint = () => {
+    const last = [...H.log].reverse().find((x) => x.who === 'them');
+    box.innerHTML = `<div class="card">
+      <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Talking with: ' + TR_PARTY[H.party] : ''}</span></div>
+      <p class="small muted" style="margin:.3rem 0">Put the call on <b>speaker</b>, keep this phone/laptop close and press <b>Start</b>. It hears the other person, finds the closest line in your dialogues and shows what to say. If it is not sure, it tells you to ask them to repeat. Nothing is sent anywhere or recorded.</p>
+      <div class="row" style="gap:.5rem"><button id="trLis" class="${TR_STOPFN ? 'danger' : ''}">${TR_STOPFN ? '⏹ Stop listening' : '▶ Start listening'}</button>
+        ${H.log.length ? '<button class="secondary" id="trSave">💾 Save call as dialogue</button><button class="ghost" id="trClear">Clear</button>' : ''}</div>
+      <div id="trLive" class="small muted" style="margin-top:.4rem;min-height:1.2em"></div>
+      ${last ? `<div class="tr-now ${last.unclear ? 'warn' : ''}">
+        <div class="small muted">They said:</div><div class="tr-said">“${esc(last.text)}”</div>
+        ${last.unclear ? `<div class="tr-say">🙋 Say: <b>${esc(TR_REPEAT[0])}</b></div><div class="small muted">or: ${esc(TR_REPEAT[1])}</div>`
+          : `<div class="small muted" style="margin-top:.3rem">Means like: “${esc(last.match.text)}” <span class="pill off">${Math.round(last.match.s * 100)}%</span></div>
+             <div class="tr-say">💬 Say: <b>${esc(last.reply)}</b></div>
+             ${last.alts?.length ? `<div class="small muted">Other answers: ${last.alts.map((a) => `“${esc(a.reply)}”`).join(' · ')}</div>` : ''}`}
+      </div>` : ''}
+      <div class="row" style="gap:.4rem;flex-wrap:nowrap;margin-top:.6rem"><input id="trQ" placeholder="Or type what they said and press Enter"><button class="secondary" id="trQgo">Find</button></div>
+      ${H.log.length ? `<h3 style="margin:.8rem 0 .3rem">This call</h3><div class="tr-chat">${H.log.map((x) => `<div class="tr-msg ${x.who}">${x.who === 'me' ? '🧑 You' : (H.party ? TR_PARTY[H.party] : '👤 Them')}: ${esc(x.text)}${x.reply ? `<div class="small" style="margin-top:.2rem">💬 ${esc(x.reply)}</div>` : x.unclear ? '<div class="small bad-t">not clear – asked to repeat</div>' : ''}</div>`).join('')}</div>` : ''}
+    </div>`;
+    const btn = box.querySelector('#trLis'), live = box.querySelector('#trLive');
+    btn.onclick = () => {
+      if (TR_STOPFN) { trStop(); paint(); return; }
+      TR_STOPFN = trListenConf((t, fin, conf) => { if (!fin) { live.textContent = '… ' + t; return; } live.textContent = ''; if (t) handle(t, conf); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
+      paint();
+    };
+    const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };
+    q.onkeydown = (e) => { if (e.key === 'Enter') go(); }; box.querySelector('#trQgo').onclick = go;
+    box.querySelector('#trClear')?.addEventListener('click', () => { H.log = []; H.party = null; paint(); });
+    box.querySelector('#trSave')?.addEventListener('click', () => { trStop(); trEdit({ title: 'Call ' + new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), party: H.party || 'driver', situation: '', lines: H.log.map((x) => ({ who: x.who, text: x.text })).concat([]) }, true); });
+  };
+  paint();
+}
+/** Continuous listening with confidence; keeps going until stopped. */
+function trListenConf(onText, onEnd) {
+  if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
+  const r = new TR_REC(); r.lang = 'en-US'; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1; let stopped = false;
+  r.onresult = (e) => { for (let i = e.resultIndex; i < e.results.length; i++) { const a = e.results[i][0]; onText(a.transcript.trim(), e.results[i].isFinal, typeof a.confidence === 'number' && a.confidence > 0 ? a.confidence : null); } };
+  r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); } };
+  r.onend = () => { if (!stopped) { try { r.start(); } catch { /* */ } } };
+  try { r.start(); } catch { /* */ }
+  return () => { stopped = true; try { r.stop(); } catch { /* */ } };
+}
+/* ----- Dialogues library: add / edit / delete (owner, admin, Ali, Raheel) ----- */
+function trParse(text, party) {
+  const out = []; const label = { driver: 'driver', client: 'client', insurance: 'insurance' }[party];
+  for (const raw of String(text).split('\n')) {
+    const line = raw.trim(); if (!line) continue;
+    const m = line.match(/^([A-Za-z ]{1,20}):\s*(.+)$/);
+    if (m) { const who = /^(me|you|dispatch(er)?|ali|raheel|us)$/i.test(m[1].trim()) ? 'me' : 'them'; out.push({ who, text: m[2] }); }
+    else out.push({ who: out.length && out[out.length - 1].who === 'them' ? 'me' : 'them', text: line });
+  }
+  return out;
+}
+const trToText = (d) => d.lines.map((l) => `${l.who === 'me' ? 'Me' : { driver: 'Driver', client: 'Client', insurance: 'Insurance' }[d.party] || 'Them'}: ${l.text}`).join('\n');
+/** Add / edit a dialogue – type it, or speak each line (🎤 Them / 🎤 Me). isNew: a saved call (no id yet). */
+function trEdit(d, fromCall = false) {
+  const isEdit = d && d.id;
+  openModal(`<h2>${isEdit ? 'Edit' : fromCall ? 'Save call as dialogue' : 'Add dialogue'}</h2><form id="trF" class="grid">
+      <div class="full"><label>Title</label><input name="title" required value="${esc(d?.title || '')}" placeholder="e.g. Driver asks about detention pay"></div>
+      <div><label>Talking with</label><select name="party">${Object.entries(TR_PARTY).map(([k, l]) => `<option value="${k}" ${d?.party === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="full"><label>Situation (optional)</label><input name="situation" value="${esc(d?.situation || '')}" placeholder="What is happening in this call"></div>
+      <div class="full"><label>Conversation – one line each, start with <b>Driver:</b> / <b>Client:</b> / <b>Insurance:</b> or <b>Me:</b> (the dispatcher). Fix any wrong words and put the <b>best answer</b> after each question.</label>
+        <textarea name="text" rows="10" placeholder="Driver: I'm running late, ETA 3:30.&#10;Me: Thanks for letting me know, I'll update the shipper.">${esc(d ? trToText(d) : '')}</textarea>
+        <div class="row" style="gap:.4rem;margin-top:.3rem"><button type="button" class="sm secondary" data-dict="them">🎤 Speak their line</button><button type="button" class="sm secondary" data-dict="me">🎤 Speak my answer</button><span class="small muted" id="dictLive"></span></div></div>
+      <div class="full row" style="gap:.5rem"><button>Save</button><button type="button" class="ghost" id="cx">Cancel</button></div></form>`, (m) => {
+    const ta = m.querySelector('textarea[name=text]'), sel = m.querySelector('select[name=party]'), live = m.querySelector('#dictLive');
+    m.querySelector('#cx').onclick = () => { trStop(); closeModal(); };
+    m.querySelectorAll('[data-dict]').forEach((b) => b.onclick = () => {
+      if (TR_STOPFN) { trStop(); return; }
+      const who = b.dataset.dict, label = who === 'me' ? 'Me' : { driver: 'Driver', client: 'Client', insurance: 'Insurance' }[sel.value];
+      live.textContent = 'Listening…'; b.textContent = '⏹ Stop';
+      TR_STOPFN = trListen((t, fin) => { live.textContent = t; if (fin && t) { ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + `${label}: ${t[0].toUpperCase()}${t.slice(1)}`; } }, { onEnd: () => { TR_STOPFN = null; live.textContent = ''; b.textContent = who === 'me' ? '🎤 Speak my answer' : '🎤 Speak their line'; } });
+    });
+    m.querySelector('#trF').onsubmit = (e) => { e.preventDefault(); trStop(); const f = Object.fromEntries(new FormData(e.target)); const lines = trParse(f.text, f.party);
+      withBtn(e.target.querySelector('button:not([type])') || e.target.querySelector('button'), async () => { await api(isEdit ? '/api/trainer/' + d.id : '/api/trainer', { method: isEdit ? 'PUT' : 'POST', body: { title: f.title, party: f.party, situation: f.situation, lines } }); closeModal(); toast('Saved – the trainer now knows this conversation'); trainerView(document.getElementById('view')); }); };
+  });
+}
+function trLibrary(box, r) {
+  const F = S.trF || (S.trF = { party: 'all' });
+  const list = r.dialogues.filter((d) => F.party === 'all' || d.party === F.party);
+  box.innerHTML = `<div class="card"><div class="row between"><h3 style="margin:0">📚 Dialogues (${r.dialogues.length})</h3><button class="sm" id="trAdd">+ Add dialogue</button></div>
+    <div class="chips" style="margin:.5rem 0">${[['all', 'All'], ...Object.entries(TR_PARTY)].map(([k, l]) => `<button type="button" class="chip-btn ${F.party === k ? 'on' : ''}" data-fp="${k}">${l}</button>`).join('')}</div>
+    <ul class="list">${list.map((d) => `<li style="padding:.5rem 0"><div class="row between"><span><b>${esc(d.title)}</b> <span class="small muted">${TR_PARTY[d.party]} · ${d.lines.length} lines · by ${esc(d.editedBy || d.by || '')}</span></span>
+      <span class="row" style="gap:.3rem"><button class="sm ghost" data-ed="${d.id}">Edit</button><button class="sm ghost" data-del="${d.id}">🗑</button></span></div>
+      ${d.situation ? `<div class="small muted">📍 ${esc(d.situation)}</div>` : ''}</li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
+    ${r.people?.length ? `<h3>Practice so far</h3><ul class="list">${r.people.map((x) => `<li class="row between" style="padding:.35rem 0"><span>${esc(x.name)}</span><span class="small">${x.sessions} practices · ${x.lines} answers · avg <b>${x.avg}%</b></span></li>`).join('')}</ul>` : ''}</div>`;
+  box.querySelectorAll('[data-fp]').forEach((b) => b.onclick = () => { F.party = b.dataset.fp; trLibrary(box, r); });
+  const edit = (d) => trEdit(d);
+  box.querySelector('#trAdd').onclick = () => edit(null);
+  box.querySelectorAll('[data-ed]').forEach((b) => b.onclick = () => edit(r.dialogues.find((d) => d.id === b.dataset.ed)));
+  box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (!confirm('Delete this dialogue?')) return; withBtn(b, async () => { await api('/api/trainer/' + b.dataset.del, { method: 'DELETE' }); trainerView(document.getElementById('view')); }); });
 }

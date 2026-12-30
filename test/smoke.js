@@ -43,6 +43,12 @@ const app = require('../server.js');
   assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { schedule: sched, salary: 60000 })).status, 200);
   assert.equal((await call('admin', 'PUT', '/api/admin/users/usman', { schedule: sched.slice(0, 3) })).status, 400, 'schedule needs 7 days');
 
+  // English trainer: only owner / admin / chosen people
+  assert.equal((await call('usman', 'GET', '/api/trainer')).status, 403, 'not for other staff');
+  { const tr = await call('admin', 'GET', '/api/trainer'); assert.equal(tr.status, 200); assert.ok(tr.d.dialogues.length > 0);
+    const nd = await call('admin', 'POST', '/api/trainer', { title: 'Test', party: 'driver', lines: [{ who: 'them', text: 'Where is the pickup?' }, { who: 'me', text: 'The pickup is in Dallas.' }] });
+    assert.equal(nd.status, 200); assert.equal((await call('admin', 'DELETE', '/api/trainer/' + nd.d.id)).status, 200);
+    assert.equal((await call('admin', 'POST', '/api/trainer/score', { score: 80, lines: 3 })).d.avg, 80); }
   // Punch in / out
   // punch in only at the office (500 ft): no location / far away refused, near the office OK, Gull from anywhere
   const office = { lat: 32.5675654, lng: 72.1512163 };
