@@ -711,6 +711,15 @@ function migrate(state) {
     else if (!T.dialogues.some((x) => x.title === 'Car not at the pickup location')) T.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party: 'driver', title: 'Car not at the pickup location', situation: 'Driver is at the pickup but the car is not there.', by: 'Starter', at: Date.now(), lines });
     state.trainerClean = true;
   }
+  // customers ask if the driver brings a flatbed
+  if (state.trainer && !state.trainerFlatbed) {
+    state.trainer.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party: 'client', title: 'Is the driver coming with a flatbed?', situation: 'Customer asks what kind of truck is coming.', by: 'Starter', at: Date.now(), lines: [
+      { who: 'me', text: state.trainer.greeting || 'Hi, this is Colonial Towing, how can I help you?' },
+      { who: 'them', text: 'Is the driver coming with a flatbed?' },
+      { who: 'me', text: "Yes, the driver is coming with a flatbed, so your car will be loaded safely." },
+    ] });
+    state.trainerFlatbed = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere

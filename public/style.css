@@ -855,3 +855,12 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .tr-me { user-select: none; -webkit-user-select: none; touch-action: none; min-height: 3.4rem; }
 .tr-me { position: sticky; bottom: calc(4.6rem + env(safe-area-inset-bottom, 0px)); z-index: 5; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
 @media (min-width: 900px) { .tr-me { bottom: 1rem; } }
+.tr-hint { position: sticky; top: .4rem; z-index: 6; margin-top: .7rem; border: 3px solid var(--brand); border-radius: 16px; padding: .75rem .9rem; background: #f1faf7; box-shadow: 0 6px 18px rgba(0,0,0,.10); }
+.tr-hint.warn { border-color: #d99a1e; background: #fff8ea; }
+.tr-hint-heard { font-size: 1.02rem; margin-bottom: .35rem; }
+.tr-hint-say { font-size: 1.45rem; line-height: 1.35; margin-top: .3rem; color: #0f3d33; }
+.tr-hint-say.warn { color: #7a4b00; }
+.tr-hint-hold { font-size: 1.2rem; margin-top: .3rem; padding: .3rem .55rem; border-radius: 10px; background: #fff4d6; }
+.tr-log { max-height: 55vh; overflow-y: auto; padding-right: .2rem; }
+.tr-log .tr-msg.them { font-size: 1.1rem; }
+.tr-num { font-size: .8em; color: #8a5a00; background: #fff1cc; border-radius: 6px; padding: 0 .25rem; }
