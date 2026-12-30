@@ -3984,7 +3984,7 @@ function trRuleHits(text, rules) {
 const TR_REPEAT = ['Sorry, can you please repeat that?', 'Sorry, could you say that a little slower, please?', 'Just to confirm, did you say …?'];
 function trHelp(box, r) {
   const them = [], mine = [];
-  for (const d of r.dialogues.concat(trGenScenarios(r))) if (!d.practiceOnly) d.lines.forEach((l, i) => {
+  for (const d of r.dialogues.concat(trGenScenarios(r), r.botLearn || [])) if (!d.practiceOnly) d.lines.forEach((l, i) => { // all dialogues, saved real calls, learned answers, bot scenarios and good / corrected answers from bot calls
     if (l.who === 'them' && trWords(l.text).length <= 2) return; // "Okay." / "Sure." – nothing to match
     if (l.who === 'them') { const rep = d.lines.slice(i + 1).find((x) => x.who === 'me'); const later = d.lines.slice(i + 1).find((x) => x.who === 'me' && /^thank you for holding/i.test(x.text)); them.push({ d, text: l.text, reply: rep?.text || null, later: later?.text || null }); }
     else mine.push({ d, text: l.text });
