@@ -1021,9 +1021,9 @@ const TRAINER_PARTIES = ['driver', 'client', 'insurance'];
 function cleanDialogue(b, old = {}) {
   const party = TRAINER_PARTIES.includes(b.party) ? b.party : old.party || 'driver';
   const title = String(b.title ?? old.title ?? '').trim().slice(0, 120); if (!title) bad('Give the dialogue a title');
-  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').trim().slice(0, 600) })).filter((l) => l.text).slice(0, 60);
+  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').trim().slice(0, 600) })).filter((l) => l.text).slice(0, 200);
   if (!lines.length) bad('Add at least one line');
-  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines };
+  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall };
 }
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, anyTime: !!u.anyTime, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,

@@ -3616,20 +3616,20 @@ async function trainerView(v) {
   if (S.trTab === 'help') return trHelp(box, r);
   return trPractice(box, r);
 }
-let TR_STOPFN = null; const trStop = () => { if (TR_STOPFN) { const f = TR_STOPFN; TR_STOPFN = null; f(); } try { speechSynthesis.cancel(); } catch { /* */ } };
+let TR_STOPFN = null, TR_ONSTOP = null; const trStop = () => { if (TR_STOPFN) { const f = TR_STOPFN; TR_STOPFN = null; f(); const g = TR_ONSTOP; TR_ONSTOP = null; g?.(); } try { speechSynthesis.cancel(); } catch { /* */ } };
 /* ----- Practice: the bot plays driver / client / insurance; you answer by voice or typing ----- */
 function trPractice(box, r) {
   const ds = r.dialogues.filter((d) => d.lines.some((l) => l.who === 'me'));
   if (!ds.length) { box.innerHTML = '<div class="card"><p class="muted">No dialogues yet – add some in 📚 Dialogues.</p></div>'; return; }
   const P = S.trP || (S.trP = { party: 'any' });
   const start = (d) => { P.d = d; P.i = 0; P.scores = []; P.said = ''; P.checked = null; paint(); };
-  const pick = () => { const list = ds.filter((d) => P.party === 'any' || d.party === P.party); return list[Math.floor(Math.random() * list.length)]; };
+  const pick = () => { const list = ds.filter((d) => P.party === 'any' || (P.party === 'calls' ? d.fromCall : d.party === P.party)); return list[Math.floor(Math.random() * list.length)]; };
   const paint = () => {
     if (!P.d) {
       box.innerHTML = `<div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
-        <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY)].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
+        <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY), ['calls', '📞 Real calls']].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
         <button id="trGo" style="margin-top:.8rem">▶ Start practice</button>
-        <h3>Or pick a dialogue</h3><ul class="list">${ds.filter((d) => P.party === 'any' || d.party === P.party).map((d) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(d.title)}</b><br><span class="small muted">${TR_PARTY[d.party]}${d.situation ? ' · ' + esc(d.situation) : ''}</span></span><button class="sm secondary" data-pd="${d.id}">Practice</button></li>`).join('')}</ul></div>`;
+        <h3>Or pick a dialogue</h3><ul class="list">${ds.filter((d) => P.party === 'any' || (P.party === 'calls' ? d.fromCall : d.party === P.party)).map((d) => `<li class="row between" style="padding:.45rem 0"><span><b>${esc(d.title)}</b><br><span class="small muted">${TR_PARTY[d.party]}${d.situation ? ' · ' + esc(d.situation) : ''}</span></span><button class="sm secondary" data-pd="${d.id}">Practice</button></li>`).join('')}</ul></div>`;
       box.querySelectorAll('[data-pp]').forEach((b) => b.onclick = () => { P.party = b.dataset.pp; paint(); });
       box.querySelector('#trGo').onclick = () => start(pick());
       box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => start(ds.find((d) => d.id === b.dataset.pd)));
@@ -3697,6 +3697,20 @@ function trHelp(box, r) {
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
+  /** Save (or update) this call's written conversation as a dialogue: heard lines + the best answer where no dispatcher line was heard. */
+  const autoSave = async () => {
+    const lines = [];
+    H.log.forEach((x, i) => {
+      lines.push({ who: x.who, text: x.text });
+      const next = H.log[i + 1];
+      if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.hold) lines.push({ who: 'me', text: x.hold }); if (x.reply) lines.push({ who: 'me', text: x.reply }); else if (x.unclear) lines.push({ who: 'me', text: TR_REPEAT[0] }); }
+    });
+    if (lines.length < 2 || H.savedLen === lines.length) return;
+    const when = new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    const party = H.party || 'driver';
+    const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true };
+    try { const d = await api(H.savedId ? '/api/trainer/' + H.savedId : '/api/trainer', { method: H.savedId ? 'PUT' : 'POST', body }); H.savedId = d.id; H.savedLen = lines.length; toast('Call saved to Dialogues and Practice'); if (box.isConnected) paint(); } catch (e) { toast(e.message || 'Could not save the call', true); }
+  };
   const best = (text, list) => list.map((p) => ({ ...p, s: trSim(text, p.text) })).sort((a, b) => b.s - a.s);
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf) => {
@@ -3706,6 +3720,8 @@ function trHelp(box, r) {
     if (m0 && m0.s > 0.45 && (!t0 || m0.s > t0.s + 0.1)) who = 'me'; // sounds like a dispatcher line = you
     const row = { at: now(), text, conf, who };
     if (who === 'them') row.rules = trRuleHits(text, r.rules);
+    const ack = who === 'them' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
+    if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
       if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = t0.reply; row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); H.party = H.party || t0.d.party; }
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
@@ -3713,17 +3729,18 @@ function trHelp(box, r) {
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
     const party = row.match?.d.party || H.party;
-    if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check/i.test(row.reply)) row.hold = r.hold; // customers / insurance: always hold first
+    if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check|make and model|\?\s*$/i.test(row.reply)) row.hold = r.hold; // (not before a question like "make and model?") // customers / insurance: always hold first
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
   };
   const paint = () => {
-    const last = [...H.log].reverse().find((x) => x.who === 'them');
+    const last = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack);
     box.innerHTML = `<div class="card">
       <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Talking with: ' + TR_PARTY[H.party] : ''}</span></div>
       <p class="small muted" style="margin:.3rem 0">Put the call on <b>speaker</b>, keep this phone/laptop close and press <b>Start</b>. It hears the other person, finds the closest line in your dialogues and shows what to say. If it is not sure, it tells you to ask them to repeat. Nothing is sent anywhere or recorded.</p>
       <div class="row" style="gap:.5rem"><button id="trLis" class="${TR_STOPFN ? 'danger' : ''}">${TR_STOPFN ? '⏹ Stop listening' : '▶ Start listening'}</button>
-        ${H.log.length ? '<button class="secondary" id="trSave">💾 Save call as dialogue</button><button class="ghost" id="trClear">Clear</button>' : ''}</div>
+        ${H.log.length ? `<button class="secondary" id="trSave">✏️ Fix & save call</button><button class="ghost" id="trClear">New call</button>` : ''}</div>
+      ${H.log.length ? `<div class="small muted" style="margin-top:.3rem">📝 The written conversation is saved to Dialogues and Practice when you press Stop${H.savedId ? ' – saved ✓' : ''}.</div>` : ''}
       <div id="trLive" class="small muted" style="margin-top:.4rem;min-height:1.2em"></div>
       ${r.greeting && H.party !== 'driver' && !H.log.some((x) => x.who === 'me') ? `<div class="tr-greet">👋 Customer / insurance call? Start with: <b>${esc(r.greeting)}</b> <button class="sm ghost" id="trGreetSay">🔊</button></div>` : ''}
       ${last ? `<div class="tr-now ${last.unclear ? 'warn' : ''}">
@@ -3741,14 +3758,15 @@ function trHelp(box, r) {
     const btn = box.querySelector('#trLis'), live = box.querySelector('#trLive');
     btn.onclick = () => {
       if (TR_STOPFN) { trStop(); paint(); return; }
+      TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
       TR_STOPFN = trListenConf((t, fin, conf) => { if (!fin) { live.textContent = '… ' + t; return; } live.textContent = ''; if (t) handle(t, conf); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
       paint();
     };
     box.querySelector('#trGreetSay')?.addEventListener('click', () => trSpeak(r.greeting));
     const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };
     q.onkeydown = (e) => { if (e.key === 'Enter') go(); }; box.querySelector('#trQgo').onclick = go;
-    box.querySelector('#trClear')?.addEventListener('click', () => { H.log = []; H.party = null; paint(); });
-    box.querySelector('#trSave')?.addEventListener('click', () => { trStop(); trEdit({ title: 'Call ' + new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), party: H.party || 'driver', situation: '', lines: H.log.map((x) => ({ who: x.who, text: x.text })).concat([]) }, true); });
+    box.querySelector('#trClear')?.addEventListener('click', () => { trStop(); H.log = []; H.party = null; H.savedId = null; H.savedLen = 0; paint(); });
+    box.querySelector('#trSave')?.addEventListener('click', async () => { trStop(); await autoSave(); const d = H.savedId && (await api('/api/trainer')).dialogues.find((x) => x.id === H.savedId); if (d) return trEdit(d); trEdit({ title: 'Call ' + new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), party: H.party || 'driver', situation: '', lines: H.log.map((x) => ({ who: x.who, text: x.text })).concat([]) }, true); });
   };
   paint();
 }
@@ -3799,7 +3817,7 @@ function trEdit(d, fromCall = false) {
 }
 function trLibrary(box, r) {
   const F = S.trF || (S.trF = { party: 'all' });
-  const list = r.dialogues.filter((d) => F.party === 'all' || d.party === F.party);
+  const list = r.dialogues.filter((d) => F.party === 'all' || (F.party === 'calls' ? d.fromCall : d.party === F.party));
   box.innerHTML = `<div class="card"><h3 style="margin:0 0 .3rem">👋 Greeting</h3>
     <p class="small muted" style="margin:0 0 .3rem">First thing to say on every customer and insurance call (not drivers).</p>
     <input id="trGreet" value="${esc(r.greeting || '')}" placeholder="Hi, this is Colonial Towing, how can I help you?">
@@ -3808,7 +3826,7 @@ function trLibrary(box, r) {
     <button class="sm secondary" id="trGreetSave" style="margin-top:.5rem">Save</button></div>
     <div class="card"><div class="row between"><h3 style="margin:0">📚 Dialogues (${r.dialogues.length})</h3><button class="sm" id="trAdd">+ Add dialogue</button></div>
     <p class="small muted" style="margin:.2rem 0 0">Every dialogue can be changed – tap ✏️ Edit (the starter ones too).</p>
-    <div class="chips" style="margin:.5rem 0">${[['all', 'All'], ...Object.entries(TR_PARTY)].map(([k, l]) => `<button type="button" class="chip-btn ${F.party === k ? 'on' : ''}" data-fp="${k}">${l}</button>`).join('')}</div>
+    <div class="chips" style="margin:.5rem 0">${[['all', 'All'], ...Object.entries(TR_PARTY), ['calls', '📞 Saved calls']].map(([k, l]) => `<button type="button" class="chip-btn ${F.party === k ? 'on' : ''}" data-fp="${k}">${l}</button>`).join('')}</div>
     <ul class="list">${list.map((d) => `<li style="padding:.5rem 0"><div class="row between"><span><b>${esc(d.title)}</b> <span class="small muted">${TR_PARTY[d.party]} · ${d.lines.length} lines · by ${esc(d.editedBy || d.by || '')}</span></span>
       <span class="row" style="gap:.3rem"><button class="sm secondary" data-ed="${d.id}">✏️ Edit</button><button class="sm ghost" data-del="${d.id}" aria-label="Delete">🗑</button></span></div>
       ${d.situation ? `<div class="small muted">📍 ${esc(d.situation)}</div>` : ''}<div class="small tr-peek" data-ed="${d.id}">${esc(d.lines.slice(0, 2).map((l) => (l.who === 'me' ? 'Me: ' : '') + l.text).join(' → ')).slice(0, 140)}…</div></li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
