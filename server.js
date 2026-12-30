@@ -796,6 +796,23 @@ function migrate(state) {
     T.rules.push({ id: id(), when: 'cancelled, canceled, cancel, cancellation, got cancelled, been cancelled', rule: 'They ask if the ticket was cancelled – put them on hold, check, then tell them clearly (not cancelled → give the ETA 40 to 50 minutes).', say: 'Please hold on, let me check with the driver.' });
     state.trainerCancel = true;
   }
+  // insurance calls: the dispatcher doesn't know which ticket – always ask the make and model first, hold, then answer
+  if (state.trainer && !state.trainerInsMM) {
+    const cars = ['Honda Civic', 'Ford F-150', 'Nissan Altima', 'Chevy Malibu', 'Toyota RAV4']; let n = 0;
+    for (const d of state.trainer.dialogues) {
+      if (d.party !== 'insurance' || d.lines.some((l) => /make and model/i.test(l.text))) continue;
+      const k = d.lines.findIndex((l, i) => l.who === 'me' && i > 0 && !/colonial towing/i.test(l.text)); if (k < 1) continue;
+      const ans = d.lines[k].text;
+      d.lines.splice(k, 1,
+        { who: 'me', text: 'Sure. Can you please tell me the make and model of the vehicle?' },
+        { who: 'them', text: `It's a ${cars[n++ % cars.length]}.` },
+        { who: 'me', text: 'Thank you. Please hold on, let me check with the driver.' },
+        { who: 'them', text: 'Sure.' },
+        { who: 'me', text: 'Are you there? Thank you for holding. ' + ans });
+      d.lines = d.lines.slice(0, 200);
+    }
+    state.trainerInsMM = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3613,7 +3630,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {} });
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
     }
     if (p === '/api/trainer' && m === 'POST') {
       const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
@@ -3633,6 +3650,21 @@ async function api(req, res, url, body) {
       for (const t of (Array.isArray(body.lines) ? body.lines : []).slice(0, 60)) { const text = String(t || '').trim().slice(0, 400); if (text.split(/\s+/).length >= 3 && !list.some((x) => x.text.toLowerCase() === text.toLowerCase())) list.push({ text, at: now }); }
       if (list.length > 300) list.splice(0, list.length - 300);
       await saveDb(); return send(res, 200, { ok: true, count: list.length });
+    }
+    if (p === '/api/trainer/botlog' && m === 'POST') { // every call with the bot is kept, so it can be checked and corrected later
+      const lines = (Array.isArray(body.lines) ? body.lines : []).slice(0, 120).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').slice(0, 400), ...(l.who === 'me' ? { score: Math.max(0, Math.min(100, Number(l.score) || 0)), best: String(l.best || '').slice(0, 400), tips: (Array.isArray(l.tips) ? l.tips : []).slice(0, 6).map((t) => String(t).slice(0, 200)), fixed: String(l.fixed || '').slice(0, 400) } : {}) })).filter((l) => l.text);
+      if (!lines.length) bad('Empty call');
+      T.botLogs = T.botLogs || [];
+      const log = { id: crypto.randomBytes(6).toString('hex'), by: me.username, name: displayName(me.username), at: now, key: String(body.key || '').slice(0, 80), title: String(body.title || '').slice(0, 160), party: String(body.party || '').slice(0, 20), score: Math.max(0, Math.min(100, Number(body.score) || 0)), lines };
+      T.botLogs.unshift(log); T.botLogs = T.botLogs.slice(0, 300);
+      await saveDb(); return send(res, 200, log);
+    }
+    if (p.startsWith('/api/trainer/botlog/') && (m === 'DELETE' || m === 'PUT')) {
+      const L = (T.botLogs || []).find((x) => x.id === p.split('/').pop()); if (!L) throw new HttpError(404, 'Not found');
+      if (!(me.role === 'owner' || L.by === me.username)) throw new HttpError(403, 'Not yours');
+      if (m === 'DELETE') T.botLogs = T.botLogs.filter((x) => x !== L);
+      else { const i = Number(body.i); if (L.lines[i]?.who === 'me') { L.lines[i].corrected = String(body.text || '').trim().slice(0, 400); L.editedBy = me.username; } }
+      await saveDb(); return send(res, 200, { ok: true });
     }
     if (p === '/api/trainer/botstat' && m === 'POST') { // how well this person handles each bot scenario (weak ones come back more often)
       T.botStats = T.botStats || {}; const st = T.botStats[me.username] = T.botStats[me.username] || {};

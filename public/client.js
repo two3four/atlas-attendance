@@ -3762,7 +3762,7 @@ function trGenScenarios(r) {
       `Why has there been a delay? The customer has been waiting for ${hrs} hours.`, `I'm really sorry for the delay. The driver had a lot of calls today, but this job is next. He will be there in ${ETA}.`,
       'Okay, please update the ETA in the system.', "Sure, I'm updating it right now. Thank you for calling.")] },
     { id: 'gen-ins-assign', gen: true, party: 'insurance', title: 'Surprise: insurance wants to assign a new ticket', situation: 'Motor club asks if you have a driver available for a new job.', lines: [{ who: 'me', text: G }, ...L(
-      `Hi, this is ${name} from ${club}. We have a ticket in ${city}. Do you have a driver available? Can we assign it to you guys?`, 'Sure. Can you please send me the details – the pickup location and the vehicle?',
+      `Hi, this is ${name} from ${club}. We have a ticket in ${city}. Do you have a driver available? Can we assign it to you guys?`, 'Sure. Can you please tell me the make and model of the vehicle and the pickup location?',
       `It's a ${trCar()}, broken down near ${city}, going to the dealer.`, 'Thank you. Please hold on, let me check with my drivers.',
       'Okay.', `Are you there? Thank you for holding. Yes, we can take it. The ETA will be ${ETA}.`,
       "Great, I'm assigning it to you now.", "Thank you. Please send it over, and I'll dispatch the driver right away.")] },
@@ -3822,11 +3822,13 @@ function trBotCall(r, again) {
       said = trFix(said).trim(); if (!said) return;
       them.forEach((t) => B.log.push({ who: 'them', text: t }));
       const want = d.lines[k].text, accepted = [want, ...((r.alts || {})[want] || [])];
-      const score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100), g = trGrammar(said);
+      let score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100); const g = trGrammar(said);
+      const carGiven = d.lines.slice(0, k).some((l) => l.car) || B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
+      if (d.party !== 'driver' && !carGiven && /\b(make|model)\b/i.test(said) && /\b(vehicle|car|make|model|details)\b/i.test(want)) score = Math.max(score, 85); // asking the make and model is always right before you know the ticket
       const needCar = /make and model/i.test(want) && !/\b(make|model|vehicle|car)\b/i.test(said) && d.lines.slice(k + 1).some((l) => l.car);
       const ok = score >= 60 && !needCar;
       B.log.push({ who: 'me', text: said }, { fb: true, ok, score, best: want, tips: needCar ? ['You forgot to ask the make and model of the vehicle.', ...g.tips] : g.tips, fixed: g.fixed });
-      B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length) B.weak.push(said);
+      B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length || needCar) B.weak.push(said);
       if (ok && score < 95 && !g.tips.length) api('/api/trainer/alt', { method: 'POST', body: { want, said } }).catch(() => {}); // learn his good wording
       if (needCar) { B.log.push({ who: 'them', text: trPick(['Hello? Can you check it for me?', 'So what do you need from me?', 'Okay… can you look it up?']) }); B.paint(); return; } // the bot waits until he asks for the car
       B.i = k + 1; B.paint(); const nx = themNow(); if (B.speak && nx.length) trSpeak(nx.join(' '));
@@ -3847,6 +3849,8 @@ function trBotCall(r, again) {
   const finish = () => {
     const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
     api('/api/trainer/botstat', { method: 'POST', body: { key: d.id, score: avg } }).catch(() => {}); // weak scenarios come back more often
+    { const out = []; B.log.forEach((x) => { if (x.fb) { const m = out[out.length - 1]; if (m && m.who === 'me') Object.assign(m, { score: x.score, best: x.best, tips: x.tips || [], fixed: x.fixed }); } else out.push({ who: x.who, text: x.text }); });
+      api('/api/trainer/botlog', { method: 'POST', body: { key: d.id, title: d.title, party: d.party, score: avg, lines: out } }).catch(() => {}); } // keep the whole call
     api('/api/trainer/score', { method: 'POST', body: { score: avg, lines: B.scores.length } }).catch(() => {});
     if (B.weak.length) api('/api/trainer/said', { method: 'POST', body: { lines: B.weak } }).catch(() => {}); // weak answers → Coach
   };
@@ -3854,6 +3858,30 @@ function trBotCall(r, again) {
   const wrapped = () => { origPaint(); if (mineAt() === -1 && !B.finished && B.scores.length) { B.finished = true; finish(); } };
   // repaint through the wrapper so the score is saved once at the end
   B.paint = wrapped; wrapped(); const first = themNow(); if (B.speak && first.length) trSpeak(first.join(' '));
+}
+/* ----- saved bot calls: check them, correct an answer (the correction goes to Coach and is learned), or turn one into a dialogue ----- */
+function trBotLogs(el, r) {
+  const logs = r.botLogs || []; if (!el || !logs.length) return;
+  const when = (t) => new Date(t).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  el.innerHTML = `<div class="card"><h3 style="margin-top:0">📜 Bot call logs <span class="small muted">(${logs.length})</span></h3>
+    ${logs.slice(0, 20).map((L, n) => `<details class="tr-blog"><summary><b>${L.score}%</b> · ${esc(TR_PARTY[L.party] || L.party)} – ${esc(L.title)} <span class="small muted">· ${esc(L.name)} · ${when(L.at)}</span></summary>
+      <div class="tr-log" style="max-height:none">${L.lines.map((l, i) => l.who === 'me'
+        ? `<div class="tr-msg me"><span class="small muted">🧑 ${esc(L.name)} · ${l.score}%</span><br>${esc(l.text)}${l.corrected ? `<br>✅ <b>${esc(l.corrected)}</b>` : ''}</div>
+           ${l.score < 60 || l.tips?.length ? `<div class="tr-fb ${l.score >= 60 ? 'ok' : 'bad'}">${l.score < 60 ? `Better: <b>${esc(l.best)}</b>` : ''}${l.tips?.length ? `<br>✍️ ${l.tips.map(esc).join(' ')}` : ''}</div>` : ''}
+           <div class="row" style="gap:.3rem;justify-content:flex-end"><button class="sm ghost" data-fix="${n}:${i}">✏️ Correct</button></div>`
+        : `<div class="tr-msg them"><span class="small muted">${esc(TR_PARTY[L.party] || 'Caller')}</span><br>${esc(l.text)}</div>`).join('')}</div>
+      <div class="row" style="gap:.4rem;margin-top:.4rem"><button class="sm secondary" data-dlg="${n}">📚 Save as dialogue</button><button class="sm ghost" data-del="${n}">🗑 Delete</button></div></details>`).join('')}</div>`;
+  el.querySelectorAll('[data-fix]').forEach((b) => b.onclick = () => withBtn(b, async () => {
+    const [n, i] = b.dataset.fix.split(':').map(Number), L = logs[n], l = L.lines[i];
+    const t = prompt('The correct sentence the dispatcher should say:', l.corrected || l.fixed || l.best || l.text); if (!t || !t.trim()) return;
+    await api('/api/trainer/botlog/' + L.id, { method: 'PUT', body: { i, text: t.trim() } });
+    if (l.best) await api('/api/trainer/alt', { method: 'POST', body: { want: l.best, said: t.trim() } }); // the corrected wording is accepted next time
+    await api('/api/trainer/said', { method: 'POST', body: { lines: [l.text] } }); // the wrong sentence goes to Coach
+    toast('Corrected – the bot will accept it next time, and Coach will drill it'); trainerView(document.getElementById('view'));
+  }));
+  el.querySelectorAll('[data-dlg]').forEach((b) => b.onclick = () => { const L = logs[+b.dataset.dlg];
+    trEdit({ title: '🤖 Bot call – ' + L.title, party: L.party || 'client', situation: 'From a call with the bot (' + when(L.at) + ').', lines: L.lines.map((l) => ({ who: l.who, text: l.who === 'me' ? (l.corrected || (l.score >= 60 && !l.tips?.length ? l.text : l.best || l.text)) : l.text })) }, true); });
+  el.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => withBtn(b, async () => { if (!confirm('Delete this bot call log?')) return; await api('/api/trainer/botlog/' + logs[+b.dataset.del].id, { method: 'DELETE' }); trainerView(document.getElementById('view')); }));
 }
 /* ----- Practice: the bot plays driver / client / insurance; you answer by voice or typing ----- */
 function trPractice(box, r) {
@@ -3865,6 +3893,7 @@ function trPractice(box, r) {
   const paint = () => {
     if (!P.d) {
       box.innerHTML = `<div class="card tr-botcard"><h3 style="margin-top:0">📞 Call with bot</h3><p class="small muted" style="margin:.2rem 0 .5rem">A random driver, customer or insurance call from your dialogues and real calls – full screen, like a real call. You get feedback after every answer.</p><button id="trBot" class="tr-me" style="position:static">📞 Start a call with the bot</button></div>
+        <div id="trLogs"></div>
         <div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
         <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY), ['calls', '📞 Real calls']].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
         <button id="trGo" style="margin-top:.8rem">▶ Start practice</button>
@@ -3872,6 +3901,7 @@ function trPractice(box, r) {
       box.querySelectorAll('[data-pp]').forEach((b) => b.onclick = () => { P.party = b.dataset.pp; paint(); });
       box.querySelector('#trGo').onclick = () => start(pick());
       box.querySelector('#trBot').onclick = () => trBotCall(r);
+      trBotLogs(box.querySelector('#trLogs'), r);
       box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => start(ds.find((d) => d.id === b.dataset.pd)));
       return;
     }
