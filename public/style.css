@@ -843,3 +843,5 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .tr-peek { color: var(--muted, #6b7280); cursor: pointer; margin-top: .15rem; }
 .tr-hold { margin-top: .4rem; padding: .4rem .6rem; border-radius: 10px; background: #fff4d6; font-size: 1.1rem; }
 .tr-guess { margin-top: .35rem; font-size: 1rem; color: #1f4d43; }
+.tr-who { display: grid; gap: .6rem; margin-top: .6rem; }
+.tr-who-btn { font-size: 1.15rem; padding: .9rem 1rem; text-align: left; }

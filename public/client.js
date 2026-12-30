@@ -3724,7 +3724,10 @@ function trHelp(box, r) {
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf) => {
     text = trFix(text);
-    const bt = best(text, them), bm = best(text, mine);
+    const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
+    let bt = best(text, inParty(them)); const all = best(text, them);
+    if (!bt[0] || (all[0] && all[0].s > bt[0].s + 0.25)) bt = all; // much better match elsewhere – use it
+    const bm = best(text, mine);
     const t0 = bt[0], m0 = bm[0];
     let who = 'them';
     if (m0 && m0.s > 0.45 && (!t0 || m0.s > t0.s + 0.1)) who = 'me'; // sounds like a dispatcher line = you
@@ -3734,7 +3737,7 @@ function trHelp(box, r) {
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
       const asked = H.log.some((x) => /make and model/i.test(x.reply || '') || (x.who === 'me' && /make and model/i.test(x.text)));
-      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = asked && /make and model/i.test(t0.reply) && t0.later ? t0.later : t0.reply; /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); H.party = H.party || t0.d.party; }
+      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = asked && /make and model/i.test(t0.reply) && t0.later ? t0.later : t0.reply; /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); if (!H.fixed) H.party = H.party || t0.d.party; }
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
       else row.unclear = true; // not understood well → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
@@ -3748,7 +3751,7 @@ function trHelp(box, r) {
     const last = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack);
     box.innerHTML = `<div class="card">
       <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Talking with: ' + TR_PARTY[H.party] : ''}</span></div>
-      <p class="small muted" style="margin:.3rem 0">Put the call on <b>speaker</b>, keep this phone/laptop close and press <b>Start</b>. It hears the other person, finds the closest line in your dialogues and shows what to say. If it is not sure, it tells you to ask them to repeat. Nothing is sent anywhere or recorded.</p>
+      <p class="small muted" style="margin:.3rem 0">Put the call on <b>speaker</b>, keep this phone/laptop close, press <b>Start</b> and choose who is calling. It hears the other person, finds the closest line in your dialogues and shows what to say. If it is not sure, it tells you to ask them to repeat. The written conversation (no audio) is saved to Dialogues when you stop.</p>
       <div class="row" style="gap:.5rem"><button id="trLis" class="${TR_STOPFN ? 'danger' : ''}">${TR_STOPFN ? '⏹ Stop listening' : '▶ Start listening'}</button>
         ${H.log.length ? `<button class="secondary" id="trSave">✏️ Fix & save call</button><button class="ghost" id="trClear">New call</button>` : ''}</div>
       ${H.log.length ? `<div class="small muted" style="margin-top:.3rem">📝 The written conversation is saved to Dialogues and Practice when you press Stop${H.savedId ? ' – saved ✓' : ''}.</div>` : ''}
@@ -3767,16 +3770,24 @@ function trHelp(box, r) {
       ${H.log.length ? `<h3 style="margin:.8rem 0 .3rem">This call</h3><div class="tr-chat">${H.log.map((x) => `<div class="tr-msg ${x.who}">${x.who === 'me' ? '🧑 You' : (H.party ? TR_PARTY[H.party] : '👤 Them')}: ${esc(x.text)}${x.reply ? `<div class="small" style="margin-top:.2rem">💬 ${esc(x.reply)}</div>` : x.unclear ? '<div class="small bad-t">not clear – asked to repeat</div>' : ''}</div>`).join('')}</div>` : ''}
     </div>`;
     const btn = box.querySelector('#trLis'), live = box.querySelector('#trLive');
-    btn.onclick = () => {
-      if (TR_STOPFN) { trStop(); paint(); return; }
+    const begin = () => {
       TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
       TR_STOPFN = trListenConf((t, fin, conf) => { if (!fin) { live.textContent = '… ' + t; return; } live.textContent = ''; if (t) handle(t, conf); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
       paint();
     };
+    btn.onclick = () => {
+      if (TR_STOPFN) { trStop(); paint(); return; }
+      if (H.party && H.log.length) return begin(); // same call, listening again
+      openModal(`<h2>📞 Who is this call from?</h2><div class="tr-who">${Object.entries(TR_PARTY).map(([k, l]) => `<button type="button" class="tr-who-btn" data-who="${k}">${l}</button>`).join('')}</div>
+        <button type="button" class="ghost" id="cx" style="margin-top:.6rem">Cancel</button>`, (m) => {
+        m.querySelector('#cx').onclick = closeModal;
+        m.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { closeModal(); H.log = []; H.savedId = null; H.savedLen = 0; H.party = b.dataset.who; H.fixed = true; begin(); });
+      });
+    };
     box.querySelector('#trGreetSay')?.addEventListener('click', () => trSpeak(r.greeting));
     const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };
     q.onkeydown = (e) => { if (e.key === 'Enter') go(); }; box.querySelector('#trQgo').onclick = go;
-    box.querySelector('#trClear')?.addEventListener('click', () => { trStop(); H.log = []; H.party = null; H.savedId = null; H.savedLen = 0; paint(); });
+    box.querySelector('#trClear')?.addEventListener('click', () => { trStop(); H.log = []; H.party = null; H.fixed = false; H.savedId = null; H.savedLen = 0; paint(); });
     box.querySelector('#trSave')?.addEventListener('click', async () => { trStop(); await autoSave(); const d = H.savedId && (await api('/api/trainer')).dialogues.find((x) => x.id === H.savedId); if (d) return trEdit(d); trEdit({ title: 'Call ' + new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), party: H.party || 'driver', situation: '', lines: H.log.map((x) => ({ who: x.who, text: x.text })).concat([]) }, true); });
   };
   paint();
