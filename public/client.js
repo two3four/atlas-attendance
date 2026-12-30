@@ -3576,7 +3576,7 @@ async function slipCard(el, r) {
 
 /* ---------------- 🗣 English trainer (dispatch talk) – free: browser speech + matching your own dialogues ---------------- */
 const TR_PARTY = { driver: '🛻 Driver', client: '🙋 Customer', insurance: '🛡 Insurance / motor club' };
-const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's": 'it is', "don't": 'do not', "can't": 'can not', "won't": 'will not', "you're": 'you are', "we'll": 'we will', "that's": 'that is', "let's": 'let us', "haven't": 'have not', "gonna": 'going to', "wanna": 'want to', "gotta": 'got to', "where's": 'where is', "he's": 'he is', "she's": 'she is', "there's": 'there is', "ain't": 'is not', "y'all": 'you all' };
+const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's": 'it is', "don't": 'do not', "can't": 'can not', "won't": 'will not', "you're": 'you are', "we'll": 'we will', "that's": 'that is', "let's": 'let us', "haven't": 'have not', "gonna": 'going to', "wanna": 'want to', "gotta": 'got to', "where's": 'where is', "he's": 'he is', "she's": 'she is', "there's": 'there is', "ain't": 'is not', "y'all": 'you all', cant: 'can not', dont: 'do not', wont: 'will not', im: 'i am', hes: 'he is', whats: 'what is', wheres: 'where is', ill: 'i will', ive: 'i have', theres: 'there is', didnt: 'did not', isnt: 'is not' };
 const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
 const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please'.split(' '));
 /** Words speech often gets wrong on tow calls → what was meant. */
@@ -3706,10 +3706,24 @@ function trHelp(box, r) {
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
+  /* Understanding from a few words: rare words ("number", "keys", "hurry", "online") count a lot, common ones ("driver") little;
+     words we have never seen in any dialogue are treated as mishearing and ignored. */
+  const kk = (t) => [...new Set(trWords(trFix(t)).filter((w) => !TR_STOP.has(w) && w.length > 1).map(trSound))];
+  const DF = {}; them.forEach((p) => { p.keys = kk(p.text); p.keys.forEach((k) => { DF[k] = (DF[k] || 0) + 1; }); });
+  const IDF = (k) => Math.log(1 + them.length / DF[k]);
+  const keyScore = (q, p) => {
+    const qk = kk(q).filter((k) => DF[k]); if (!qk.length) return 0; const tk = new Set(p.keys);
+    const hit = qk.filter((k) => tk.has(k)); if (!hit.length) return 0;
+    const frac = hit.reduce((a, k) => a + IDF(k), 0) / qk.reduce((a, k) => a + IDF(k), 0);
+    const strength = hit.length >= 3 ? 1 : hit.length === 2 ? 0.85 : 0.45; // one word alone is not enough
+    return frac * strength * 0.8;
+  };
+  const score = (text, p) => Math.max(trSim(text, p.text), p.keys ? keyScore(text, p) : 0);
   /** Save (or update) this call's written conversation as a dialogue: heard lines + the best answer where no dispatcher line was heard. */
   const autoSave = async () => {
     const lines = [];
     H.log.forEach((x, i) => {
+      if (x.who === 'them' && x.unclear) return; // not understood – raw, leave it out
       let txt = x.match && x.match.s >= 0.55 ? x.match.text : x.text; // confident → save the clean sentence
       txt = txt.charAt(0).toUpperCase() + txt.slice(1);
       if (lines.some((l) => l.who === x.who && l.text === txt)) return; // already in this call
@@ -3717,15 +3731,16 @@ function trHelp(box, r) {
       const next = H.log[i + 1];
       const said = new Set(lines.filter((l) => l.who === 'me').map((l) => l.text));
       const add = (t) => { if (t && !said.has(t)) { lines.push({ who: 'me', text: t }); said.add(t); } }; // never the same answer twice
-      if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.reply && !said.has(x.reply)) { add(x.hold); add(x.reply); } else if (x.unclear && lines[lines.length - 2]?.text !== TR_REPEAT[0]) lines.push({ who: 'me', text: TR_REPEAT[0] }); }
+      if (x.who === 'them' && (!next || next.who !== 'me')) { if (x.reply && !said.has(x.reply)) { add(x.hold); add(x.reply); } }
     });
-    if (lines.length < 2 || H.savedLen === lines.length) return;
+    while (lines.length && TR_REPEAT.some((t) => lines[lines.length - 1].text === t)) lines.pop();
+    if (lines.length < 2 || !lines.some((l) => l.who === 'them') || H.savedLen === lines.length) return; // nothing useful to keep
     const when = new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
     const party = H.party || 'driver';
     const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true };
     try { const d = await api(H.savedId ? '/api/trainer/' + H.savedId : '/api/trainer', { method: H.savedId ? 'PUT' : 'POST', body }); H.savedId = d.id; H.savedLen = lines.length; toast('Call saved to Dialogues and Practice'); if (box.isConnected) paint(); } catch (e) { toast(e.message || 'Could not save the call', true); }
   };
-  const best = (text, list) => list.map((p) => ({ ...p, s: trSim(text, p.text) })).sort((a, b) => b.s - a.s);
+  const best = (text, list) => list.map((p) => ({ ...p, s: score(text, p) })).sort((a, b) => b.s - a.s);
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf, span) => {
     text = trFix(text);
@@ -3743,7 +3758,8 @@ function trHelp(box, r) {
     const lastThem = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack);
     const toldYou = [lastThem?.reply, lastThem?.hold, r.greeting, r.hold, ...TR_REPEAT].filter(Boolean);
     const told = Math.max(0, ...toldYou.map((t) => trSim(text, t)));
-    const pressed = H.meHold || (span && H.meUntil && span.to - 300 <= H.meUntil && span.to >= (H.meFrom || 0) - 500);
+    const began = span ? span.from + 600 : 0; // when this sentence started
+    const pressed = H.meHold || (span && H.meUntil && began <= H.meUntil - 850 && span.to >= (H.meFrom || 0) - 500); // started while the button was held
     const voice = trByVoice(snd);
     let sure = false;
     if (pressed || H.meNext) { who = 'me'; H.meNext = false; sure = true; } // the dispatcher pressed the button
@@ -3799,10 +3815,10 @@ function trHelp(box, r) {
     let pvT = 0;
     const preview = (t) => {
       const fixed = trFix(t); let hint = '';
-      if (trWords(fixed).length >= 3 && Date.now() - pvT > 150) {
+      if (trWords(fixed).length >= 2 && Date.now() - pvT > 150) {
         pvT = Date.now();
         const pool = H.party ? them.filter((x) => x.d.party === H.party) : them;
-        const b0 = pool.map((p) => ({ ...p, s: trSim(fixed, p.text) })).sort((a, b) => b.s - a.s)[0];
+        const b0 = pool.map((p) => ({ ...p, s: score(fixed, p) })).sort((a, b) => b.s - a.s)[0];
         const rh = trRuleHits(fixed, r.rules).find((x) => x.say);
         const rep = b0 && b0.s >= 0.3 ? b0.reply : rh?.say;
         if (rep) hint = `<div class="tr-livehint">💬 ${esc(rep)}</div>`;

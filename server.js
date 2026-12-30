@@ -695,6 +695,22 @@ function migrate(state) {
     }
     state.trainerClientMM = true;
   }
+  // clean-up: remove raw saved calls ("please repeat", spam from before the listening fix); restore the "car not at pickup" dialogue
+  if (state.trainer && !state.trainerClean) {
+    const T = state.trainer, RAW = /can you please repeat that|could you say that a little slower/i;
+    T.dialogues = (T.dialogues || []).filter((d) => !(d.fromCall && (d.lines.length > 60 || d.lines.some((l) => RAW.test(l.text)))));
+    for (const d of T.dialogues) while (d.lines.length > 1 && RAW.test(d.lines[d.lines.length - 1].text)) d.lines.pop(); // never end on "repeat that"
+    const lines = [
+      { who: 'them', text: "I'm at the pickup location, but the car is not there. Can you please check with the client?" },
+      { who: 'me', text: 'Yeah, no problem. Please hold on, let me check with the client.' },
+      { who: 'them', text: "Okay, I'll wait here." },
+      { who: 'me', text: "Thanks. I'm calling the client now to confirm the location. I'll call you back in a couple of minutes." },
+    ];
+    const old = T.dialogues.find((x) => x.title === 'Driver cannot find the vehicle' && x.lines.length === 2 && /can't find the vehicle/i.test(x.lines[0].text));
+    if (old) { old.title = 'Car not at the pickup location'; old.situation = 'Driver is at the pickup but the car is not there.'; old.lines = lines; }
+    else if (!T.dialogues.some((x) => x.title === 'Car not at the pickup location')) T.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party: 'driver', title: 'Car not at the pickup location', situation: 'Driver is at the pickup but the car is not there.', by: 'Starter', at: Date.now(), lines });
+    state.trainerClean = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere

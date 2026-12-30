@@ -853,3 +853,5 @@ body.voice-on main { padding-bottom: calc(12rem + env(safe-area-inset-bottom)); 
 .tr-dot { animation: trBlink 1s infinite; } @keyframes trBlink { 50% { opacity: .2; } }
 .tr-livetext.me { background: #dff3ec; }
 .tr-me { user-select: none; -webkit-user-select: none; touch-action: none; min-height: 3.4rem; }
+.tr-me { position: sticky; bottom: calc(4.6rem + env(safe-area-inset-bottom, 0px)); z-index: 5; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+@media (min-width: 900px) { .tr-me { bottom: 1rem; } }
