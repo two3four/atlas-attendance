@@ -638,6 +638,11 @@ function migrate(state) {
     ] });
     state.trainerHold = true;
   }
+  // customers give the drop-off themselves – remove the "where will my car go" starter dialogue
+  if (state.trainer && !state.trainerNoDrop) {
+    state.trainer.dialogues = (state.trainer.dialogues || []).filter((d) => !(d.by === 'Starter' && d.title === 'Customer asks where the car will go'));
+    state.trainerNoDrop = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
