@@ -720,6 +720,34 @@ function migrate(state) {
     ] });
     state.trainerFlatbed = true;
   }
+  // coming back from hold: "Are you there, sir? Thank you for holding."
+  if (state.trainer && !state.trainerBack) {
+    for (const d of state.trainer.dialogues || []) for (const l of d.lines) if (l.who === 'me' && /^thank you for holding/i.test(l.text)) l.text = 'Are you there, sir? ' + l.text;
+    state.trainerBack = true;
+  }
+  // the main ETA is 40 to 50 minutes – use it in every arrival answer
+  if (state.trainer && !state.trainerEta) {
+    const T = state.trainer; T.eta = T.eta || '40 to 50 minutes';
+    const fix = (t) => String(t)
+      .replace(/he's not far,? (–|-)? ?about (\d+|ten|fifteen|twenty) minutes away/gi, 'he will be there in 40 to 50 minutes')
+      .replace(/his ETA is about (\d+|ten|fifteen|twenty) minutes/gi, 'his ETA is 40 to 50 minutes')
+      .replace(/(he's |he is )?about (\d+|ten|fifteen|twenty) minutes (away|out)( from the customer)?/gi, (m0, a) => `${a || ''}about 40 to 50 minutes away`);
+    for (const d of T.dialogues || []) for (const l of d.lines) if (l.who === 'me') l.text = fix(l.text);
+    for (const r0 of T.rules || []) if (r0.say) r0.say = fix(r0.say);
+    T.rules.push({ id: crypto.randomBytes(6).toString('hex'), when: "eta, how long, how much longer, how much time, when will he, when will the driver, when is he coming, when is the driver coming, how far, arrival, is he coming, where is the driver", rule: 'They want the ETA – check with the driver, then give the main ETA: 40 to 50 minutes.', say: 'Please hold on, let me check with the driver.' });
+    state.trainerEta = true;
+  }
+  // coach: take the dispatcher's own sentences from raw (not yet fixed) saved calls
+  if (state.trainer && !state.trainerSaid) {
+    const T = state.trainer; T.said = T.said || {};
+    for (const d of T.dialogues || []) {
+      if (!d.fromCall || (d.editedBy && d.editedBy !== d.by)) continue;
+      const u = (state.users || []).find((x) => x.name === d.by || x.username === d.by); if (!u) continue;
+      const list = T.said[u.username] = T.said[u.username] || [];
+      for (const l of d.lines) if (l.who === 'me' && l.text.split(/\s+/).length >= 3 && !/^(are you there, sir\? )?thank you for holding|^sorry, can you please repeat/i.test(l.text) && !list.some((x) => x.text === l.text)) list.push({ text: l.text, at: d.at || Date.now() });
+    }
+    state.trainerSaid = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3536,7 +3564,8 @@ async function api(req, res, url, body) {
     const T = (db.trainer = db.trainer || { users: ['aliakbar', 'raheel'], scores: {}, dialogues: [] });
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined });
+      const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {} });
     }
     if (p === '/api/trainer' && m === 'POST') {
       const d = { id: crypto.randomBytes(6).toString('hex'), ...cleanDialogue(body), by: me.name || me.username, at: now };
@@ -3545,13 +3574,26 @@ async function api(req, res, url, body) {
     const tm = p.match(/^\/api\/trainer\/([a-f0-9]{12})$/);
     if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); await saveDb(); return send(res, 200, d); }
     if (tm && m === 'DELETE') { T.dialogues = T.dialogues.filter((x) => x.id !== tm[1]); await saveDb(); return send(res, 200, { ok: true }); }
+    if (p === '/api/trainer/said' && m === 'POST') { // what the dispatcher really said on calls (button held) – for the coach
+      T.said = T.said || {}; const list = T.said[me.username] = T.said[me.username] || [];
+      for (const t of (Array.isArray(body.lines) ? body.lines : []).slice(0, 60)) { const text = String(t || '').trim().slice(0, 400); if (text.split(/\s+/).length >= 3 && !list.some((x) => x.text.toLowerCase() === text.toLowerCase())) list.push({ text, at: now }); }
+      if (list.length > 300) list.splice(0, list.length - 300);
+      await saveDb(); return send(res, 200, { ok: true, count: list.length });
+    }
+    if (p === '/api/trainer/drill' && m === 'POST') { // a sentence practised 10 times
+      T.drills = T.drills || {}; const dr = T.drills[me.username] = T.drills[me.username] || {};
+      const key = String(body.text || '').trim().slice(0, 300); if (!key) bad('Missing sentence');
+      dr[key] = { done: Math.max(0, Math.min(10, Number(body.done) || 0)), at: now };
+      if (body.dismiss) dr[key].dismissed = true;
+      await saveDb(); return send(res, 200, { ok: true });
+    }
     if (p === '/api/trainer/score' && m === 'POST') {
       const sc = Math.max(0, Math.min(100, Number(body.score) || 0)), n = Math.max(0, Math.min(60, Number(body.lines) || 0));
       const cur = (T.scores = T.scores || {})[me.username] || { sessions: 0, lines: 0, total: 0 };
       cur.sessions++; cur.lines += n; cur.total += sc * n; cur.avg = cur.lines ? Math.round(cur.total / cur.lines) : 0; cur.last = now;
       T.scores[me.username] = cur; await saveDb(); return send(res, 200, cur);
     }
-    if (p === '/api/trainer/greeting' && m === 'PUT') { T.greeting = String(body.greeting || '').trim().slice(0, 200); if (body.hold !== undefined) T.hold = String(body.hold || '').trim().slice(0, 200); await saveDb(); return send(res, 200, { greeting: T.greeting, hold: T.hold }); }
+    if (p === '/api/trainer/greeting' && m === 'PUT') { T.greeting = String(body.greeting || '').trim().slice(0, 200); if (body.hold !== undefined) T.hold = String(body.hold || '').trim().slice(0, 200); if (body.eta !== undefined) T.eta = String(body.eta || '').trim().slice(0, 60) || '40 to 50 minutes'; await saveDb(); return send(res, 200, { greeting: T.greeting, hold: T.hold }); }
     if (p === '/api/trainer/rules' && m === 'PUT') {
       T.rules = (Array.isArray(body.rules) ? body.rules : []).slice(0, 100).map((x) => ({ id: /^[a-f0-9]{12}$/.test(x.id) ? x.id : crypto.randomBytes(6).toString('hex'), when: String(x.when || '').trim().slice(0, 400), rule: String(x.rule || '').trim().slice(0, 300), say: String(x.say || '').trim().slice(0, 400) })).filter((x) => x.when && (x.rule || x.say));
       await saveDb(); return send(res, 200, { rules: T.rules });
