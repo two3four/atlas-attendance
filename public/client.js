@@ -50,7 +50,7 @@ function toast(msg, err = false) {
   $toast.textContent = msg; $toast.className = 'toast' + (err ? ' err' : '');
   clearTimeout(toast.t); toast.t = setTimeout(() => $toast.classList.add('hidden'), 3200);
 }
-const tz = () => S.settings?.timezone || 'Asia/Karachi';
+const tz = () => 'Asia/Karachi'; // always Pakistan time, whatever the phone/computer is set to
 const now = () => Date.now() + S.clockOffset;
 /** WhatsApp link that opens NORMAL WhatsApp (not Business) on Android; other phones use wa.me. */
 function waLink(digits, text) {
@@ -114,7 +114,7 @@ function workBlock(work, title) {
       ${progress(w.done, w.target)}</div>`).join('');
 }
 const pill = (status, label) => `<span class="pill ${esc(status)}">${esc(label)}</span>`;
-function curMonth() { return S.curMonth || (S.today ? S.today.slice(0, 7) : new Date().toISOString().slice(0, 7)); }
+function curMonth() { return S.curMonth || (S.today ? S.today.slice(0, 7) : new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(now()).slice(0, 7)); }
 /* Work months start on a fresh Monday (from Jan 2027): charts use the month's own list of dates from the server. */
 const chartDays = (d) => (d.dates && d.dates.length ? d.dates.length : daysInMonthStr(d.month));
 const chartDay = (d, date) => (d.dates && d.dates.length ? d.dates.indexOf(date) + 1 : Number(date.slice(8)));
@@ -2885,7 +2885,7 @@ async function appendTeamBoard(v, where = 'beforeend') {
 }
 function achievementsCardHTML(r) {
   const mine = new Map((r.me?.badges || []).map((b) => [b.id, b]));
-  const when = (at) => (at.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' }).format(new Date(at + '-15')) : fmtDate(at, { day: 'numeric', month: 'short' }));
+  const when = (at) => (at.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(at + '-15T12:00:00Z')) : fmtDate(at, { day: 'numeric', month: 'short' }));
   return `<div class="card"><h2>🏅 My achievements</h2>
     ${r.me ? `<div class="ach-chips" style="margin-bottom:.6rem"><span class="ach-chip hot">🔥 ${r.me.streak} now · best ${r.me.bestStreak}</span>${r.me.bestOntime ? `<span class="ach-chip">🕘 best ${r.me.bestOntime} on time</span>` : ''}${r.me.bestDay ? `<span class="ach-chip">🏆 best day ${num(r.me.bestDay)}</span>` : ''}</div>` : ''}
     <div class="ach-grid">${r.catalog.map((b) => { const e = mine.get(b.id); return `<div class="ach ${e ? 'on' : 'off'}"><div class="ach-ico">${b.icon}</div><b>${esc(b.name)}</b><div class="small muted">${e ? `Earned ${esc(when(e.at))}` : esc(b.how)}</div></div>`; }).join('')}</div></div>`;
@@ -2943,7 +2943,7 @@ const dayKey = (ts) => new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).form
 function dayLabel(ts) {
   const k = dayKey(ts), today = dayKey(Date.now() + S.clockOffset), yest = dayKey(Date.now() + S.clockOffset - 86400000);
   if (k === today) return 'Today'; if (k === yest) return 'Yesterday';
-  const diff = (Date.now() - ts) / 86400000;
+  const diff = (now() - ts) / 86400000;
   return new Intl.DateTimeFormat('en-GB', diff < 6 ? { timeZone: tz(), weekday: 'long' } : { timeZone: tz(), day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(ts));
 }
 /** chat list time: 3:20 PM today, "Yesterday", weekday, or date */
@@ -3356,7 +3356,7 @@ async function adminSettings(v) {
     <div class="card"><h2>Attendance rules</h2>
       <form id="setForm"><div class="fields">
         <div class="full"><label>Company name</label><input name="companyName" value="${esc(s.companyName)}"></div>
-        <div><label>Time zone</label><input name="timezone" value="${esc(s.timezone)}"></div>
+        <div><label>Time zone</label><input value="Pakistan (Asia/Karachi)" disabled></div>
         <div><label>Counting starts from</label><input type="date" name="startDate" value="${esc(s.startDate)}"></div>
         <div><label>Paid leaves / month</label><input type="number" min="0" name="paidLeavesPerMonth" value="${s.paidLeavesPerMonth}" inputmode="numeric"></div>
         <div><label>Lates allowed before the 1-hour cut</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
@@ -3486,7 +3486,7 @@ async function slipCard(el, r) {
         <table><tr><td>Deductions</td><td style="text-align:right">− ${money(c2.cut)}</td></tr>
         <tr><td>Bonus${bonusNote ? ' – ' + esc(bonusNote) : ''}</td><td style="text-align:right">+ ${money(Number(bonus) || 0)}</td></tr>
         <tr class="tot"><td>Total salary</td><td style="text-align:right">${money(c2.net)}</td></tr></table>
-        ${note ? `<p class="muted">${esc(note)}</p>` : ''}<p class="muted">Made ${esc(new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }))}</p>
+        ${note ? `<p class="muted">${esc(note)}</p>` : ''}<p class="muted">Made ${esc(new Date(now()).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: tz() }))}</p>
         <script>setTimeout(()=>print(),300)<\/script></body></html>`);
       w.document.close();
     };

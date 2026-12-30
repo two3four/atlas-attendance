@@ -504,6 +504,8 @@ function migrate(state) {
     }
     state.aliAnyTime = true;
   }
+  // always Pakistan time
+  if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
   if (!state.officeGeo2026) {
     state.settings.office = state.settings.office || { lat: 32.5675654, lng: 72.1512163, radiusFt: 500 };
@@ -4783,10 +4785,7 @@ async function api(req, res, url, body) {
     if (p === '/api/admin/settings' && m === 'PUT') {
       const s = db.settings;
       if (body.companyName !== undefined) s.companyName = String(body.companyName).trim() || s.companyName;
-      if (body.timezone !== undefined) {
-        try { new Intl.DateTimeFormat('en-US', { timeZone: body.timezone }); } catch { bad('Unknown time zone'); }
-        s.timezone = body.timezone;
-      }
+      s.timezone = 'Asia/Karachi'; // the app always runs on Pakistan time
       if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
       if (body.hourlyReminder !== undefined) s.hourlyReminder = !!body.hourlyReminder;
       if (body.office !== undefined) {

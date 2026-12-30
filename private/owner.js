@@ -342,7 +342,7 @@ async function shoutoutsCard(box, { onlyPending = false } = {}) {
   box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await send(find(b.dataset.soskip), 'skip'); shoutoutsCard(box, { onlyPending }); }));
 }
 /* ---------- loans given (owner): who owes him, approx or exact, daily reminder ---------- */
-const monthTxt = (w) => (!w ? '' : w.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' }).format(new Date(w + '-15')) : fmtDate(w, { day: 'numeric', month: 'short', year: 'numeric' }));
+const monthTxt = (w) => (!w ? '' : w.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(w + '-15T12:00:00Z')) : fmtDate(w, { day: 'numeric', month: 'short', year: 'numeric' }));
 async function loansView(box) {
   const r = await api('/api/owner/loans');
   const today = dayKey(Date.now() + (S.clockOffset || 0));
@@ -615,8 +615,8 @@ function bindDaySlider(box, r, apply) {
   const today = r.daysSoFar, dim = r.daysInMonth;
   const paint = () => {
     const d = Number(sl.value); S.vbDay = d; S.vbDayMonth = r.month;
-    const date = new Date(`${r.month}-${String(d).padStart(2, '0')}T12:00:00`);
-    box.querySelector('[data-sldate]').textContent = `📅 ${date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} – day ${d} of ${dim}`;
+    const date = new Date(`${r.month}-${String(d).padStart(2, '0')}T12:00:00Z`);
+    box.querySelector('[data-sldate]').textContent = `📅 ${date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })} – day ${d} of ${dim}`;
     box.querySelector('[data-slnote]').innerHTML = d === today ? 'Today – real numbers so far.' : d > today ? `<b>Prediction</b> for ${d - today} day${d - today === 1 ? '' : 's'} ahead at the current pace (work available limits included).` : '<b>Estimate</b> for an earlier day at the average pace.';
     box.querySelector('[data-sltoday]').hidden = d === today;
     sl.style.setProperty('--fill', `${((d - 1) / (dim - 1)) * 100}%`);
