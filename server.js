@@ -3597,7 +3597,13 @@ async function api(req, res, url, body) {
     if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); await saveDb(); return send(res, 200, d); }
     if (tm && m === 'DELETE') { T.dialogues = T.dialogues.filter((x) => x.id !== tm[1]); await saveDb(); return send(res, 200, { ok: true }); }
     if (p === '/api/trainer/said' && m === 'POST') { // what the dispatcher really said on calls (button held) – for the coach
-      T.said = T.said || {}; const list = T.said[me.username] = T.said[me.username] || [];
+      T.said = T.said || {};
+      if (Array.isArray(body.remove)) { // take lines out of the coach (own lines; the owner can remove anyone's)
+        const rm = new Set(body.remove.map((x) => String(x).toLowerCase()));
+        for (const [un, xs] of Object.entries(T.said)) if (me.role === 'owner' || un === me.username) T.said[un] = xs.filter((x) => !rm.has(x.text.toLowerCase()));
+        await saveDb(); return send(res, 200, { ok: true });
+      }
+      const list = T.said[me.username] = T.said[me.username] || [];
       for (const t of (Array.isArray(body.lines) ? body.lines : []).slice(0, 60)) { const text = String(t || '').trim().slice(0, 400); if (text.split(/\s+/).length >= 3 && !list.some((x) => x.text.toLowerCase() === text.toLowerCase())) list.push({ text, at: now }); }
       if (list.length > 300) list.splice(0, list.length - 300);
       await saveDb(); return send(res, 200, { ok: true, count: list.length });

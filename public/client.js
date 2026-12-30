@@ -3587,7 +3587,7 @@ TR_FIX.push(
   [/\b(two|too|total|toe)\s+(the|my|your|his)\s+(car|vehicle|truck)\b/gi, 'tow $2 $3'], [/\btotaling\b/gi, 'towing'], [/\bflat bed\b/gi, 'flatbed'], [/\bwinch out\b/gi, 'winch-out'],
   [/\b(cheruki|cherokie|cherokey|chair oki)\b/gi, 'Cherokee'], [/\b(camery|camri)\b/gi, 'Camry'], [/\b(corola|carolla)\b/gi, 'Corolla'], [/\b(sylvia|silverado)\b/gi, 'Silverado'], [/\b(ultima|altimo)\b/gi, 'Altima'],
   [/\b(checking|check|what's|whats|what is|for|on) (on |for )?the (80|eighty|eta|e t a|8 a|a t a)\b/gi, '$1 $2the ETA'], [/\bthe 80 for\b/gi, 'the ETA for'],
-  [/\b(wind turned|wind|when|win) (dolly|dollies|dolley)\b/gi, 'dollies'], [/\b(dolly|dolley|dollys)\b/gi, 'dollies'], [/\ba dollies\b/gi, 'dollies'], [/\bjerocky|jerokee|cherokey\b/gi, 'Cherokee'], [/\bwench\b/gi, 'winch'],
+  [/\b(wind turned|wind|when|win) (dolly|dollies|dolley)\b/gi, 'dollies'], [/\b(dolly|dolley|dollys)\b/gi, 'dollies'], [/\ba dollies\b/gi, 'dollies'], [/\b(jerocky|jerokee|cherokey|charon ki|charonki|cheroki|chair okie|sharon key)\b/gi, 'Cherokee'], [/\bwench\b/gi, 'winch'],
   [/\bheading (to word|towards|to wards|to ward)\b/gi, 'heading towards'], [/\broadside assistant\b/gi, 'roadside assistance'],
   [/\b(tonial|colonial|clonial|colonel|kolonial|cologne)\s+(twin|town|toeing|towing|toying|tolling|tooling|toning)\b/gi, 'Colonial Towing'], [/\b(acord|a chord)\b/gi, 'Accord'], [/\b(civics?)\b/gi, 'Civic'], [/\bjeep\b/gi, 'Jeep'], [/\bpolice report\b/gi, 'police report'], [/\bmotor club\b/gi, 'motor club']);
 const trFix = (t) => TR_FIX.reduce((x, [re, to]) => x.replace(re, to), String(t || '').trim());
@@ -3699,12 +3699,12 @@ function trCoach(box, r) {
       <div class="tr-better">✅ Better: <b>${esc(x.better)}</b> <button class="sm ghost" data-say="${esc(x.better)}">🔊</button></div>
       ${x.tips.map((t) => `<div class="small">• ${esc(t)}</div>`).join('')}
       ${x.model ? `<div class="small muted">Even better (from your dialogues): “${esc(x.model)}”</div>` : ''}
-      <div class="row" style="gap:.4rem;margin-top:.4rem"><button class="sm" data-drill="${i}">🔁 Practice 10 times ${x.done ? `(${x.done}/10)` : ''}</button>${x.done >= 10 ? '<span class="pill ok">✓ learned</span>' : ''}<button class="sm ghost" data-dis="${i}">Hide</button></div>
+      <div class="row" style="gap:.4rem;margin-top:.4rem"><button class="sm" data-drill="${i}">🔁 Practice 10 times ${x.done ? `(${x.done}/10)` : ''}</button>${x.done >= 10 ? '<span class="pill ok">✓ learned</span>' : ''}<button class="sm ghost" data-dis="${i}">🗑 Remove</button></div>
     </div>`).join('') : '<p class="muted">No mistakes found yet. 🎉 Do real calls with the 🧑 button held while you talk – your sentences show up here.</p>'}
     <h3>Practise any sentence</h3><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="trOwn" placeholder="Type a sentence to practise 10 times"><button class="secondary" id="trOwnGo">🔁 Start</button></div></div>`;
   box.querySelectorAll('[data-say]').forEach((b) => b.onclick = () => trSpeak(b.dataset.say));
   box.querySelectorAll('[data-drill]').forEach((b) => b.onclick = () => trDrill(items[+b.dataset.drill].better, items[+b.dataset.drill].done, () => trainerView(document.getElementById('view'))));
-  box.querySelectorAll('[data-dis]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/trainer/drill', { method: 'POST', body: { text: items[+b.dataset.dis].better, done: items[+b.dataset.dis].done, dismiss: true } }); trainerView(document.getElementById('view')); }));
+  box.querySelectorAll('[data-dis]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/trainer/said', { method: 'POST', body: { remove: [items[+b.dataset.dis].text] } }); trainerView(document.getElementById('view')); }));
   box.querySelector('#trOwnGo').onclick = () => { const t = box.querySelector('#trOwn').value.trim(); if (t) trDrill(trGrammar(t).fixed, 0, () => trainerView(document.getElementById('view'))); };
 }
 /** say one sentence 10 times: the app says it, you repeat, each good try counts */
@@ -3874,7 +3874,7 @@ function trHelp(box, r) {
     if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) H.log.pop(); // same sentence, now longer
     const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
     let bt = best(text, inParty(them)); const all = best(text, them);
-    if (!bt[0] || (all[0] && all[0].s > bt[0].s + 0.25)) bt = all; // much better match elsewhere – use it
+    if (H.party !== 'driver' && (!bt[0] || (all[0] && all[0].s > bt[0].s + 0.25))) bt = all; // much better match elsewhere – use it (never for drivers: customer answers don't fit them)
     const bm = best(text, mine);
     const t0 = bt[0], m0 = bm[0];
     let who = 'them';
@@ -3903,10 +3903,11 @@ function trHelp(box, r) {
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
     const ETA = r.eta || '40 to 50 minutes';
-    if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
+    if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; row.off = true; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
     else if (who === 'them' && TR_SAYQ.test(text)) { row.reply = `No sir, I said forty – four zero. ${ETA.charAt(0).toUpperCase() + ETA.slice(1)}.`; row.noHold = true; delete row.unclear; row.match = null; } // "did you say 14?"
     else if (who === 'them' && TR_ETAQ.test(text)) { row.eta = true; if (!row.match || row.match.s < 0.5 || !/minutes|check with the driver|hold on/i.test(row.reply || '')) { row.reply = 'Please hold on, let me check with the driver.'; delete row.unclear; } }
-    if (row.reply && /\byes,? i have one\b|it'?s a tow from/i.test(row.reply)) { row.reply = 'Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.'; } // never invent a job
+    if (row.reply && H.log.some((x) => x.off) && /no ticket|send (it|you)|i have one|tow from/i.test(row.reply)) { row.reply = 'Alright, thank you. Please update me when you drop the car.'; row.alts = []; } // he is finishing – no more ticket talk
+    else if (row.reply && /\byes,? i have one\b|it'?s a tow from/i.test(row.reply)) { row.reply = 'Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.'; } // never invent a job
     const party = H.party || row.match?.d.party;
     const askedMM = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && ((x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || TR_CARS.test(x.text))));
     const givesCar = (row.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || (party !== 'driver' && TR_CARS.test(text));
