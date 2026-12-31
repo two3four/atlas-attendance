@@ -821,6 +821,33 @@ function migrate(state) {
       "Yes, there is a ticket available. I'm going to assign it to you right away.", 'Not right now, but if anything comes up, I will send it to you right away.');
     state.trainerMulti = true;
   }
+  // pickup address change: ask the new address, repeat it to confirm, then hold
+  if (state.trainer && !state.trainerAddr) {
+    const T = state.trainer, id = () => crypto.randomBytes(6).toString('hex'), G = T.greeting || 'Hi, this is Colonial Towing, how can I help you?';
+    T.dialogues.push(
+      { id: id(), party: 'client', title: 'Customer changes the pickup address', situation: 'Ask the new address, repeat it back to confirm, then hold and update the driver.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'me', text: G },
+        { who: 'them', text: 'Hi, I need to change my pickup address.' },
+        { who: 'me', text: 'Sure. Can you please tell me the make and model of the vehicle?' },
+        { who: 'them', text: "It's a gray Honda Accord." },
+        { who: 'me', text: 'Thank you. What is the new pickup address?' },
+        { who: 'them', text: "It's 1320 Wall Street, Maryland 20783." },
+        { who: 'me', text: 'Just to confirm, the new pickup address is 1320 Wall Street, Maryland 20783, correct?' },
+        { who: 'them', text: "Yes, that's correct." },
+        { who: 'me', text: 'Okay, thank you. Please hold on, let me update it and let the driver know.' },
+        { who: 'them', text: 'Okay.' },
+        { who: 'me', text: "Are you there, sir? Thank you for holding. I've updated the address, and the driver knows. He will be there in 40 to 50 minutes." } ] },
+      { id: id(), party: 'driver', title: 'Driver: the client wants to change the pickup address', situation: 'Driver says the client is changing the address – ask it, repeat it, then confirm with the client.', by: 'Starter', at: Date.now(), lines: [
+        { who: 'them', text: 'The client is trying to change the pickup address.' },
+        { who: 'me', text: 'Okay. What is the new pickup address?' },
+        { who: 'them', text: 'He said 1840 Main Road, behind the plaza.' },
+        { who: 'me', text: 'Just to confirm, the new pickup address is 1840 Main Road, behind the plaza, correct?' },
+        { who: 'them', text: 'Yes.' },
+        { who: 'me', text: "Okay, please hold on, let me confirm it with the client. I'll call you right back." } ] },
+    );
+    T.rules.push({ id: id(), when: 'change the address, change the pickup, new address, different address, wrong address, new location, moved the car', rule: 'Address change – ask the new address, repeat it back to confirm, then put them on hold and update it.', say: 'Sure. What is the new pickup address?' });
+    state.trainerAddr = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere

@@ -3588,6 +3588,7 @@ TR_FIX.push(
   [/\b(cheruki|cherokie|cherokey|chair oki)\b/gi, 'Cherokee'], [/\b(camery|camri)\b/gi, 'Camry'], [/\b(corola|carolla)\b/gi, 'Corolla'], [/\b(sylvia|silverado)\b/gi, 'Silverado'], [/\b(ultima|altimo)\b/gi, 'Altima'],
   [/\b(checking|check|what's|whats|what is|for|on) (on |for )?the (80|eighty|eta|e t a|8 a|a t a)\b/gi, '$1 $2the ETA'], [/\bthe 80 for\b/gi, 'the ETA for'],
   [/\b(just|one|wait|give me) (a )?(ameen|amin|amine|amen|a mean|a min|admin|mint|minnit)\b/gi, (m, w) => (/^one$/i.test(w) ? 'one minute' : w + ' a minute')], [/\b(ameen|amin|amen)\b(?=\W*$)/gi, 'a minute'],
+  [/\bare you (here|hear|dare|there) (search|serge|surge|sir|sur)\b/gi, 'are you there, sir'],
   [/\b(bo|know) (car|vehicle)\b(?! (is|was))/gi, 'no $2'],
   [/\bplease (for download|hold down|old on|hold own|whole don|fold on)\b/gi, 'please hold on'], [/\b(14|40) ?(50)\b/g, '40 to 50'], [/\b40 (to )?50\b/g, '40 to 50'], [/\bi say 1440\b/gi, 'I said 40'],
   [/\b(wind turned|wind|when|win) (dolly|dollies|dolley)\b/gi, 'dollies'], [/\b(dolly|dolley|dollys)\b/gi, 'dollies'], [/\ba dollies\b/gi, 'dollies'], [/\b(jerocky|jerokee|cherokey|charon ki|charonki|cheroki|chair okie|sharon key)\b/gi, 'Cherokee'], [/\bwench\b/gi, 'winch'],
@@ -3698,7 +3699,7 @@ function trRefine(t) {
   x = trGrammar(x).fixed;
   const C = [[/\bi\b/g, 'I'], [/\bim\b/gi, "I'm"], [/\bive\b/gi, "I've"], [/\bill\b(?= (send|call|check|update|let|ask|give|tell|keep|be))/gi, "I'll"], [/\bdont\b/gi, "don't"], [/\bcant\b/gi, "can't"], [/\bwont\b/gi, "won't"], [/\bdidnt\b/gi, "didn't"], [/\bdoesnt\b/gi, "doesn't"], [/\bisnt\b/gi, "isn't"], [/\bhes\b/gi, "he's"], [/\bthats\b/gi, "that's"], [/\bwhats\b/gi, "what's"], [/\btheres\b/gi, "there's"], [/\byoure\b/gi, "you're"], [/\bok\b/gi, 'okay'], [/\bpls\b|\bplz\b/gi, 'please']];
   for (const [re, to] of C) x = x.replace(re, to);
-  x = x.replace(/^(okay|alright|all right|sure|yes|yeah|no problem|no sir|no ma'am|sorry|thank you|thanks|hi|hello)\b(?![,.!?])\s+(?=\w)/i, '$1, ');
+  x = x.replace(/^(okay|alright|all right|sure|yes|yeah|no problem|no sir|no ma'am|sorry|thank you|thanks|hi|hello)\b(?![,.!?])\s+(?!(about|for|to|that|so|very|much|again)\b)(?=\w)/i, '$1, ');
   x = x.replace(/\b(great|okay|alright)\s+(thanks|thank you)\b/gi, '$1, $2').replace(/\b(the driver|driver)(?:'s)? (number|phone number|phone)\b/gi, "the driver's $2").replace(/\bthe the\b/gi, 'the');
   x = x.replace(/\b(know|driver|now|minutes|sir|ma'am|right away|today|ticket)\s+(I|he|she|we|they|the driver)\s+(will|'ll|am|is|just|can|should)\b/g, '$1, $2 $3'); // join two sentences with a comma
   x = x.replace(/([a-z])\s+(but|so that)\s/gi, '$1, $2 '); // "Alright I just…" → "Alright, I just…"
@@ -4199,10 +4200,11 @@ function trHelp(box, r) {
   const handle = (text, conf, span) => {
     text = trFix(text);
     const snd = span ? TR_VOICE.measure(span.from, span.to) : null;
-    if (trWords(text).length < 2 && !/^\d/.test(text)) return; // a single word – wait for more
+    if (trWords(text).length < 2 && !/^\d/.test(text) && !(H.addrStep === 'confirm' && /^(yes|yeah|yep|correct|right|no|nope)\W*$/i.test(text.trim()))) return; // a single word – wait for more
     { const w = trWords(text), ur = w.filter((x) => /^(yaar|yar|abhi|thodi|thoda|kya|hai|hain|nahi|nahin|acha|achha|theek|thik|bhai|haan|han|kar|karo|raha|rahi|wala|wali|kam|hamen|humein|mein|aur|ye|yeh|wo|woh|jaldi|chalo|bas|ji|kahan|kidhar|batao|dekho|suno)$/.test(x)).length; if (ur >= 2 || (w.length <= 4 && ur >= 1 && ur / w.length >= 0.5)) return; } // Urdu side-talk – not part of the call
     const prev = H.log[H.log.length - 1];
     if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) H.log.pop(); // same sentence, now longer
+    else if (prev && prev.who === 'them' && prev.partial && !span?.held && now() - prev.at < 9000) { H.log.pop(); text = prev.text + ' ' + text; } /* the phone cut the sentence – join the two parts */
     const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
     let bt = best(text, inParty(them)); const all = best(text, them);
     if (H.party !== 'driver' && (!bt[0] || (all[0] && all[0].s > bt[0].s + 0.25))) bt = all; // much better match elsewhere – use it (never for drivers: customer answers don't fit them)
@@ -4230,7 +4232,7 @@ function trHelp(box, r) {
       H.log.push(row); if (H.log.length > 200) H.log.shift(); return paint();
     }
     if (who === 'them') row.rules = trRuleHits(text, r.rules).filter((q) => H.party !== 'driver' || !/gave the vehicle|stay calm|make and model|they want the eta|never answer right away|driver's phone number/i.test(q.rule || '')); // customer rules don't apply to drivers
-    const ack = who === 'them' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
+    const ack = who === 'them' && H.addrStep !== 'confirm' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
       const asked = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && (x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || ''))));
@@ -4240,8 +4242,19 @@ function trHelp(box, r) {
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
     }
     const ETA = r.eta || '40 to 50 minutes';
-    const confirms = who === 'them' && H.log.some((x) => x.who === 'me') && (/(hasn'?t|has not|not) been cancel|\b(ok|okay|alright|got it|perfect|thanks?|thank you)\W*$/i.test(text)) && !/\?\s*$/.test(text) && trWords(text).length <= 16;
-    if (confirms && H.party !== 'driver') { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.rules = []; row.noHold = true; row.alts = []; delete row.unclear; } // they confirm what you said – close nicely
+    // 📍 pickup address change: ask the new address → repeat it to confirm → hold
+    if (who === 'them' && H.addrStep === 'confirm' && /\b(yes|yeah|yep|correct|right|that'?s it|exactly)\b/i.test(text) && !/\b(no|not|wrong)\b/i.test(text)) { row.addr = true; row.reply = H.party === 'driver' ? 'Okay, please hold on, let me confirm it with the client.' : "Okay, thank you. Please hold on, let me update it and let the driver know."; H.addrStep = null; }
+    else if (who === 'them' && H.addrStep === 'confirm' && /\b(no|not|wrong)\b/i.test(text)) { row.addr = true; row.reply = "Sorry about that. Can you please tell me the new address again?"; H.addrStep = 'ask'; }
+    else if (who === 'them' && H.addrStep === 'ask' && (/\d/.test(text) || /\b(street|st|road|rd|avenue|ave|drive|dr|lane|ln|blvd|boulevard|highway|hwy|exit|parking|plaza|mall|maryland|virginia|texas|suite|apartment|apt|behind|next to|in front of|near|corner)\b/i.test(text))) {
+      let a = text; for (let k = 0; k < 4; k++) a = a.replace(/^(yeah|yes|ok(ay)?|so|sure|it'?s|it is|he said|she said|they said|the client said|the (new )?address is|the new one is|change it to|i want it (to be )?|please|um|uh)[,\s]+/i, '');
+      a = a.replace(/^.*\b(change it to|new address is|address is|it'?s now at|now at)\s+/i, '').replace(/\b(\d{2}) (\d{2})\b/g, '$1$2');
+      row.addr = true; H.addrStep = 'confirm'; H.addr = a; row.reply = `Just to confirm, the new pickup address is ${a}, correct?`; }
+    else if (who === 'them' && !H.addrStep && !(H.party !== 'client' && /\bwrong (address|location)\b/i.test(text) && !/\b(client|customer|owner|change)\b/i.test(text)) && /\b(chang(e|ing)|updat(e|ing)|new|different|wrong|another)\b.{0,30}\b(pick ?-?up|pickup|address|location)\b|\b(car|vehicle) (is|was) (moved|now at)|\bmoved the (car|vehicle)\b/i.test(text) && !/\bdrop/i.test(text)) {
+      row.addr = true; H.addrStep = 'ask'; row.reply = H.party === 'driver' ? 'Okay. What is the new pickup address?' : 'Sure. What is the new pickup address?'; }
+    if (row.addr) { delete row.unclear; row.rules = []; row.alts = []; row.match = null; if (H.addrStep !== 'ask' || !row.reply.startsWith('Sure.')) row.noHold = true; }
+    const confirms = who === 'them' && !row.addr && H.log.some((x) => x.who === 'me') && (/(hasn'?t|has not|not) been cancel|\b(ok|okay|alright|got it|perfect|thanks?|thank you)\W*$/i.test(text)) && !/\?\s*$/.test(text) && trWords(text).length <= 16;
+    if (row.addr) { /* address change – handled above */ }
+    else if (confirms && H.party !== 'driver') { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.rules = []; row.noHold = true; row.alts = []; delete row.unclear; } // they confirm what you said – close nicely
     else if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; row.off = true; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
     else if (who === 'them' && TR_NOCAR.test(text) && !/car is here|car is there/i.test(text)) { row.reply = 'Yeah, no problem. Please hold on, let me check with the client.'; row.alts = [{ reply: "Can you please send me a picture of the location? I'll call the client now to confirm where the car is." }]; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; row.nocar = true; } // the car is not at the pickup
     else if (who === 'them' && H.party !== 'client' && /\b(dropped|delivered|dropped off|drop(ped)? (it|the car|the vehicle) (off|at)|just drop|car is (at|in) the (shop|dealer|yard))\b/i.test(text) && !/\b(where|which|can i|should i)\b/i.test(text)) { row.reply = "Perfect, thank you. Please upload the drop-off pictures, and I'll close the ticket."; row.alts = []; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // the driver delivered the car
@@ -4257,8 +4270,9 @@ function trHelp(box, r) {
     else if (row.reply && /\byes,? i have one\b|it'?s a tow from/i.test(row.reply)) { row.reply = 'Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.'; } // never invent a job
     const party = H.party || row.match?.d.party;
     const askedMM = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && ((x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || TR_CARS.test(x.text))));
-    const givesCar = (row.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || (party !== 'driver' && TR_CARS.test(text));
-    if (givesCar && party !== 'driver' && (!row.reply || row.unclear || !/hold on|let me check/i.test(row.reply))) { row.reply = 'Thank you. Please hold on, let me check.'; delete row.unclear; delete row.hold; } // they described the car → check the dashboard
+    const givesCar = !row.addr && ((row.rules || []).some((q) => /gave the vehicle/i.test(q.rule || '')) || (party !== 'driver' && TR_CARS.test(text.replace(/\bpick ?-?up (address|location)\b/gi, ''))));
+    if (givesCar && H.addrStep === 'ask') { row.reply = 'Thank you. What is the new pickup address?'; row.noHold = true; row.alts = []; } /* in the middle of an address change */
+    if (givesCar && party !== 'driver' && H.addrStep !== 'ask' && (!row.reply || row.unclear || !/hold on|let me check/i.test(row.reply))) { row.reply = 'Thank you. Please hold on, let me check.'; delete row.unclear; delete row.hold; } // they described the car → check the dashboard
     if (!row.noHold && askedMM && row.reply && /make and model/i.test(row.reply)) { row.reply = row.match?.later || null; row.hold = null; }
     if (askedMM && !row.reply && who === 'them' && /\b(ok|okay|alright|thank|thanks|fine|great)\b/i.test(text)) { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.noHold = true; delete row.unclear; } // they confirm – close nicely
     if (row.noHold) { /* a quick answer – no hold */ }
@@ -4272,12 +4286,16 @@ function trHelp(box, r) {
       row.reply = R; row.alts = opts.map(trRefine).filter((t) => !seen2.has(t.toLowerCase()) && seen2.add(t.toLowerCase())).slice(0, 3).map((t) => ({ reply: t })); // every suggestion is cleaned up first
     }
     if (row.hold) row.hold = trRefine(trPref(r, row.hold));
+    const dangling = /\b(to|the|a|an|my|i|so|and|but|of|for|with|your|like|want|would|just|if|when|because|um|uh)\W*$/i.test(text);
+    if (who === 'them' && !row.addr && !row.noHold && dangling && row.match && row.match.s < 0.5 && !row.cancel) { delete row.reply; row.alts = []; row.unclear = true; row.hold = null; } /* a weak guess on half a sentence – don't show it */
+    if (who === 'them' && row.unclear && !row.reply && (trWords(text).length <= 5 || dangling)) { row.partial = true; delete row.unclear; } /* half a sentence – wait for the rest, keep the last good hint */
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
   };
   const paint = () => {
     const last = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack);
-    const hintRow = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack && (x.reply || x.unclear)); // the last thing we know how to answer
+    let hintRow = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack && (x.reply || x.unclear)); // the last thing we know how to answer
+    if (hintRow?.unclear) { const lastMe = H.log.map((x) => x.who).lastIndexOf('me'), good = [...H.log].reverse().find((x) => x.who === 'them' && x.reply && H.log.indexOf(x) > lastMe); if (good) hintRow = good; } /* don't wipe a good suggestion for a line we didn't understand */
     const greetFirst = r.greeting && H.party && H.party !== 'driver' && !H.log.some((x) => x.who === 'me');
     const trEta = (t) => (r.eta && r.eta !== '40 to 50 minutes' ? String(t || '').replace(/40 to 50 minutes/g, r.eta) : t);
     let hint = hintRow ? (hintRow.unclear
@@ -4360,7 +4378,7 @@ function trHelp(box, r) {
       openModal(`<h2>📞 Who is this call from?</h2><div class="tr-who">${Object.entries(TR_PARTY).map(([k, l]) => `<button type="button" class="tr-who-btn" data-who="${k}">${l}</button>`).join('')}</div>
         <button type="button" class="ghost" id="cx" style="margin-top:.6rem">Cancel</button>`, (m) => {
         m.querySelector('#cx').onclick = closeModal;
-        m.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { closeModal(); H.log = []; H.savedId = null; H.savedLen = 0; H.party = b.dataset.who; H.fixed = true; begin(); });
+        m.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { closeModal(); H.log = []; H.addrStep = null; H.savedId = null; H.savedLen = 0; H.party = b.dataset.who; H.fixed = true; begin(); });
       });
     };
     const me = box.querySelector('#trMe');
@@ -4378,7 +4396,7 @@ function trHelp(box, r) {
       x.who = x.who === 'me' ? 'them' : 'me'; trLearn(x.who, x.snd); delete x.reply; delete x.hold; delete x.unclear; delete x.match; H.savedLen = -1; paint(); if (H.savedId && !TR_STOPFN) autoSave(); });
     const q = box.querySelector('#trQ'); const go = () => { if (q.value.trim()) { handle(q.value.trim(), null); } };
     q.onkeydown = (e) => { if (e.key === 'Enter') go(); }; box.querySelector('#trQgo').onclick = go;
-    box.querySelector('#trClear')?.addEventListener('click', () => { trStop(); H.log = []; H.party = null; H.fixed = false; H.savedId = null; H.savedLen = 0; paint(); });
+    box.querySelector('#trClear')?.addEventListener('click', () => { trStop(); H.log = []; H.addrStep = null; H.party = null; H.fixed = false; H.savedId = null; H.savedLen = 0; paint(); });
     box.querySelector('#trSave')?.addEventListener('click', async () => { trStop(); await autoSave(); const d = H.savedId && (await api('/api/trainer')).dialogues.find((x) => x.id === H.savedId); if (d) return trEdit(d); trEdit({ title: 'Call ' + new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), party: H.party || 'driver', situation: '', lines: H.log.map((x) => ({ who: x.who, text: x.text })).concat([]) }, true); });
   };
   paint();
