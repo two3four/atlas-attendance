@@ -862,6 +862,8 @@ function migrate(state) {
     T.accept = {};
     state.trainerClean2 = true;
   }
+  // Markups from January 2027: 150 markups for EACH person, no hidden goal; the bonus is for every markup above 150
+  if (!state.markupsPerPerson150) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 150 }; state.markupsPerPerson150 = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1456,7 +1458,13 @@ function autoMonthlyShare(pid) {
   }
   return auto ? ceilUp(Math.max(0, p.teamMonthlyTarget - custom) / auto) : 0;
 }
+/** From a set month a project can switch to a fixed target for EACH person (no team split, no hidden goal). */
+const perPersonOn = (pr, month) => !!(pr?.perPerson?.from && month >= pr.perPerson.from);
+const teamMonthlyFor = (pr, month) => (perPersonOn(pr, month) ? null : pr?.teamMonthlyTarget ?? null);
+const stretchFor = (pr, month) => (perPersonOn(pr, month) ? null : pr?.stretchMonthlyTarget || null);
 function monthlyTargetFor(u, a, month) {
+  const pr0 = projectById(a.projectId);
+  if (perPersonOn(pr0, month)) return a.personTarget ?? pr0.perPerson.target; /* e.g. Markups from January 2027: 150 each */
   if (a.monthlyTarget != null) return a.monthlyTarget;
   const share = autoMonthlyShare(a.projectId);
   if (share != null) return share;
@@ -2170,7 +2178,7 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
   const adminMonth = adminMonthDone(pr.id, month);
   const monthDone = Math.round((people.reduce((x, p2) => x + p2.done, 0) + (pr.includeAdmin ? adminMonth : 0)) * 100) / 100;
   let stretch = null;
-  if (showStretch && pr.stretchMonthlyTarget) {
+  if (showStretch && stretchFor(pr, month)) {
     // team per-day pace still needed to reach the hidden goal (working days left, from today)
     let daysLeft = 0;
     if (month === monthOf(today)) {
@@ -2179,8 +2187,8 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
         if (members.some((u) => { const a = u.projects.find((x) => x.projectId === pr.id); return worksOnProject(u, a, date) && !onApprovedLeave(u, date); })) daysLeft++;
       }
     }
-    const left = Math.max(0, pr.stretchMonthlyTarget - monthDone);
-    stretch = { target: pr.stretchMonthlyTarget, left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
+    const left = Math.max(0, stretchFor(pr, month) - monthDone);
+    stretch = { target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
   }
   return {
     stretch,
@@ -2190,7 +2198,7 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
     // which days the team works this month (off days and holidays excluded) – for an honest month-end estimate
     workDays: Array.from({ length: daysInMonth(month) }, (_, i) => { const date = mDay(month, i + 1); return members.some((u) => worksOnProject(u, u.projects.find((x) => x.projectId === pr.id), date)); }),
     holidays: db.settings.holidays.filter((h) => monthOf(h.date) === month), dates: monthDates(month),
-    monthTarget: pr.teamMonthlyTarget ?? Math.round(people.reduce((x, p2) => x + p2.target, 0)),
+    monthTarget: teamMonthlyFor(pr, month) ?? Math.round(people.reduce((x, p2) => x + p2.target, 0)),
   };
 }
 /** Staff whose shift starts within adminPreShiftMinutes (or has just started), not on leave/off,
@@ -2622,10 +2630,10 @@ function achievementsAll(now = Date.now()) {
           }
           if (u.username === adminAs) mine += adminMonthDone(pr.id, mo);
           if (pr.includeAdmin) teamDone += adminMonthDone(pr.id, mo);
-          if (pr.teamMonthlyTarget != null) minT = pr.teamMonthlyTarget;
+          if (teamMonthlyFor(pr, mo) != null) minT = teamMonthlyFor(pr, mo);
           if (!mine || !minT) continue;
           if (teamDone >= minT) earn('teamgoal', mo);
-          if (teamDone >= (pr.stretchMonthlyTarget || minT * 1.5)) earn('teamgold', mo);
+          if (teamDone >= (stretchFor(pr, mo) || minT * 1.5)) earn('teamgold', mo);
         }
       }
       out[u.username] = { username: u.username, name: u.name, photoAt: u.photoAt || null, earned, streak, includesAdminWork: u.username === adminAs || undefined, monthHours: Math.round((months[curMonth]?.hours || 0) * 100) / 100, freeTarget: todayTarget <= 0, bestStreak, ontime, bestOntime, bestDay: Math.round(bestDay * 100) / 100, todayDone, todayTarget, monthDone: months[curMonth]?.done || 0 };
@@ -3045,7 +3053,7 @@ function markupsForecast(month, now) {
   const pv = projectValues(month, now, true).projects.find((x) => x.id === pr.id);
   const { frac } = memberValues(month, now);
   const salaryMonth = pv ? (frac ? pv.salary / frac : pv.salary) : 0;
-  return { projectId: pr.id, rate: pr.incomePerUnit || 0, teamTarget: pr.teamMonthlyTarget ?? null, people, admin, salaryMonth: Math.round(salaryMonth),
+  return { projectId: pr.id, rate: pr.incomePerUnit || 0, teamTarget: teamMonthlyFor(pr, month) ?? (perPersonOn(pr, month) ? people.reduce((x, p2) => x + p2.target, 0) : null), perPerson: perPersonOn(pr, month) ? pr.perPerson.target : null, people, admin, salaryMonth: Math.round(salaryMonth),
     bonus: db.markupsBonus || { mode: 'each', amount: 0 } };
 }
 function projectValues(month, now, noGoal) {
@@ -5058,7 +5066,7 @@ async function api(req, res, url, body) {
           ...prPublic, autoDailyTarget: autoDailyTarget(pr.id), autoMonthlyShare: autoMonthlyShare(pr.id), members,
           adminMonthDone: adminMonthDone(pr.id, month),
           monthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, month) : 0),
-          monthTarget: pr.teamMonthlyTarget ?? round1(members.reduce((x, m2) => x + m2.monthTarget, 0)),
+          monthTarget: teamMonthlyFor(pr, month) ?? round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), perPerson: perPersonOn(pr, month) ? pr.perPerson.target : null,
         };
       }));
     }
@@ -5118,7 +5126,7 @@ async function api(req, res, url, body) {
           teamTarget: round1(members.reduce((x, m2) => x + m2.target, 0)),
           teamDone: Math.round((members.reduce((x, m2) => x + (m2.done || 0), 0) + (pr.includeAdmin ? adminDone(pr.id, date) || 0 : 0)) * 100) / 100,
           teamMonthDone: members.reduce((x, m2) => x + m2.monthDone, 0) + (pr.includeAdmin ? adminMonthDone(pr.id, mo) : 0),
-          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: pr.stretchMonthlyTarget ?? null, perHour: pr.billing === 'hour', week: pr.billing === 'hour' ? { ...weekRange(pr, date), startDay: weekStartOf(pr) } : null, autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, monthlyHours: r0.monthlyHours || null, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
+          teamMonthTarget: round1(members.reduce((x, m2) => x + m2.monthTarget, 0)), teamStretch: stretchFor(pr, mo), perHour: pr.billing === 'hour', week: pr.billing === 'hour' ? { ...weekRange(pr, date), startDay: weekStartOf(pr) } : null, autoRule: (() => { const r0 = autoRuleFor(pr.id); return r0 ? { hoursPerDay: r0.hoursPerDay, monthlyHours: r0.monthlyHours || null, days: r0.days, split: Object.entries(r0.split).map(([un, f]) => ({ name: findUser(un)?.name || un, hours: Math.round(r0.hoursPerDay * f * 60) / 60 })) } : null; })(),
         };
       });
       return send(res, 200, { date, today: todayStr(now), editableFrom: editableFrom(me, now), projects });
