@@ -1436,6 +1436,14 @@ function dailyTargetFor(u, a, date) {
   if (!worksOnProject(u, a, date) || onApprovedLeave(u, date)) return 0;
   const today = todayStr(), month = monthOf(date);
   const ref = date <= today ? date : monthOf(today) === month ? today : monthStart(month);
+  if (perPersonOn(projectById(a.projectId), month)) { /* each person: what they still need ÷ their working days left – a short day moves to their own next days */
+    const refDay = dayNum(month, ref); let doneBefore = 0, left = 0;
+    for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i);
+      if (i < refDay) doneBefore += doneFor(u.username, a.projectId, d) || 0;
+      else if (worksOnProject(u, a, d) && !onApprovedLeave(u, d)) left++; }
+    const need = Math.max(0, monthlyTargetFor(u, a, month) - doneBefore);
+    return left ? ceilUp(need / left) : 0;
+  }
   const plan = teamPlan(a.projectId, ref);
   if (!plan.weight) return 0;
   const base = baseTargetOn(u, a, date);
