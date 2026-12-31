@@ -872,6 +872,8 @@ function migrate(state) {
   if (!state.markups175b) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 175, bonusFrom: 150, goal: 700 }; state.markups175b = true; }
   // Markups January 2027: own target 150; the bonus unlocks at 175 (rising when the admin is behind) and then pays for every markup above 150; team goal 700
   if (!state.markupsUnlock175) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 150, bonusFrom: 150, unlock: 175, goal: 700 }; state.markupsUnlock175 = true; }
+  // January 2027 hour targets (from Monday 4 Jan): Rosor 150 h (Zubair), Samih 172 h and Baba Gutter 68 h (Raheel); the profit plan uses the same
+  if (!state.hourTargets2027) { for (const [id, h] of [['rosor', 150], ['samih', 172], ['baba-gutter', 68]]) { const pr = state.projects.find((x) => x.id === id); if (pr) pr.hourTarget = { from: '2027-01', target: h }; const g = state.profitGoal; if (g?.targets?.[id]) g.targets[id].qty = h; } state.hourTargets2027 = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1440,6 +1442,19 @@ function teamPlanCalc(pid, ref) {
  *  (or someone takes leave), the missing part is spread over EVERYONE's upcoming days, in proportion to each
  *  person's normal daily target – so the team still reaches its monthly target. Past days keep the target they
  *  had that morning; future days use today's plan. */
+/** Hour projects (Rosor, Samih, Baba Gutter): a monthly hours target from a month on (e.g. January 2027) */
+const hourTargetOn = (pr, u, month) => (pr?.billing === 'hour' && pr.hourTarget?.from && month >= pr.hourTarget.from ? pr.hourTarget.people?.[u.username] ?? pr.hourTarget.target ?? null : null);
+const hoursOn = (u, pid, d) => db.hours[workKey(u.username, pid, d)] || 0;
+/** { month: target hours, done: hours so far, today: hours still needed per working day – a short day moves to that person's next days } */
+function hourPlan(u, a, date) {
+  const month = monthOf(date), pr = projectById(a.projectId), target = hourTargetOn(pr, u, month); if (target == null) return null;
+  const today = todayStr(), ref = date <= today ? date : monthOf(today) === month ? today : monthStart(month), refDay = dayNum(month, ref);
+  let done = 0, before = 0, left = 0;
+  for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i), h = hoursOn(u, a.projectId, d); done += h;
+    if (i < refDay) before += h; else if (worksOnProject(u, a, d) && !onApprovedLeave(u, d)) left++; }
+  const works = worksOnProject(u, a, date) && !onApprovedLeave(u, date);
+  return { month: target, done: Math.round(done * 100) / 100, today: works && left ? Math.ceil((Math.max(0, target - before) / left) * 2) / 2 : 0 };
+}
 function dailyTargetFor(u, a, date) {
   if (!worksOnProject(u, a, date) || onApprovedLeave(u, date)) return 0;
   const today = todayStr(), month = monthOf(date);
@@ -1590,6 +1605,7 @@ function workForDay(u, date, detail = false) {
     const p = projectById(a.projectId);
     const done = doneFor(u.username, a.projectId, date);
     const w = { projectId: p.id, name: p.name, unit: p.unit, target: dailyTargetFor(u, a, date), done: done ?? null, hours: db.hours[workKey(u.username, p.id, date)] ?? null };
+    const hp = hourPlan(u, a, date); if (hp) w.hourPlan = hp;
     if (detail) {
       const sf = sharedFull(u.username, p.id, date);
       w.typed = db.work[workKey(u.username, p.id, date)] ?? null;
@@ -3143,7 +3159,7 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
     const perHour = pr.billing === 'hour', rate = perHour ? pr.incomePerHour || 0 : pr.incomePerUnit || 0; if (!rate) continue;
     const a = H[id], best = a ? Math.max(...a) : null;
     // what the project can do in a month: owner's setting, else its best month (never below the normal target)
-    let base = t.auto ? Math.ceil(salaries / rate) : t.qty;
+    let base = t.auto ? Math.max(Math.ceil(salaries / rate), perPersonOn(pr, month) ? pr.perPerson.goal || 0 : 0) : t.qty; /* Markups: never below the team goal (700) */
     const client = !!g.clientDriven?.[id];
     let clientNote = null;
     if (client && pv.daysSoFar >= 7 && pv.daysSoFar < pv.daysInMonth) { // follow the work the client actually sends this month
@@ -5149,7 +5165,7 @@ async function api(req, res, url, body) {
             username: u.username, name: u.name, target: dailyTargetFor(u, a, date), base: baseTargetOn(u, a, date), pace: teamPlan(pr.id, date <= todayStr(now) ? date : todayStr(now)).factor?.[u.username] ?? 1, custom: a.dailyTarget != null,
             leaveDays: monthWorkDays(u, mo, a).work - monthWorkDays(u, mo, a).available,
             done: doneFor(u.username, pr.id, date), own: db.work[workKey(u.username, pr.id, date)] ?? null, hours: db.hours[workKey(u.username, pr.id, date)] ?? null, monthHours: mw.hours, weekHours: pr.billing === 'hour' ? weekHoursFor(u.username, pr, date) : null, sharedPart: sharedShare(u.username, pr.id, date), sharedFull: sharedFull(u.username, pr.id, date).full, partnerPart: sharedFull(u.username, pr.id, date).partners, offDay: isOffDay(u, date), notOnProject: !isOffDay(u, date) && !worksOnProject(u, a, date), onLeave: onApprovedLeave(u, date),
-            monthDone: mw.done, monthTarget: mw.target,
+            monthDone: mw.done, monthTarget: mw.target, hourPlan: hourPlan(u, a, date),
           };
         });
         return {

@@ -936,7 +936,12 @@ async function userToday(v) {
     </div>
     <div id="cheerBox"></div>
     ${d.work && d.work.length ? `<div class="card"><div class="row between"><h2 style="margin:0">🎯 My targets</h2><span class="small muted">live</span></div>
-      ${d.work.map((w) => `<div class="my-work">
+      ${d.work.map((w) => w.hourPlan ? `<div class="my-work">
+        <div class="row between"><b>${esc(w.name)} today</b><span class="small"><b>${fmtHM(w.hours || 0)}</b> / ${num(w.hourPlan.today)} h</span></div>
+        ${progress(w.hours || 0, w.hourPlan.today)}
+        <div class="small muted">This month: <b>${num(w.hourPlan.done)}</b> / ${num(w.hourPlan.month)} h (${pctText(w.hourPlan.done, w.hourPlan.month)}) · a short day moves to your next days</div>
+        ${progress(w.hourPlan.done, w.hourPlan.month)}
+      </div>` : `<div class="my-work">
         <div class="row between"><b>${esc(w.name)} today</b><span class="small">${w.done === null ? '<span class="muted">not updated yet</span> · ' : `<b>${num(w.done)}</b> / `}${num(w.target)} ${esc(w.unit)}${w.done !== null ? ` · ${pctText(w.done, w.target)}` : ''}${w.hours ? ` · ${fmtHM(w.hours)} h` : ''}</span></div>
         ${progress(w.done || 0, w.target)}
         ${(w.sharedWith || []).length ? `<div class="small">${esc(workDetail(w))} = <b>${num(w.done)} credited</b></div>` : ''}
@@ -1505,8 +1510,8 @@ async function adminMarkups(v) {
       ${p.members.length ? p.members.map((m) => `
         <div class="prod-row">
           <div style="min-width:0"><b>${esc(m.name)}</b>
-            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : p.perHour ? `This week <b>${fmtHM(m.weekHours || 0)} H</b> · this month <b>${fmtHM(m.monthHours || 0)} H</b>` : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : ''}${m.pace && m.pace !== 1 ? ` · doing ${Math.round(m.pace * 100)}% of normal${m.pace > 1 ? ' → takes more' : ' → takes less'}` : ''}`}${p.perHour ? '' : ` · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})`}</div>
-            ${p.perHour ? '' : progress(m.done || 0, m.target)}
+            <div class="small muted">${m.offDay ? 'Off day' : m.notOnProject ? 'Not on this project today' : m.onLeave ? 'On leave (target moved to other days)' : p.perHour ? `This week <b>${fmtHM(m.weekHours || 0)} H</b> · this month <b>${fmtHM(m.monthHours || 0)} H</b>${m.hourPlan ? ` / ${num(m.hourPlan.month)} H · today's target <b>${num(m.hourPlan.today)} H</b>` : ''}` : `Target ${num(m.target)}${m.custom ? ' (custom)' : ''}${m.target > m.base ? ` ↑ catching up (normal ${num(m.base)})` : ''}${m.pace && m.pace !== 1 ? ` · doing ${Math.round(m.pace * 100)}% of normal${m.pace > 1 ? ' → takes more' : ' → takes less'}` : ''}`}${p.perHour ? '' : ` · month ${num(m.monthDone)} / ${num(m.monthTarget)} (${pctText(m.monthDone, m.monthTarget)})`}</div>
+            ${p.perHour ? (m.hourPlan ? progress(m.hourPlan.done, m.hourPlan.month) : '') : progress(m.done || 0, m.target)}
           </div>
           <div class="two-in ${p.perHour ? 'h-only' : ''}"><label class="${p.perHour ? 'cnt-hide' : ''}"><span title="${esc(p.unit)}">${p.unit === 'markups' ? 'M' : esc(p.unit)}</span><input type="number" min="0" step="0.5" inputmode="decimal" data-user="${esc(m.username)}" value="${m.own ?? ''}" placeholder="0" aria-label="${esc(m.name)} ${esc(p.unit)}"></label>
             <label><span title="hours">H</span><input ${HM_ATTR} data-hours="${esc(m.username)}" value="${fmtHM(m.hours)}" aria-label="${esc(m.name)} hours (e.g. 11:20)"></label></div>
