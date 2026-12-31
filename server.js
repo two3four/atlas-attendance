@@ -3159,7 +3159,7 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
     const perHour = pr.billing === 'hour', rate = perHour ? pr.incomePerHour || 0 : pr.incomePerUnit || 0; if (!rate) continue;
     const a = H[id], best = a ? Math.max(...a) : null;
     // what the project can do in a month: owner's setting, else its best month (never below the normal target)
-    let base = t.auto ? Math.max(Math.ceil(salaries / rate), perPersonOn(pr, month) ? pr.perPerson.goal || 0 : 0) : t.qty; /* Markups: never below the team goal (700) */
+    let base = t.auto ? Math.ceil(salaries / rate) : t.qty;
     const client = !!g.clientDriven?.[id];
     let clientNote = null;
     if (client && pv.daysSoFar >= 7 && pv.daysSoFar < pv.daysInMonth) { // follow the work the client actually sends this month
@@ -3167,7 +3167,8 @@ function projectTargets(pv, monthlyGoal, now = Date.now()) {
       if (pace < base) { clientNote = { normal: base, pace }; base = Math.max(Math.round(done * 10) / 10, pace); }
     }
     const capacity = client ? base : Math.max(base, Number(g.capacity?.[id]) || best || Math.round(base * 1.3));
-    rows.push({ id, name: pr.name, auto: !!t.auto, client, clientNote, perHour, unit: perHour ? 'hours' : pr.unit, rate, base, qty: base, capacity, histAvg: avgOf(a), histLast: a ? a[a.length - 1] : null, histBest: best,
+    const goalQty = t.auto && perPersonOn(pr, month) ? pr.perPerson.goal || 0 : 0; /* Markups: the plan is never below the team goal (700); base stays what covers the salaries */
+    rows.push({ id, name: pr.name, auto: !!t.auto, client, clientNote, perHour, unit: perHour ? 'hours' : pr.unit, rate, base, qty: Math.max(base, goalQty), capacity: Math.max(capacity, goalQty), histAvg: avgOf(a), histLast: a ? a[a.length - 1] : null, histBest: best,
       qtySoFar: Math.round(qtyDone(id) * 10) / 10, incomeSoFar: got?.income || 0 });
   }
   // working days left this month for each project (today counts until work is entered)
