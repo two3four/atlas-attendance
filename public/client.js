@@ -1520,7 +1520,7 @@ async function adminMarkups(v) {
       <div class="prod-row admin-row">
         <div style="min-width:0"><b>👤 Admin (own work)</b>
           <label class="small inline-check"><input type="checkbox" data-incl="${esc(p.id)}" ${p.includeAdmin ? 'checked' : ''}> Count in team total</label>
-          <div class="small muted">Month so far ${num(p.adminMonthDone)}${p.adminTarget ? ` · 🔒 silent target <b>${num(p.adminTarget)}</b> (team goal ${num(p.teamGoal)})` : ''}</div></div>
+          <div class="small muted">Month so far ${num(p.adminMonthDone)}${p.adminTarget ? ` · 🔒 silent target <b>${num(p.adminTarget)}</b> (team goal ${num(p.teamGoal)}) · team bonus unlocks at ${num(p.unlockAt)}` : ''}</div></div>
         <input type="number" min="0" step="0.5" inputmode="decimal" data-user="admin" value="${p.adminOwn ?? p.adminDone ?? ''}" placeholder="0" aria-label="Admin ${esc(p.unit)} done">
         <div class="small" data-detail="admin" style="grid-column:1/-1"></div>
       </div>
@@ -2007,7 +2007,7 @@ async function chartCard(v, opts = {}) {
     // hidden goal on top of the page (owner/admin only) – easy to screenshot, never in the saved image
     const top = document.createElement('div'); top.className = 'card stretch-top';
     top.innerHTML = `<div class="row between"><b>📈 ${esc(d.project.name)} · ${esc(fmtMonth(d.month))}</b><span class="small muted">${d.stretch.open ? '👥 the whole team' : '🔒 only you &amp; admin'}</span></div>
-      <div class="row between" style="margin-top:.3rem"><span><b style="font-size:1.6rem">${num(d.monthDone)}</b> <span class="small muted">done · ${d.stretch.open ? `everyone's own targets ${num(d.monthTarget)} – the bonus starts after 150 each` : `minimum ${num(d.monthTarget)}`}</span></span></div><div class="stretch-box"><div class="row between"><b>🎯 ${d.stretch.open ? 'Team goal' : 'Hidden goal'} ${num(d.stretch.target)}</b><b>${pctText(d.monthDone, d.stretch.target)}</b></div>
+      <div class="row between" style="margin-top:.3rem"><span><b style="font-size:1.6rem">${num(d.monthDone)}</b> <span class="small muted">done · ${d.stretch.open ? `everyone's own targets ${num(d.monthTarget)}` : `minimum ${num(d.monthTarget)}`}</span>${d.stretch.unlockAt ? `<div class="small" style="margin-top:.2rem">🔓 Bonus unlocks at <b>${num(d.stretch.unlockAt)}</b> each – then Rs 50 for every markup above ${num(d.stretch.bonusFrom)}</div>` : ''}</span></div><div class="stretch-box"><div class="row between"><b>🎯 ${d.stretch.open ? 'Team goal' : 'Hidden goal'} ${num(d.stretch.target)}</b><b>${pctText(d.monthDone, d.stretch.target)}</b></div>
       <div class="bar stretch"><i style="width:${Math.min(100, (d.monthDone / d.stretch.target) * 100)}%"></i><span class="min-mark" style="left:${Math.min(100, (d.monthTarget / d.stretch.target) * 100)}%" title="Minimum"></span></div>
       <div class="small muted">${d.stretch.left ? `${num(d.stretch.left)} to go${d.stretch.perDay ? ` · team needs about <b>${num(d.stretch.perDay)}/day</b> for the ${num(d.stretch.daysLeft)} working day${d.stretch.daysLeft > 1 ? 's' : ''} left` : ''}` : '🎉 Goal reached!'}</div></div>`;
     v.prepend(top);
@@ -3514,7 +3514,7 @@ async function slipCard(el, r) {
   let bonus = t.bonus || 0, bonusNote = t.bonusNote || '', note = t.slipNote || '', extra = t.extraBonus || 0, extraNote = t.extraNote || '';
   // owner: suggest the markups bonus (Rs per markup above target)
   let mk = null;
-  if (isOwner()) { try { const f = await api('/api/owner/markups-forecast?month=' + S.month); const x = f?.people?.find((y) => y.username === u.username) ; if (x && f.bonus?.amount) { const from = x.bonusFrom ?? x.target, extra = Math.max(0, x.done - from); const b = f.bonus.mode === 'per10' ? Math.floor(extra / 10) * f.bonus.amount : extra * f.bonus.amount; if (b) mk = { extra, b, from }; } } catch {} }
+  if (isOwner()) { try { const f = await api('/api/owner/markups-forecast?month=' + S.month); const x = f?.people?.find((y) => y.username === u.username) ; if (x && f.bonus?.amount) { const from = x.bonusFrom ?? x.target, locked = x.unlockAt && x.done < x.unlockAt, extra = locked ? 0 : Math.max(0, x.done - from); if (locked) mk = { locked: true, done: x.done, unlockAt: x.unlockAt }; const b = f.bonus.mode === 'per10' ? Math.floor(extra / 10) * f.bonus.amount : extra * f.bonus.amount; if (b) mk = { extra, b, from }; } } catch {} }
   const amt = (d) => d.deduction + (d.waived || 0);
   const calc = () => {
     const all = lines.reduce((a, d) => a + amt(d), 0);
@@ -3541,7 +3541,7 @@ async function slipCard(el, r) {
         <div class="small muted" style="margin-top:.2rem">Tick a line = don't deduct it (you allow it).</div>` : '<p class="small muted">No deductions this month. 👍</p>'}
       <h3 style="margin:.7rem 0 .3rem">Bonus from manager</h3>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slBonus" inputmode="numeric" value="${bonus || ''}" placeholder="0" style="width:7rem"><input id="slBonusNote" placeholder="What for (e.g. markups, Eid)" value="${esc(bonusNote)}"></div>
-      ${mk ? `<button type="button" class="ghost sm" id="slMk" style="margin-top:.3rem">+ Markups bonus: ${num(mk.extra)} above ${num(mk.from)} = ${money(mk.b)}</button>` : ''}
+      ${mk?.locked ? `<div class="small muted" style="margin-top:.3rem">🔒 Markups bonus locked: ${num(mk.done)} done, it unlocks at ${num(mk.unlockAt)}.</div>` : mk ? `<button type="button" class="ghost sm" id="slMk" style="margin-top:.3rem">+ Markups bonus: ${num(mk.extra)} above ${num(mk.from)} = ${money(mk.b)}</button>` : ''}
       <h3 style="margin:.7rem 0 .3rem">Extra bonus</h3>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slExtra" inputmode="numeric" value="${extra || ''}" placeholder="0" style="width:7rem"><input id="slExtraNote" placeholder="What for (e.g. Eid, overtime, performance)" value="${esc(extraNote)}"></div>
       <div style="margin-top:.5rem"><input id="slNote" placeholder="Note on the slip (optional)" value="${esc(note)}"></div>

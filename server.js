@@ -870,6 +870,8 @@ function migrate(state) {
   if (!state.markupsGoal700) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 150, bonusFrom: 150, goal: 700 }; state.markupsGoal700 = true; }
   // Markups January 2027: 175 each (Raheel's silent share comes to 175 too), the bonus still starts after 150, team goal 700
   if (!state.markups175b) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 175, bonusFrom: 150, goal: 700 }; state.markups175b = true; }
+  // Markups January 2027: own target 150; the bonus unlocks at 175 (rising when the admin is behind) and then pays for every markup above 150; team goal 700
+  if (!state.markupsUnlock175) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 150, bonusFrom: 150, unlock: 175, goal: 700 }; state.markupsUnlock175 = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1447,7 +1449,8 @@ function dailyTargetFor(u, a, date) {
     for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i);
       if (i < refDay) doneBefore += doneFor(u.username, a.projectId, d) || 0;
       else if (worksOnProject(u, a, d) && !onApprovedLeave(u, d)) left++; }
-    const need = Math.max(0, monthlyTargetFor(u, a, month) - doneBefore);
+    const own = monthlyTargetFor(u, a, month), pr1 = projectById(a.projectId), unlock = doneBefore >= own ? bonusUnlockAt(pr1, month) : null;
+    const need = Math.max(0, (unlock && unlock > own ? unlock : own) - doneBefore); /* own target first; once it's done, the push is toward the bonus unlock */
     return left ? ceilUp(need / left) : 0;
   }
   const plan = teamPlan(a.projectId, ref);
@@ -1477,7 +1480,21 @@ const perPersonOn = (pr, month) => !!(pr?.perPerson?.from && month >= pr.perPers
 const teamMonthlyFor = (pr, month) => (perPersonOn(pr, month) ? null : pr?.teamMonthlyTarget ?? null);
 const stretchFor = (pr, month) => (perPersonOn(pr, month) ? pr.perPerson.goal || null : pr?.stretchMonthlyTarget || null); /* per-person months: the team goal (everyone sees it) */
 /** the admin's silent share of the team goal: goal − everyone's own targets (only owner / admin see it) */
-const adminSilentTarget = (pr, month) => { if (!perPersonOn(pr, month) || !pr.perPerson.goal) return null; const t = projectMembers(pr.id).reduce((x, u) => x + monthlyTargetFor(u, u.projects.find((a) => a.projectId === pr.id), month), 0); return Math.max(0, pr.perPerson.goal - t); };
+/** the admin's silent share of the team goal: goal − everyone's bonus-unlock line (only owner / admin see it) */
+const adminSilentTarget = (pr, month) => { if (!perPersonOn(pr, month) || !pr.perPerson.goal) return null; const base = pr.perPerson.unlock ?? pr.perPerson.target; return Math.max(0, pr.perPerson.goal - projectMembers(pr.id).length * base); };
+/** Where the bonus unlocks for each person: from 175, going up slowly when the admin is behind his silent pace
+ *  (his shortfall so far is shared by the team). The bonus, once unlocked, is paid for every markup above 150. */
+function bonusUnlockAt(pr, month, now = Date.now()) {
+  if (!perPersonOn(pr, month)) return null;
+  const base = pr.perPerson.unlock ?? pr.perPerson.target, silent = adminSilentTarget(pr, month), team = projectMembers(pr.id);
+  if (!silent || !team.length) return base;
+  const today = todayStr(now), dim = daysInMonth(month); let all = 0, passed = 0;
+  for (let i = 1; i <= dim; i++) { const d = mDay(month, i); if (!team.some((u) => worksOnProject(u, u.projects.find((a) => a.projectId === pr.id), d))) continue; all++; if (d < today) passed++; }
+  const expected = all ? silent * (monthOf(today) > month ? 1 : passed / all) : 0;
+  const behind = Math.max(0, expected - adminMonthDoneBefore(pr.id, month, today));
+  return base + Math.ceil(behind / team.length);
+}
+const adminMonthDoneBefore = (pid, month, today) => { let t = 0; for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i); if (d < today || monthOf(today) > month) t += adminDone(pid, d) || 0; } return t; };
 function monthlyTargetFor(u, a, month) {
   const pr0 = projectById(a.projectId);
   if (perPersonOn(pr0, month)) return a.personTarget ?? pr0.perPerson.target; /* e.g. Markups from January 2027: 150 each */
@@ -2204,7 +2221,7 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
       }
     }
     const left = Math.max(0, stretchFor(pr, month) - monthDone);
-    stretch = { open: perPersonOn(pr, month), target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
+    stretch = { open: perPersonOn(pr, month), unlockAt: bonusUnlockAt(pr, month, now), bonusFrom: pr.perPerson?.bonusFrom ?? null, target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
   }
   return {
     stretch,
@@ -3055,7 +3072,7 @@ function markupsForecast(month, now) {
     }
     const perDay = wdDone ? done / wdDone : 0;
     const tg = monthlyTargetFor(u, a, month);
-    return { username: u.username, name: u.name, done, target: tg, bonusFrom: perPersonOn(pr, month) ? pr.perPerson.bonusFrom ?? tg : tg, perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
+    return { username: u.username, name: u.name, done, target: tg, bonusFrom: perPersonOn(pr, month) ? pr.perPerson.bonusFrom ?? tg : tg, unlockAt: bonusUnlockAt(pr, month, now), perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
   });
   // admin markups (credited to Raheel) – same per-day pace over the team's working days
   let admin = null;
@@ -5137,7 +5154,7 @@ async function api(req, res, url, body) {
         });
         return {
           id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members, includeAdmin: pr.includeAdmin,
-          adminTarget: adminSilentTarget(pr, mo), teamGoal: perPersonOn(pr, mo) ? pr.perPerson.goal || null : null, adminDone: adminDone(pr.id, date), adminOwn: db.work[workKey(ADMIN_KEY, pr.id, date)] ?? null, adminShared: sharedShare(ADMIN_KEY, pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
+          adminTarget: adminSilentTarget(pr, mo), unlockAt: bonusUnlockAt(pr, mo, now), teamGoal: perPersonOn(pr, mo) ? pr.perPerson.goal || null : null, adminDone: adminDone(pr.id, date), adminOwn: db.work[workKey(ADMIN_KEY, pr.id, date)] ?? null, adminShared: sharedShare(ADMIN_KEY, pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
           staffDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
           shared: sharedFor(pr.id, date).map((e) => ({ ...e, people: e.people.map((x) => ({ ...x, name: findUser(x.username)?.name || x.username })) })),
           sharedTotal: sharedFor(pr.id, date).reduce((x, e) => x + e.count, 0),
