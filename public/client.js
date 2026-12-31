@@ -3965,7 +3965,7 @@ function trNewbie(box, r) {
   });
 }
 /* ----- ⚡ Rapid fire: 10 random questions, a few seconds each, results and the right answers only at the end ----- */
-const TR_RAPID_BANK = 90; /* seconds for all 10 answers together – fast answers leave more time for the hard ones */
+let TR_RAPID_BANK = 90; /* seconds for all 10 answers together (owner / admin can change it) – fast answers leave more time for the hard ones */
 function trRapidPool(r) {
   const out = [], seen = new Set();
   for (const d of r.dialogues.concat(trGenScenarios(r), r.botLearn || [])) {
@@ -3980,6 +3980,7 @@ function trRapidPool(r) {
   return out;
 }
 function trRapid(r, opts = {}) {
+  TR_RAPID_BANK = r.rapidSecs || 90;
   const pool = trRapidPool(r); if (pool.length < 10) { toast('Not enough dialogues yet for a rapid test', true); return; }
   const LS = 'trRapidSeen:' + S.me.username, old = new Set(JSON.parse(localStorage.getItem(LS) || '[]'));
   const fresh = pool.filter((x) => !old.has(x.key)), base = fresh.length >= 10 ? fresh : pool; // new questions every time
@@ -4240,7 +4241,8 @@ function trPractice(box, r) {
     if (!P.d) {
       box.innerHTML = `<div class="card tr-botcard"><h3 style="margin-top:0">📞 Call with bot</h3><p class="small muted" style="margin:.2rem 0 .5rem">A random driver, customer or insurance call from your dialogues and real calls – full screen, like a real call. You get feedback after every answer.</p><button id="trBot" class="tr-me" style="position:static">📞 Start a call with the bot</button>
           <button id="trBotV" class="secondary" style="width:100%;margin-top:.5rem">🎧 Voice only – no text, the bot only speaks (💡 Hint if you need it)</button>
-          <button id="trRapid" class="secondary" style="width:100%;margin-top:.5rem">⚡ Rapid fire – 10 quick questions, answer fast</button></div>
+          <button id="trRapid" class="secondary" style="width:100%;margin-top:.5rem">⚡ Rapid fire – 10 quick questions, ${r.rapidSecs || 90} seconds for all</button>
+          ${S.me.role === 'owner' || S.me.role === 'admin' ? `<div class="row" style="gap:.4rem;margin-top:.5rem;align-items:center"><label class="small" style="flex:1">⏱ Rapid fire time for all 10 answers (seconds) <input id="trRapidSecs" type="number" min="20" max="600" step="5" value="${r.rapidSecs || 90}"></label><button class="sm secondary" id="trRapidSave">Save</button></div><p class="small muted" style="margin:.2rem 0 0">Only you and the admin can change this. It's used for everyone's rapid fire test, the newbie course too.</p>` : ''}</div>
         <div id="trLogs"></div>
         <div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
         <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY), ['calls', '📞 Real calls']].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
@@ -4251,6 +4253,7 @@ function trPractice(box, r) {
       box.querySelector('#trBot').onclick = () => trBotCall(r, null, false);
       box.querySelector('#trBotV').onclick = () => trBotCall(r, null, true);
       box.querySelector('#trRapid').onclick = () => trRapid(r, { after: () => trainerView(document.getElementById('view')) });
+      box.querySelector('#trRapidSave')?.addEventListener('click', (e) => withBtn(e.target, async () => { const d = await api('/api/trainer/rapid', { method: 'PUT', body: { secs: box.querySelector('#trRapidSecs').value } }); r.rapidSecs = d.rapidSecs; toast(`Saved – rapid fire now has ${d.rapidSecs} seconds for all 10 answers`); paint(); }));
       trBotLogs(box.querySelector('#trLogs'), r);
       box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => start(ds.find((d) => d.id === b.dataset.pd)));
       return;
