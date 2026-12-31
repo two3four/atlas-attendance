@@ -3629,7 +3629,7 @@ const TR_SOUND = { ok: false, fails: 0 }; let TR_VOICES = [];
 const trLoadVoices = () => { try { TR_VOICES = speechSynthesis.getVoices() || []; } catch { /* none */ } };
 try { trLoadVoices(); speechSynthesis.onvoiceschanged = trLoadVoices; } catch { /* no speech on this device */ }
 document.addEventListener('pointerdown', function trUnlock() { try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch { /* */ } document.removeEventListener('pointerdown', trUnlock); }, true);
-function trSpeak(text, rate = 0.92, onFail) {
+function trSpeak(text, rate = 0.92, onFail, onEnd) {
   if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') { TR_SOUND.fails++; onFail?.('none'); return; }
   try { speechSynthesis.cancel(); } catch { /* */ }
   setTimeout(() => {
@@ -3638,11 +3638,13 @@ function trSpeak(text, rate = 0.92, onFail) {
       const v = TR_VOICES.find((x) => /^en[-_]US/i.test(x.lang) && x.localService) || TR_VOICES.find((x) => /^en[-_]US/i.test(x.lang)) || TR_VOICES.find((x) => /^en/i.test(x.lang));
       const u = new SpeechSynthesisUtterance(text); if (v) { try { u.voice = v; } catch { /* keep the default voice */ } } u.lang = v?.lang || 'en-US'; u.rate = rate; u.volume = 1;
       let started = false; u.onstart = () => { started = true; TR_SOUND.ok = true; TR_SOUND.fails = 0; };
-      u.onerror = (e) => { if (!started && e.error !== 'interrupted' && e.error !== 'canceled') { TR_SOUND.fails++; onFail?.(e.error || 'error'); } };
+      let ended = false; const end = () => { if (!ended) { ended = true; onEnd?.(); } }; u.onend = end;
+      u.onerror = (e) => { end(); if (!started && e.error !== 'interrupted' && e.error !== 'canceled') { TR_SOUND.fails++; onFail?.(e.error || 'error'); } };
+      if (onEnd) { const guard = setInterval(() => { if (ended) return clearInterval(guard); if (started && !speechSynthesis.speaking) { clearInterval(guard); end(); } }, 300); setTimeout(() => { clearInterval(guard); end(); }, 2500 + text.length * 90); } /* some phones never fire onend */
       try { speechSynthesis.resume(); } catch { /* */ }
       speechSynthesis.speak(u);
       setTimeout(() => { if (!started && !speechSynthesis.speaking && !TR_SOUND.ok) { TR_SOUND.fails++; onFail?.('silent'); } }, 6000); /* slow phones need a few seconds the first time */
-    } catch { TR_SOUND.fails++; onFail?.('error'); }
+    } catch { TR_SOUND.fails++; onFail?.('error'); onEnd?.(); }
   }, 150);
 }
 const TR_REC = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -3991,7 +3993,7 @@ function trRapid(r, opts = {}) {
     if (/\b(hold on|let me check)\b/i.test(said) && /\b(hold on|let me check)\b/i.test(x.want)) sc = Math.max(sc, 80); return sc; };
   const next = () => {
     clearInterval(R.timer); try { R.stop?.(); } catch { /* */ } R.stop = null;
-    if (R.i >= 0) { const said = trFix(R.got.trim()); R.ans.push({ said, sc: score(Q[R.i], said) }); }
+    if (R.i >= 0) { const said = noEcho(trFix(R.got.trim()), Q[R.i].q); R.ans.push({ said, sc: score(Q[R.i], said) }); }
     R.i++; R.got = ''; if (R.i >= Q.length) return results();
     const x = Q[R.i]; R.left = TR_RAPID_SECS;
     ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-top"><div class="row between"><b>⚡ Rapid fire</b><span class="small">${R.i + 1} / ${Q.length}</span><button class="sm ghost" id="rqX">✕</button></div><div class="tr-bar"><span id="rqBar" style="width:100%"></span></div></div>
@@ -4004,10 +4006,16 @@ function trRapid(r, opts = {}) {
     const listen = () => { if (R.stop) return; mic.classList.add('on'); mic.textContent = '🎤 Listening… tap when done';
       R.stop = trListen((t) => { R.got = t; live.textContent = '🧑 ' + t; }, { continuous: true, whole: true }); };
     mic.onclick = () => { if (R.stop) { mic.textContent = '⏳ …'; const f = R.stop; R.stop = null; try { f(); } catch { /* */ } setTimeout(next, 900); } else listen(); }; /* the last words come in after the mic stops */
-    trSpeak(x.q, 1.0); setTimeout(() => { if (R.i === Q.indexOf(x) && !R.stop && !R.got) listen(); }, Math.min(4500, 700 + x.q.length * 45)); /* the mic opens by itself after the question */
-    R.timer = setInterval(() => { R.left--; const t = ov.querySelector('#rqT'), b = ov.querySelector('#rqBar'); if (t) t.textContent = R.left; if (b) b.style.width = (R.left / TR_RAPID_SECS) * 100 + '%';
+    const myQ = R.i; mic.textContent = '🔊 Listen to the question…'; mic.disabled = true;
+    const go = () => { if (R.i !== myQ || R.started) return; R.started = true; mic.disabled = false; mic.textContent = '🎤 Tap and answer'; setTimeout(() => { if (R.i === myQ && !R.stop && !R.got) listen(); }, 350); startClock(); }; /* mic and clock only after the bot has finished speaking – it must not hear the bot */
+    R.started = false; trSpeak(x.q, 1.0, () => go(), () => go());
+    const startClock = () => R.timer = setInterval(() => { R.left--; const t = ov.querySelector('#rqT'), b = ov.querySelector('#rqBar'); if (t) t.textContent = R.left; if (b) b.style.width = (R.left / TR_RAPID_SECS) * 100 + '%';
       if (R.left <= 0) { clearInterval(R.timer); const f = R.stop; R.stop = null; try { f?.(); } catch { /* */ } setTimeout(next, 700); } }, 1000);
   };
+  const noEcho = (said, q) => { /* anything the mic still caught of the question is cut off the start of the answer */
+    const sw = trWords(said), qw = trWords(q); let cut = 0;
+    for (let n = Math.min(sw.length - 1, qw.length); n >= 2; n--) { const head = sw.slice(0, n).join(' '); if (qw.join(' ').endsWith(head) || qw.slice(-n - 3).join(' ').includes(head)) { cut = n; break; } }
+    return cut ? said.split(/\s+/).slice(cut).join(' ') : said; };
   const results = () => {
     const avg = Math.round(R.ans.reduce((a, b) => a + b.sc, 0) / R.ans.length), right = R.ans.filter((a) => a.sc >= 50).length;
     opts.onDone?.(avg, right);
