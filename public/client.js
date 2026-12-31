@@ -3580,7 +3580,7 @@ const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's":
 const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
 const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please alright allright right well hey hi hello like actually really mean know sir maam ma\'am oh hmm basically gonna want need would could should there here that this what'.split(' '));
 /** Words speech often gets wrong on tow calls → what was meant. */
-const TR_FIX = [[/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
+const TR_FIX = [[/\bflat[ -]bed\b/gi, "flatbed"], [/\b(make|maker|mate|make a|make in|make on|make an|make end|make your|make of the year|make of the|make the|make that|make and the|make and a|make and your) (model|modal|motel|mono|year)\b/gi, 'make and model'], [/\bmake of the year\b/gi, 'make and model'], [/\b(?:but they|but the|but what'?s the|what the|what is a|what'?s a) make and model\b/gi, "what's the make and model"], [/\bmake and model of (a|your|the) (vehicle|car)\b/gi, 'make and model of the $2'], [/\b(oh right|all right|alrights?|oh rights?)( man)?\b(?=,? what)/gi, 'Alright'], [/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
   [/\bticket (i\.?d|eye d)\b/gi, 'ticket ID'], [/\bpick up\b/gi, 'pickup'], [/\bdrop off\b/gi, 'drop-off'], [/\bfree way\b/gi, 'freeway'], [/\bhigh way\b/gi, 'highway'], [/\bmotor club\b/gi, 'motor club'], [/\bcolonial toeing\b/gi, 'Colonial Towing'], [/\bon line\b/gi, 'online'], [/\bnot their\b/gi, 'not there'], [/\bu\b/g, 'you'], [/\bur\b/g, 'your'], [/\bpls\b/gi, 'please']];
 TR_FIX.push(
   [/\b(two|too|total|toe|tool|toll|towel|tole)\s+(service|services|driver|drivers|truck|trucks|company|guy|call|request|job)\b/gi, 'tow $2'],
@@ -3666,6 +3666,7 @@ function trListen(onText, { continuous = false, onEnd, whole = false } = {}) {
 async function trainerView(v) {
   S.trTab = S.trTab || 'help';
   const r = await api('/api/trainer'); S.trData = r;
+  r.botLearn = (r.botLearn || []).map((d) => ({ ...d, lines: d.lines.reduce((out, l, i, all) => { if (l.who !== 'me') return out; const a = trRefine(l.text); if (trWords(a).length >= 3 && !trGrammar(a).tips.length && !/\b(ve|vehic)\W*$/i.test(a)) out.push(all[i - 1], { who: 'me', text: a }); return out; }, []) })).filter((d) => d.lines.length); /* only clean, full sentences are taught */
   const boss = S.me.role === 'owner' || S.me.role === 'admin';
   if (S.trTab === 'newbie' && !(boss || r.isNewbie)) S.trTab = 'help';
   if (!S.trTabSet && r.isNewbie) { S.trTab = 'newbie'; S.trTabSet = true; } // a newbie starts in the course
@@ -3720,6 +3721,14 @@ function trGrammar(t) {
   if (fixed) fixed = fixed.charAt(0).toUpperCase() + fixed.slice(1);
   return { fixed, tips };
 }
+/** is a training line a fair guess for what was heard? Enough of the same important words – never a random line */
+const TR_GSTOP = new Set('i me my you your he she it its we they the a an is are was were be been am do does did to of in on at for with and or but so if that this there here what when where how can could would will just like um uh yeah yes no ok okay please hi hello sir maam'.split(' '));
+function trGuessOk(heard, t0) {
+  if (!t0 || t0.s < 0.3) return false;
+  const key = (t) => trWords(trFix(t)).filter((w) => w.length > 2 && !TR_GSTOP.has(w)).map((w) => ({ something: 'any', anything: 'any', job: 'job', ticket: 'job', call: 'job', work: 'job', tow: 'job', car: 'car', vehicle: 'car', truck: 'car', guy: 'driver', man: 'driver', coming: 'come', com: 'come', long: 'time', minute: 'time', late: 'time', eta: 'time', calls: 'job', tickets: 'job', jobs: 'job' }[w] || w).replace(/(ing|ed|s)$/, '')); /* same meaning, same word */
+  const h = new Set(key(heard)), k = key(t0.text), same = k.filter((w) => h.has(w)).length;
+  return same >= 2 || (same >= 1 && h.size <= 2 && t0.s >= 0.4) || t0.s >= 0.6;
+}
 /** a live call → new question / answer pairs: what the caller asked and what the dispatcher answered (cleaned up),
     or the app's hint when the dispatcher's words had mistakes. Things the app already knows are left out. */
 function trPairsFromCall(log, pool, party) {
@@ -3741,7 +3750,7 @@ function trPairsFromCall(log, pool, party) {
 function trRefine(t) {
   let x = String(t || '').trim().replace(/\s+/g, ' ');
   if (!x) return x;
-  x = x.replace(/^(uh+|um+|hmm+|so|yeah so|okay so)[, ]+/i, '').replace(/\b(\w+) \1\b/gi, '$1'); // fillers, "the the"
+  x = trFix(x).replace(/^(uh+|um+|hmm+|so|yeah so|okay so)[, ]+/i, '').replace(/\b(\w+) \1\b/gi, '$1'); // mishearings, fillers, "the the"
   x = trGrammar(x).fixed;
   const C = [[/\bi\b/g, 'I'], [/\bim\b/gi, "I'm"], [/\bive\b/gi, "I've"], [/\bill\b(?= (send|call|check|update|let|ask|give|tell|keep|be))/gi, "I'll"], [/\bdont\b/gi, "don't"], [/\bcant\b/gi, "can't"], [/\bwont\b/gi, "won't"], [/\bdidnt\b/gi, "didn't"], [/\bdoesnt\b/gi, "doesn't"], [/\bisnt\b/gi, "isn't"], [/\bhes\b/gi, "he's"], [/\bthats\b/gi, "that's"], [/\bwhats\b/gi, "what's"], [/\btheres\b/gi, "there's"], [/\byoure\b/gi, "you're"], [/\bok\b/gi, 'okay'], [/\bpls\b|\bplz\b/gi, 'please']];
   for (const [re, to] of C) x = x.replace(re, to);
@@ -3752,6 +3761,7 @@ function trRefine(t) {
   x = x.replace(/\b(please hold on)(?![,.!?])\s+(let me)/i, '$1, $2').replace(/\s+([,.!?])/g, '$1');
   x = x.charAt(0).toUpperCase() + x.slice(1);
   if (!/[.?!]$/.test(x)) x += /^(can|could|may|what|where|when|how|is|are|do|does|did|will|would|who|which)\b/i.test(x) ? '?' : '.';
+  x = x.replace(/((?:^|[.!?] )(?:(?:alright|okay|ok|sure|thank you|sorry)[,.]? )?(?:what('s| is)|where|when|how|can you|could you|may i|do you|is it|are you)\b[^.?!]*)\.$/i, '$1?'); /* a question ends with ? */
   return x;
 }
 /** the coach: what you said on real calls → the better way, and practise it 10 times */
@@ -3881,20 +3891,21 @@ function trCourse(r) {
   }
   demo('demo-voice', 'Voice-only call (hints allowed)', null, 65, true);
   for (let k = 1; k <= 3; k++) demo('exam-' + k, `🔥 Final test ${k}/3 – hard: voice only, no hints, no text`, null, 70, true, true);
+  st.push({ id: 'rapid', kind: 'rapid', title: '⚡ Rapid fire – 10 random questions, answer fast', pass: 70 });
   return st;
 }
 function trNewbie(box, r) {
   const steps = trCourse(r), C = r.course || { steps: {}, dlg: [] }, boss = S.me.role === 'owner' || S.me.role === 'admin';
   /** success score: course progress, demo / exam scores, practice average */
   const scoreOf = (c, practice) => { const done = steps.filter((s0) => (s0.kind === 'dialogues' ? s0.ds.every((d) => (c.dlg || []).includes(d.id)) : !!c.steps?.[s0.id])).length;
-    const demos = steps.filter((s0) => s0.kind === 'demo' && c.steps?.[s0.id]).map((s0) => c.steps[s0.id].score), exams = steps.filter((s0) => /^exam-/.test(s0.id) && c.steps?.[s0.id]).map((s0) => c.steps[s0.id].score);
+    const demos = steps.filter((s0) => s0.kind === 'demo' && c.steps?.[s0.id]).map((s0) => c.steps[s0.id].score), exams = steps.filter((s0) => (/^exam-/.test(s0.id) || s0.id === 'rapid') && c.steps?.[s0.id]).map((s0) => c.steps[s0.id].score);
     const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null), pc = Math.round((done / steps.length) * 100);
     const parts = [pc, avg(demos), avg(exams)].filter((x) => x != null); /* success = course progress + demo calls + final exam */ return { done, pc, demo: avg(demos), exam: avg(exams), practice: practice?.avg ?? null, total: Math.round(parts.reduce((x, y) => x + y, 0) / parts.length) }; };
   const scoreHtml = (x) => `<div class="tr-score"><div><b>${x.total}%</b><span>Success</span></div><div><b>${x.pc}%</b><span>Course</span></div><div><b>${x.demo ?? '–'}${x.demo != null ? '%' : ''}</b><span>Demo calls</span></div><div><b>${x.exam ?? '–'}${x.exam != null ? '%' : ''}</b><span>Final exam</span></div><div><b>${x.practice ?? '–'}${x.practice != null ? '%' : ''}</b><span>Practice</span></div></div>`;
   if (boss) { S.trBossBox = () => { const nb = new Set((r.coursePeople || []).map((p) => p.username)); return `<div class="card"><h3 style="margin-top:0">👥 Who takes the course</h3><p class="small muted" style="margin:.2rem 0 .4rem">Only the people you tick see the 🎓 Newbie course (and get the English trainer).</p><div class="row" style="gap:.4rem;flex-wrap:wrap">${(r.staff || []).map((u) => `<label class="chip-btn ${nb.has(u.username) ? 'on' : ''}" style="cursor:pointer"><input type="checkbox" data-nb="${esc(u.username)}" ${nb.has(u.username) ? 'checked' : ''} style="display:none">${esc(u.name)}</label>`).join('')}</div></div>`; }; }
   const isDone = (s0, c = C) => (s0.kind === 'dialogues' ? s0.ds.every((d) => (c.dlg || []).includes(d.id)) : !!c.steps?.[s0.id]);
   const cur = steps.findIndex((s0) => !isDone(s0)), done = steps.filter((s0) => isDone(s0)).length, pct = Math.round((done / steps.length) * 100);
-  const icon = { read: '📖', say: '🔁', rule: '📏', demo: '📞', dialogues: '💬' };
+  const icon = { read: '📖', say: '🔁', rule: '📏', demo: '📞', dialogues: '💬', rapid: '⚡' };
   const H0 = C.hist || {}, tries = (id) => H0[id] || [], when = (t) => new Date(t).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   const allTries = Object.entries(H0).flatMap(([id, xs]) => xs.map((x) => ({ ...x, id }))).sort((a, b) => b.at - a.at);
   const titleOf = (id) => steps.find((s0) => s0.id === id)?.title || id;
@@ -3915,6 +3926,8 @@ function trNewbie(box, r) {
   box.querySelectorAll('[data-reset]').forEach((b) => b.onclick = () => withBtn(b, async () => { if (!confirm('Start the course again for this person?')) return; await api('/api/trainer/course', { method: 'POST', body: { reset: true, username: b.dataset.reset } }); trainerView(document.getElementById('view')); }));
   box.querySelectorAll('[data-step]').forEach((b) => b.onclick = () => {
     const i = +b.dataset.step, s0 = steps[i], preview = boss && !r.isNewbie; // owner / admin only check the steps
+    if (s0.kind === 'rapid') return trRapid(r, { onDone: (avg, right) => { if (preview) return; const passed = avg >= s0.pass;
+      api('/api/trainer/course', { method: 'POST', body: { step: s0.id, score: avg, passed, note: `${right}/10 right` } }).catch(() => {}); toast(passed ? `✅ Passed with ${avg}%` : `${avg}% – you need ${s0.pass}%. Try again – new questions every time.`, !passed); }, after: () => trainerView(document.getElementById('view')) });
     if (s0.kind === 'demo') {
       const tries = { n: 0 };
       const go = () => trBotCall(r, null, s0.voice, { party: s0.party, hard: s0.hard, onDone: (avg, complete, info = {}) => { tries.n++; if (preview) return;
@@ -3948,6 +3961,72 @@ function trNewbie(box, r) {
       btn.onclick = () => withBtn(btn, async () => { closeModal(); if (preview) return; if (s0.kind === 'dialogues') { await api('/api/trainer/course', { method: 'POST', body: { dlg: s0.ds.map((d) => d.id) } }); trainerView(document.getElementById('view')); } else mark(s0.id); });
     });
   });
+}
+/* ----- ⚡ Rapid fire: 10 random questions, a few seconds each, results and the right answers only at the end ----- */
+const TR_RAPID_SECS = 12;
+function trRapidPool(r) {
+  const out = [], seen = new Set();
+  for (const d of r.dialogues.concat(trGenScenarios(r), r.botLearn || [])) {
+    if (d.practiceOnly || (d.fromCall && !d.reviewed)) continue;
+    d.lines.forEach((l, i) => { const n = d.lines[i + 1];
+      if (l.who !== 'them' || !n || n.who !== 'me' || trWords(l.text).length < 3 || trWords(n.text).length < 3) return;
+      const key = l.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); if (seen.has(key)) return; seen.add(key);
+      const want = trRefine(trPref(r, n.hint || n.text));
+      out.push({ key, party: d.party, q: l.text, want, accepted: [want, n.text, ...(n.hint ? [n.hint] : []), ...((r.alts || {})[n.text] || []), ...((r.alts || {})[want] || []), ...((r.accept || {})[n.text] || []), ...((r.accept || {})[want] || [])] });
+    });
+  }
+  return out;
+}
+function trRapid(r, opts = {}) {
+  const pool = trRapidPool(r); if (pool.length < 10) { toast('Not enough dialogues yet for a rapid test', true); return; }
+  const LS = 'trRapidSeen:' + S.me.username, old = new Set(JSON.parse(localStorage.getItem(LS) || '[]'));
+  const fresh = pool.filter((x) => !old.has(x.key)), base = fresh.length >= 10 ? fresh : pool; // new questions every time
+  const Q = base.slice().sort(() => Math.random() - 0.5).slice(0, 10);
+  localStorage.setItem(LS, JSON.stringify([...old, ...Q.map((x) => x.key)].slice(-Math.max(10, pool.length - 10))));
+  const R = { i: -1, ans: [], timer: null, left: 0, stop: null, got: '' };
+  const ov = document.createElement('div'); ov.className = 'tr-focus tr-rapid'; document.body.appendChild(ov); document.body.classList.add('tr-focus-on');
+  const close = () => { clearInterval(R.timer); try { R.stop?.(); } catch { /* */ } try { speechSynthesis.cancel(); } catch { /* */ } ov.remove(); document.body.classList.remove('tr-focus-on'); opts.after?.(); };
+  const score = (x, said) => { if (!said) return 0; let sc = Math.round(Math.max(...x.accepted.map((a) => trSim(said, a))) * 100);
+    if (x.party !== 'driver' && /\b(make|model)\b/i.test(said) && /\b(make|model|vehicle|car)\b/i.test(x.want)) sc = Math.max(sc, 85);
+    if (/\b(hold on|let me check)\b/i.test(said) && /\b(hold on|let me check)\b/i.test(x.want)) sc = Math.max(sc, 80); return sc; };
+  const next = () => {
+    clearInterval(R.timer); try { R.stop?.(); } catch { /* */ } R.stop = null;
+    if (R.i >= 0) { const said = trFix(R.got.trim()); R.ans.push({ said, sc: score(Q[R.i], said) }); }
+    R.i++; R.got = ''; if (R.i >= Q.length) return results();
+    const x = Q[R.i]; R.left = TR_RAPID_SECS;
+    ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-top"><div class="row between"><b>⚡ Rapid fire</b><span class="small">${R.i + 1} / ${Q.length}</span><button class="sm ghost" id="rqX">✕</button></div><div class="tr-bar"><span id="rqBar" style="width:100%"></span></div></div>
+      <div class="tr-f-mid"><div class="tr-rq-who">${TR_PARTY[x.party]} says:</div><div class="tr-rq-q">“${esc(x.q)}”</div><div class="tr-rq-time"><b id="rqT">${R.left}</b>s</div><div class="tr-livetext me" id="rqLive"></div></div>
+      <div class="tr-f-bot"><button type="button" id="rqMic" class="tr-me">🎤 Tap and answer</button><div class="row" style="gap:.4rem;margin-top:.4rem"><input id="rqType" placeholder="…or type and press Enter" style="flex:1"><button class="sm secondary" id="rqNext">Next ➜</button></div></div></div>`;
+    ov.querySelector('#rqX').onclick = () => { if (confirm('Stop the rapid test?')) close(); };
+    ov.querySelector('#rqNext').onclick = () => { if (!R.got) R.got = ov.querySelector('#rqType').value; next(); };
+    const ty = ov.querySelector('#rqType'); ty.onkeydown = (e) => { if (e.key === 'Enter') { R.got = ty.value; next(); } };
+    const mic = ov.querySelector('#rqMic'), live = ov.querySelector('#rqLive');
+    const listen = () => { if (R.stop) return; mic.classList.add('on'); mic.textContent = '🎤 Listening… tap when done';
+      R.stop = trListen((t) => { R.got = t; live.textContent = '🧑 ' + t; }, { continuous: true, whole: true }); };
+    mic.onclick = () => { if (R.stop) { mic.textContent = '⏳ …'; const f = R.stop; R.stop = null; try { f(); } catch { /* */ } setTimeout(next, 900); } else listen(); }; /* the last words come in after the mic stops */
+    trSpeak(x.q, 1.0); setTimeout(() => { if (R.i === Q.indexOf(x) && !R.stop && !R.got) listen(); }, Math.min(4500, 700 + x.q.length * 45)); /* the mic opens by itself after the question */
+    R.timer = setInterval(() => { R.left--; const t = ov.querySelector('#rqT'), b = ov.querySelector('#rqBar'); if (t) t.textContent = R.left; if (b) b.style.width = (R.left / TR_RAPID_SECS) * 100 + '%';
+      if (R.left <= 0) { clearInterval(R.timer); const f = R.stop; R.stop = null; try { f?.(); } catch { /* */ } setTimeout(next, 700); } }, 1000);
+  };
+  const results = () => {
+    const avg = Math.round(R.ans.reduce((a, b) => a + b.sc, 0) / R.ans.length), right = R.ans.filter((a) => a.sc >= 50).length;
+    opts.onDone?.(avg, right);
+    api('/api/trainer/score', { method: 'POST', body: { score: avg, lines: R.ans.length } }).catch(() => {});
+    const weak = R.ans.map((a, k) => (a.sc < 50 && a.said ? a.said : null)).filter(Boolean); if (weak.length) api('/api/trainer/said', { method: 'POST', body: { lines: weak } }).catch(() => {}); /* weak answers → Coach */
+    ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-top"><div class="row between"><b>⚡ Rapid fire – results</b><button class="sm ghost" id="rqX">✕</button></div></div>
+      <div class="tr-f-mid tr-log"><div class="tr-score"><div><b>${avg}%</b><span>Score</span></div><div><b>${right}/${R.ans.length}</b><span>Right</span></div></div>
+      ${Q.map((x, k) => { const a = R.ans[k], ok = a.sc >= 50, g = a.said ? trGrammar(a.said) : { tips: [] }, miss = a.said ? trMissing(a.said, x.want) : [];
+        return `<div class="tr-fb ${ok ? 'ok' : 'bad'}" style="text-align:left"><div class="small muted">${k + 1}. ${TR_PARTY[x.party]}: “${esc(x.q)}”</div>
+          <div>${ok ? '✓' : '✗'} <b>${a.sc}%</b> – you said: ${a.said ? `“${esc(a.said)}”` : '<i>nothing (time ran out)</i>'}</div>
+          ${ok && a.sc >= 85 ? '' : `<div>✅ Correct answer: <b>${esc(x.want)}</b> <button class="sm ghost" data-say="${esc(x.want)}">🔊</button></div>`}
+          ${miss.length && !ok ? `<div class="small">💡 Hint: use the words <b>${esc(miss.slice(0, 5).join(', '))}</b></div>` : ''}${g.tips.length ? `<div class="small">✏️ ${esc(g.tips.join(' '))}</div>` : ''}</div>`; }).join('')}</div>
+      <div class="tr-f-bot"><button id="rqAgain" class="tr-me" style="position:static">⚡ New rapid test (new questions)</button><button class="secondary" id="rqClose" style="width:100%;margin-top:.4rem">Close</button></div></div>`;
+    ov.querySelectorAll('[data-say]').forEach((b) => b.onclick = () => trSpeak(b.dataset.say));
+    ov.querySelector('#rqX').onclick = close; ov.querySelector('#rqClose').onclick = close;
+    ov.querySelector('#rqAgain').onclick = () => { ov.remove(); document.body.classList.remove('tr-focus-on'); trRapid(r, opts); };
+  };
+  ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-mid" style="text-align:center;padding-top:3rem"><h2>⚡ Rapid fire</h2><p>10 quick questions from drivers, customers and insurance.<br>You have <b>${TR_RAPID_SECS} seconds</b> for each answer – answer fast!<br>The mic opens by itself after each question.<br>Results and the right answers come at the end.</p><button id="rqGo" class="tr-me" style="position:static">▶ Start</button><button class="secondary" id="rqX" style="width:100%;margin-top:.5rem">Cancel</button></div></div>`;
+  ov.querySelector('#rqX').onclick = close; ov.querySelector('#rqGo').onclick = () => next();
 }
 /* ----- 📞 Call with bot: a random driver / customer / insurance call in focus mode; feedback after every answer ----- */
 /** the answer the team prefers for a suggestion (after a 👎 "mine is better") */
@@ -4150,7 +4229,8 @@ function trPractice(box, r) {
   const paint = () => {
     if (!P.d) {
       box.innerHTML = `<div class="card tr-botcard"><h3 style="margin-top:0">📞 Call with bot</h3><p class="small muted" style="margin:.2rem 0 .5rem">A random driver, customer or insurance call from your dialogues and real calls – full screen, like a real call. You get feedback after every answer.</p><button id="trBot" class="tr-me" style="position:static">📞 Start a call with the bot</button>
-          <button id="trBotV" class="secondary" style="width:100%;margin-top:.5rem">🎧 Voice only – no text, the bot only speaks (💡 Hint if you need it)</button></div>
+          <button id="trBotV" class="secondary" style="width:100%;margin-top:.5rem">🎧 Voice only – no text, the bot only speaks (💡 Hint if you need it)</button>
+          <button id="trRapid" class="secondary" style="width:100%;margin-top:.5rem">⚡ Rapid fire – 10 quick questions, answer fast</button></div>
         <div id="trLogs"></div>
         <div class="card"><h3 style="margin-top:0">Who do you want to talk to?</h3>
         <div class="chips">${[['any', '🎲 Anyone'], ...Object.entries(TR_PARTY), ['calls', '📞 Real calls']].map(([k, l]) => `<button type="button" class="chip-btn ${P.party === k ? 'on' : ''}" data-pp="${k}">${l}</button>`).join('')}</div>
@@ -4160,6 +4240,7 @@ function trPractice(box, r) {
       box.querySelector('#trGo').onclick = () => start(pick());
       box.querySelector('#trBot').onclick = () => trBotCall(r, null, false);
       box.querySelector('#trBotV').onclick = () => trBotCall(r, null, true);
+      box.querySelector('#trRapid').onclick = () => trRapid(r, { after: () => trainerView(document.getElementById('view')) });
       trBotLogs(box.querySelector('#trLogs'), r);
       box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => start(ds.find((d) => d.id === b.dataset.pd)));
       return;
@@ -4318,10 +4399,10 @@ function trHelp(box, r) {
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
       else if (trWords(text).length >= 4) row.unclear = true; // a real sentence we can't understand → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
-      if (!row.reply && t0 && t0.s >= 0.12 && t0.reply && trWords(text).length >= 2) { /* 🤔 not clear – best guess from what the app knows */
+      if (!row.reply && t0 && t0.reply && trGuessOk(text, t0)) { /* 🤔 not clear – best guess, only a line from the training that shares real words with what was heard */
         row.guess = t0.text; row.match = t0; delete row.unclear;
         row.reply = /make and model/i.test(t0.reply) && t0.later && asked ? t0.later.replace(/^(are you there(,? (sir|ma'?am))?\?\s*)?(thank you for holding\.?\s*)?/i, '') : t0.reply; }
-      else if (row.reply && !row.byRule && t0 && t0.s < 0.5) row.guess = t0.text; /* a weak match is a guess too – say so */
+      else if (row.reply && !row.byRule && t0 && t0.s < 0.5) { if (trGuessOk(text, t0)) row.guess = t0.text; else { delete row.reply; delete row.hold; row.match = null; if (trWords(text).length >= 4) row.unclear = true; } } /* a weak match: only keep it when it really fits */
       if (row.guess) row.guessReply = row.reply;
     }
     const ETA = r.eta || '40 to 50 minutes';
