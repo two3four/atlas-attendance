@@ -865,7 +865,9 @@ function migrate(state) {
   // Markups from January 2027: 150 markups for EACH person, no hidden goal; the bonus is for every markup above 150
   if (!state.markupsPerPerson150) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 150 }; state.markupsPerPerson150 = true; }
   // Markups from January 2027: 175 each (Raheel too), the Rs 50 bonus counts every markup above 150
-  if (!state.markupsPerPerson175) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 175, bonusFrom: 150 }; state.markupsPerPerson175 = true; }
+  if (!state.markupsPerPerson175) { state.markupsPerPerson175 = true; }
+  // Markups from January 2027: 150 each for the team (unlocks the Rs 50 bonus), a team goal of 700 everyone sees, and the rest is the admin's silent target
+  if (!state.markupsGoal700) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 150, bonusFrom: 150, goal: 700 }; state.markupsGoal700 = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1471,7 +1473,9 @@ function autoMonthlyShare(pid) {
 /** From a set month a project can switch to a fixed target for EACH person (no team split, no hidden goal). */
 const perPersonOn = (pr, month) => !!(pr?.perPerson?.from && month >= pr.perPerson.from);
 const teamMonthlyFor = (pr, month) => (perPersonOn(pr, month) ? null : pr?.teamMonthlyTarget ?? null);
-const stretchFor = (pr, month) => (perPersonOn(pr, month) ? null : pr?.stretchMonthlyTarget || null);
+const stretchFor = (pr, month) => (perPersonOn(pr, month) ? pr.perPerson.goal || null : pr?.stretchMonthlyTarget || null); /* per-person months: the team goal (everyone sees it) */
+/** the admin's silent share of the team goal: goal − everyone's own targets (only owner / admin see it) */
+const adminSilentTarget = (pr, month) => { if (!perPersonOn(pr, month) || !pr.perPerson.goal) return null; const t = projectMembers(pr.id).reduce((x, u) => x + monthlyTargetFor(u, u.projects.find((a) => a.projectId === pr.id), month), 0); return Math.max(0, pr.perPerson.goal - t); };
 function monthlyTargetFor(u, a, month) {
   const pr0 = projectById(a.projectId);
   if (perPersonOn(pr0, month)) return a.personTarget ?? pr0.perPerson.target; /* e.g. Markups from January 2027: 150 each */
@@ -2188,7 +2192,7 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
   const adminMonth = adminMonthDone(pr.id, month);
   const monthDone = Math.round((people.reduce((x, p2) => x + p2.done, 0) + (pr.includeAdmin ? adminMonth : 0)) * 100) / 100;
   let stretch = null;
-  if (showStretch && stretchFor(pr, month)) {
+  if ((showStretch || perPersonOn(pr, month)) && stretchFor(pr, month)) {
     // team per-day pace still needed to reach the hidden goal (working days left, from today)
     let daysLeft = 0;
     if (month === monthOf(today)) {
@@ -2198,7 +2202,7 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
       }
     }
     const left = Math.max(0, stretchFor(pr, month) - monthDone);
-    stretch = { target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
+    stretch = { open: perPersonOn(pr, month), target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
   }
   return {
     stretch,
@@ -3060,7 +3064,7 @@ function markupsForecast(month, now) {
       if (i <= lastDay) { done += v; if (teamWorks && (i < lastDay || v > 0)) days++; else if (teamWorks && i === lastDay) left++; } else if (teamWorks) left++;
     }
     admin = { done, projected: Math.round(done + (days ? done / days : 0) * left) };
-    if (perPersonOn(pr, month)) { const au = adminProfileUser(); Object.assign(admin, { username: au, target: pr.perPerson.target, bonusFrom: pr.perPerson.bonusFrom ?? pr.perPerson.target }); } /* Raheel: same target and bonus as everyone */
+    if (perPersonOn(pr, month)) Object.assign(admin, { username: adminProfileUser(), silentTarget: adminSilentTarget(pr, month) }); /* the admin's silent share – no bonus */
   }
   const pv = projectValues(month, now, true).projects.find((x) => x.id === pr.id);
   const { frac } = memberValues(month, now);
@@ -5131,7 +5135,7 @@ async function api(req, res, url, body) {
         });
         return {
           id: pr.id, name: pr.name, unit: pr.unit, teamDailyTarget: pr.teamDailyTarget, members, includeAdmin: pr.includeAdmin,
-          adminDone: adminDone(pr.id, date), adminOwn: db.work[workKey(ADMIN_KEY, pr.id, date)] ?? null, adminShared: sharedShare(ADMIN_KEY, pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
+          adminTarget: adminSilentTarget(pr, mo), teamGoal: perPersonOn(pr, mo) ? pr.perPerson.goal || null : null, adminDone: adminDone(pr.id, date), adminOwn: db.work[workKey(ADMIN_KEY, pr.id, date)] ?? null, adminShared: sharedShare(ADMIN_KEY, pr.id, date), adminMonthDone: adminMonthDone(pr.id, mo),
           staffDone: members.reduce((x, m2) => x + (m2.done || 0), 0),
           shared: sharedFor(pr.id, date).map((e) => ({ ...e, people: e.people.map((x) => ({ ...x, name: findUser(x.username)?.name || x.username })) })),
           sharedTotal: sharedFor(pr.id, date).reduce((x, e) => x + e.count, 0),
