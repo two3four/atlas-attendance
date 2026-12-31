@@ -850,6 +850,18 @@ function migrate(state) {
   }
   // the saved calls so far were checked and cleaned by hand
   if (state.trainer && !state.trainerReviewed) { for (const d of state.trainer.dialogues) if (d.fromCall) d.reviewed = true; state.trainerReviewed = true; }
+  // clean-up: answers learned from cut-off speech ("Of your Ve.") – the learned pairs go to the review list, the rest is removed
+  if (state.trainer && !state.trainerClean2) {
+    const T = state.trainer; T.pending = T.pending || [];
+    for (const d of T.dialogues.filter((x) => x.learned)) for (let i = 0; i + 1 < d.lines.length; i += 2) if (d.lines[i].who === 'them' && d.lines[i + 1].who === 'me')
+      T.pending.push({ id: crypto.randomBytes(6).toString('hex'), status: 'new', party: d.party, q: d.lines[i].text, a: d.lines[i + 1].text, said: '', hint: '', callId: '', callTitle: 'Learned earlier (👎 / Learn my answer) – please check', by: '', name: 'the team', at: Date.now() });
+    T.dialogues = T.dialogues.filter((x) => !x.learned);
+    T.prefer = {};
+    const keep = 'Yeah, there is no ticket available right now, but if there is any ticket, I will send it to you right away.';
+    T.alts = { [keep]: ["Yes, there is a ticket available. I'm going to assign it to you right away.", 'Not right now, but if anything comes up, I will send it to you right away.'] };
+    T.accept = {};
+    state.trainerClean2 = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3668,7 +3680,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, pending: me.role === 'owner' || me.role === 'admin' ? (T.pending || []).filter((x) => x.status === 'new') : null, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, accept: T.accept || {}, pending: me.role === 'owner' || me.role === 'admin' ? (T.pending || []).filter((x) => x.status === 'new') : null, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
         staff: me.role === 'owner' || me.role === 'admin' ? db.users.filter((u) => u.role !== 'owner' && u.role !== 'admin' && u.active !== false).map((u) => ({ username: u.username, name: displayName(u.username) })) : null, botLearn: (T.botLogs || []).slice(0, 150).map((L) => ({ id: 'bot-' + L.id, party: L.party, title: '🤖 ' + L.title, lines: L.lines.reduce((out, l, i, all) => { // only caller line → good or corrected answer pairs
   if (l.who !== 'me') return out; const good = l.corrected || (l.score >= 60 && !(l.tips || []).length ? l.text : ''); const q = all[i - 1];
   if (good && q && q.who === 'them') out.push({ who: 'them', text: q.text }, { who: 'me', text: good }); return out; }, []) })).filter((d) => d.lines.length), botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
@@ -3714,7 +3726,13 @@ async function api(req, res, url, body) {
       if (!sug) bad('Missing suggestion');
       T.votes = T.votes || {}; const v = T.votes[sug] = T.votes[sug] || { up: 0, down: 0 };
       if (body.accept) { v.up++; if (T.prefer?.[sug] && body.keepOriginal) delete T.prefer[sug]; }
+      else if (!(me.role === 'owner' || me.role === 'admin')) { // staff: the owner / admin checks it first
+        if (!better || better.split(/\s+/).length < 3) bad('Your answer is too short');
+        T.pending = T.pending || []; T.pending.push({ id: crypto.randomBytes(6).toString('hex'), status: 'new', party: ['driver', 'client', 'insurance'].includes(body.party) ? body.party : 'client', q: String(body.context || '').trim().slice(0, 400) || '(no question)', a: better, said: '', hint: sug, callId: '', callTitle: body.fromBot ? 'Bot call – “my answer is right”' : 'Live call – “mine is better”', by: me.username, name: displayName(me.username), at: now });
+        await saveDb(); return send(res, 200, { prefer: T.prefer || {}, review: true });
+      }
       else {
+        if (!better || better.split(/\s+/).length < 4) bad('Your answer is too short – it may have been cut off');
         if (!better || better.split(/\s+/).length < 2) bad('Missing your answer');
         if (!body.learnOnly) { // (learnOnly: the app had no answer – only learn it for this question)
           v.down++; T.prefer = T.prefer || {}; T.prefer[sug] = better;
@@ -3782,8 +3800,9 @@ async function api(req, res, url, body) {
       await saveDb(); return send(res, 200, st[key]);
     }
     if (p === '/api/trainer/alt' && m === 'POST') { // a good answer in the dispatcher's own words – accepted next time too
-      T.alts = T.alts || {}; const want = String(body.want || '').trim().slice(0, 400), said = String(body.said || '').trim().slice(0, 400);
-      if (want && said && said.split(/\s+/).length >= 3) { const a = T.alts[want] = T.alts[want] || []; if (!a.some((x) => x.toLowerCase() === said.toLowerCase())) { a.push(said); if (a.length > 6) a.shift(); } }
+      if (!(me.role === 'owner' || me.role === 'admin')) return send(res, 200, { ok: false }); // only the owner's / admin's wording is learned directly
+      T.accept = T.accept || {}; const want = String(body.want || '').trim().slice(0, 400), said = String(body.said || '').trim().slice(0, 400);
+      if (want && said && said.split(/\s+/).length >= 4) { const a = T.accept[want] = T.accept[want] || []; if (!a.some((x) => x.toLowerCase() === said.toLowerCase())) { a.push(said); if (a.length > 6) a.shift(); } }
       await saveDb(); return send(res, 200, { ok: true });
     }
     if (p === '/api/trainer/drill' && m === 'POST') { // a sentence practised 10 times

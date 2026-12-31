@@ -3647,10 +3647,17 @@ function trSpeak(text, rate = 0.92, onFail) {
 }
 const TR_REC = window.SpeechRecognition || window.webkitSpeechRecognition;
 /** One listening session: calls onText(text, final) – returns a stop function. */
-function trListen(onText, { continuous = false, onEnd } = {}) {
+function trListen(onText, { continuous = false, onEnd, whole = false } = {}) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome (or type)', true); return null; }
   const r = new TR_REC(); r.lang = 'en-US'; r.interimResults = true; r.continuous = continuous; let stopped = false;
-  r.onresult = (e) => { for (let i = e.resultIndex; i < e.results.length; i++) onText(e.results[i][0].transcript.trim(), e.results[i].isFinal); };
+  const done = []; // whole: every finished piece of what was said (phones split one sentence into pieces and restart the mic)
+  r.onresult = (e) => {
+    if (!whole) { for (let i = e.resultIndex; i < e.results.length; i++) onText(e.results[i][0].transcript.trim(), e.results[i].isFinal); return; }
+    let cur = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript.trim(); if (!t) continue;
+      if (e.results[i].isFinal) { const last = done[done.length - 1]; if (last && t.toLowerCase().startsWith(last.toLowerCase())) done[done.length - 1] = t; else if (!last || !last.toLowerCase().endsWith(t.toLowerCase())) done.push(t); } else cur = t; }
+    onText([...done, cur].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(), !cur);
+  };
   r.onerror = (e) => { if (e.error === 'not-allowed') toast('Allow the microphone for this app', true); };
   r.onend = () => { if (continuous && !stopped) { try { r.start(); } catch { /* */ } } else onEnd?.(); };
   try { r.start(); } catch { /* already */ }
@@ -3803,7 +3810,7 @@ function trDrill(text, startAt = 0, onDone, voiceOnly = false) {
     mic.onclick = () => {
       if (last) { const f = last; last = null; f(); return; }
       mic.textContent = '⏹ Listening… (tap when done)'; let got = '';
-      last = trListen((t, fin) => { got = t; res.textContent = t; if (fin) { const f = last; last = null; f?.(); } }, { onEnd: () => { last = null; mic.textContent = '🎤 Tap and say it'; if (got) check(got); } });
+      last = trListen((t, fin) => { got = t; res.textContent = t; if (fin) { const f = last; last = null; f?.(); } }, { whole: true, onEnd: () => { last = null; mic.textContent = '🎤 Tap and say it'; if (got) check(got); } });
     };
     const ty = m.querySelector('#dType'); const go = () => { if (ty.value.trim()) { check(ty.value.trim()); ty.value = ''; } };
     m.querySelector('#dTypeGo').onclick = go; ty.onkeydown = (e) => { if (e.key === 'Enter') go(); };
@@ -3943,10 +3950,11 @@ function trNewbie(box, r) {
 }
 /* ----- 📞 Call with bot: a random driver / customer / insurance call in focus mode; feedback after every answer ----- */
 /** the answer the team prefers for a suggestion (after a 👎 "mine is better") */
-const trPref = (r, t) => { let x = t, n = 0; while (x && r.prefer?.[x] && n++ < 3) x = r.prefer[x]; return x; };
-async function trVote(r, suggested, better, accept, context, party, learnOnly) {
+const trPref = (r, t) => { const p = t && r.prefer?.[t]; return p && trWords(p).length >= 4 ? p : t; }; /* one step only, and never a cut-off answer */
+async function trVote(r, suggested, better, accept, context, party, learnOnly, fromBot) {
   if (better) better = trRefine(better); // learn the cleaned-up version
-  const res = await api('/api/trainer/prefer', { method: 'POST', body: { suggested, better, accept, context, party, learnOnly } });
+  const res = await api('/api/trainer/prefer', { method: 'POST', body: { suggested, better, accept, context, party, learnOnly, fromBot } });
+  if (res.review) { toast('📨 Sent to the owner / admin – once approved, the app will use your answer'); return; }
   if (!accept && context && party) { let d = r.dialogues.find((x) => x.learned && x.party === party); if (!d) r.dialogues.push(d = { id: 'tmp', party, title: '🧠 Learned', learned: true, lines: [] }); d.lines.push({ who: 'them', text: context }, { who: 'me', text: better }); } // use it right away
   r.prefer = res.prefer; if (!accept && !learnOnly) { r.alts = r.alts || {}; (r.alts[suggested] = r.alts[suggested] || []).push(better); }
   toast(accept ? '👍 Thanks – the app will keep suggesting this' : '👎 Learned – your answer is now the first suggestion (the old one stays as another option)');
@@ -3987,7 +3995,7 @@ function trGenScenarios(r) {
   ];
 }
 function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
-  const ds = r.dialogues.concat(r.botLearn || []).filter((d) => !(d.fromCall && !d.reviewed) && d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)).filter((d) => !opts.party || d.party === opts.party); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
+  const ds = r.dialogues.filter((d) => !(d.fromCall && !d.reviewed) && !d.learned && !d.approved && d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)).filter((d) => !opts.party || d.party === opts.party); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
   if (!ds.length) return toast('Add some dialogues first', true);
   // weak scenarios come back more often; never-tried ones are likely too
   const st = r.botStats || {}, wgt = (x) => (st[x.id] ? Math.max(10, 110 - st[x.id].avg) : 80) * (x.fromCall || x.learned ? 1.6 : 1); // real calls come up more often
@@ -4019,7 +4027,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
         <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
       </div>
       <div class="tr-f-mid tr-log">${B.hard && !done ? `<p class="small muted" style="text-align:center;margin-top:1.5rem">🔥 <b>Hard test</b> – voice only, no hints, nothing is shown.<br>Listen, hold the button and answer.<br><br>Answers so far: <b>${B.scores.length}</b></p>` : B.log.map((x) => x.fb
-        ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}${x.score < 90 && !x.voted && trWords(x.said || '').length >= 3 ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" data-bup="${B.log.indexOf(x)}">👍 OK, I'll use it</button><button class="sm ghost" data-bdn="${B.log.indexOf(x)}">👎 My answer is better</button></div>` : x.voted ? `<br><span class="small muted">${x.voted === 'up' ? '👍 noted' : '👎 learned – your answer is now the best answer'}</span>` : ''}</div>`
+        ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}${x.score < 90 && !x.voted && trWords(x.said || '').length >= 3 ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" data-bup="${B.log.indexOf(x)}">👍 OK, I'll use it</button><button class="sm ghost" data-bdn="${B.log.indexOf(x)}">✅ My answer is right</button></div>` : x.voted ? `<br><span class="small muted">${x.voted === 'up' ? '👍 noted' : (S.me.role === 'owner' || S.me.role === 'admin' ? '✅ learned – your answer is used from now on' : '📨 sent to the owner / admin for review')}</span>` : ''}</div>`
         : `<div class="tr-msg ${x.who}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(who)}</span><br>${x.who !== 'me' && B.voice && !done ? '🔊 <i class="muted">(voice only)</i>' : esc(x.text)}</div>`).join('') || `<p class="small muted" style="text-align:center;margin-top:1.5rem">${esc(d.situation || '')}<br>Hold the button and answer like a real call.</p>`}</div>
       ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap;${B.voice || B.hard ? 'display:none' : ''}"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
         <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer</button></div>`}
@@ -4030,7 +4038,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     ov.querySelector('#bHint')?.addEventListener('click', () => { B.hintAt = B.hintAt === k ? null : k; if (B.hintAt === k) B.hints = (B.hints || 0) + 1; B.paint(); });
     ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(trModel(r, d.lines[k])));
     ov.querySelectorAll('[data-bup],[data-bdn]').forEach((b) => b.onclick = () => { const x = B.log[+(b.dataset.bup ?? b.dataset.bdn)]; const up = b.dataset.bup != null;
-      withBtn(b, async () => { await trVote(r, x.best, x.said, up, x.ctx, d.party); x.voted = up ? 'up' : 'down'; if (!up) { x.ok = true; const j = B.weak.lastIndexOf(x.said); if (j >= 0 && !x.tips?.length) B.weak.splice(j, 1); } B.paint(); }); });
+      withBtn(b, async () => { await trVote(r, x.best, x.said, up, x.ctx, d.party, false, true); x.voted = up ? 'up' : 'down'; if (!up) { x.ok = true; const j = B.weak.lastIndexOf(x.said); if (j >= 0 && !x.tips?.length) B.weak.splice(j, 1); } B.paint(); }); });
     ov.querySelector('#bSay')?.addEventListener('click', () => B.say(them.join(' ')));
     ov.querySelector('#bDeaf')?.addEventListener('click', () => openModal(`<h2>🔇 Can't hear the caller?</h2>
       <ul class="small" style="line-height:1.6"><li>Turn up the <b>media volume</b> (press the volume button while the call is on – not the ringer).</li><li><b>iPhone:</b> switch off <b>silent mode</b> (the switch on the side).</li>
@@ -4043,19 +4051,32 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     if (done) return;
     const answer = (said) => {
       said = trFix(said).trim(); if (!said) return;
-      them.forEach((t) => B.log.push({ who: 'them', text: t }));
+      { // 🧠 the bot listens: answer the dispatcher's own question, or react to what he decided, instead of blindly reading the script
+        const reply = (t, extra = {}) => { if (B.shownAt !== k) them.forEach((x) => B.log.push({ who: 'them', text: x })); B.shownAt = k; B.log.push({ who: 'me', text: said }); if (t) B.log.push({ who: 'them', text: t }); Object.assign(B, extra); B.paint(); if (t && B.speak) setTimeout(() => B.say(t), 450); };
+        const carLater = d.lines.slice(k).find((l) => l.car), carSaid = B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
+        const want0 = d.lines[k].text;
+        if (/\b(repeat|say (that|it) again|come again|pardon|didn'?t (get|catch|hear)|one more time)\b/i.test(said)) { const last = [...B.log].reverse().find((x) => x.who === 'them')?.text || them.join(' '); return reply('Sure. ' + last); }
+        if (d.party !== 'driver' && /\b(no driver|not available|don'?t have (a |any )?(driver|truck)|can'?t take|cannot take|can not take|drivers are (all )?busy|no one (is )?available|nobody (is )?available)\b/i.test(said) && /assign|take (a|it)|available|new ticket|we have a (ticket|tow)/i.test(d.lines.filter((l) => l.who === 'them').map((l) => l.text).join(' '))) {
+          const polite = /\b(sorry|apolog|unfortunately)\b/i.test(said), sc = polite ? 85 : 65;
+          B.scores.push(sc); B.log.push(...(B.shownAt !== k ? them.map((x) => ({ who: 'them', text: x })) : []), { who: 'me', text: said }, { fb: true, ok: true, score: sc, said, ctx: them.join(' '), best: "I'm sorry, all our drivers are busy right now, so we can't take this one. Please try another company.", tips: polite ? [] : ['Say sorry first when you say no.'], fixed: trGrammar(said).fixed });
+          B.log.push({ who: 'them', text: 'Okay, no problem. Thank you, we will send it to another company.' }); B.i = d.lines.length; B.paint(); if (B.speak) setTimeout(() => B.say('Okay, no problem. Thank you, we will send it to another company.'), 450); return; } /* he said no – the caller accepts and the call ends */
+        if (carLater && !carSaid && !/make and model/i.test(want0) && /\b(make|model|which (car|vehicle)|what (car|vehicle)|what kind of (car|vehicle))\b/i.test(said)) return reply(carLater.text); /* he asked the car at another moment – just tell him */
+        if (/\b(job id|job number|ticket number|reference( number)?|po number|claim number)\b/i.test(said) && !/job id|reference|ticket number/i.test(want0)) return reply(`It's job ID ${Math.floor(10000000 + Math.random() * 89999999)}.`);
+        if (d.party !== 'driver' && /\b(where (is|are) (you|the car|the vehicle|it)|pickup (address|location)|exact location|what('?s| is) the (address|location))\b/i.test(said) && !/address|location/i.test(want0)) return reply(trPick(["It's at the gas station on Main Street.", "It's in the parking lot behind the mall.", "It's on Highway 6, near exit 25."]));
+      }
+      if (B.shownAt !== k) them.forEach((t) => B.log.push({ who: 'them', text: t })); B.shownAt = k; /* show the caller's lines once */
       const ln = d.lines[k], orig = ln.text, hintAns = ln.hint && trGrammar(orig).tips.length ? ln.hint : null; // a real call: if the dispatcher's words had mistakes, the app's hint is the model answer
-      const want = trRefine(trPref(r, hintAns || orig)), accepted = [want, orig, ...(ln.hint ? [ln.hint] : []), ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || [])];
+      const want = trRefine(trPref(r, hintAns || orig)), accepted = [want, orig, ...(ln.hint ? [ln.hint] : []), ...((r.alts || {})[orig] || []), ...((r.alts || {})[want] || []), ...((r.accept || {})[orig] || []), ...((r.accept || {})[want] || [])];
       let score = Math.round(Math.max(...accepted.map((a) => trSim(said, a))) * 100); const g = trGrammar(said);
       const carGiven = d.lines.slice(0, k).some((l) => l.car) || B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
       if (d.party !== 'driver' && !carGiven && /\b(make|model)\b/i.test(said) && /\b(vehicle|car|make|model|details)\b/i.test(want)) score = Math.max(score, 85); // asking the make and model is always right before you know the ticket
       const needCar = /make and model/i.test(want) && !/\b(make|model|vehicle|car)\b/i.test(said) && d.lines.slice(k + 1).some((l) => l.car);
-      const ok = score >= 60 && !needCar;
+      const ok = score >= 50 && !needCar; /* half right is accepted */
       const usedHint = B.hintAt === k; B.hintAt = null;
       if (usedHint) score = Math.min(score, 60); /* a hinted answer counts at most 60% */
       B.log.push({ who: 'me', text: said }, { fb: true, ok, score, said, ctx: them.join(' '), best: want, tips: needCar ? ['You forgot to ask the make and model of the vehicle.', ...g.tips] : g.tips, fixed: g.fixed });
       B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length || needCar) B.weak.push(said);
-      if (ok && score < 95 && !g.tips.length) api('/api/trainer/alt', { method: 'POST', body: { want, said } }).catch(() => {}); // learn his good wording
+      if (ok && score < 95 && !g.tips.length && trWords(said).length >= 4 && (S.me.role === 'owner' || S.me.role === 'admin')) api('/api/trainer/alt', { method: 'POST', body: { want, said: trRefine(said) } }).catch(() => {}); /* learn the owner's / admin's good wording (accepted next time, not shown as a hint) */
       if (needCar) { B.log.push({ who: 'them', text: trPick(['Hello? Can you check it for me?', 'So what do you need from me?', 'Okay… can you look it up?']) }); B.paint(); return; } // the bot waits until he asks for the car
       B.i = k + 1; B.paint(); const nx = themNow(); if (B.speak && nx.length) setTimeout(() => B.say(nx.join(' ')), 450); /* let the mic let go of the speaker first */
     };
@@ -4065,7 +4086,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     mic.onpointerdown = (e) => {
       e.preventDefault(); if (B.listening) return; let got = '';
       mic.classList.add('on'); mic.textContent = '🎤 Listening… (let go when done)';
-      B.listening = trListen((t) => { got = t; live.innerHTML = B.hard ? '<div class="tr-livetext me">🎤 …</div>' : `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; }, { continuous: true });
+      B.listening = trListen((t) => { got = t; live.innerHTML = B.hard ? '<div class="tr-livetext me">🎤 …</div>' : `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; }, { continuous: true, whole: true });
       const up = () => { document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up);
         setTimeout(() => { const f = B.listening; B.listening = null; try { f?.(); } catch { /* */ } answer(got); }, 350); };
       document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up);
