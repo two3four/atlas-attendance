@@ -3514,7 +3514,7 @@ async function slipCard(el, r) {
   let bonus = t.bonus || 0, bonusNote = t.bonusNote || '', note = t.slipNote || '', extra = t.extraBonus || 0, extraNote = t.extraNote || '';
   // owner: suggest the markups bonus (Rs per markup above target)
   let mk = null;
-  if (isOwner()) { try { const f = await api('/api/owner/markups-forecast?month=' + S.month); const x = f?.people?.find((y) => y.username === u.username); if (x && f.bonus?.amount) { const extra = Math.max(0, x.done - x.target); const b = f.bonus.mode === 'per10' ? Math.floor(extra / 10) * f.bonus.amount : extra * f.bonus.amount; if (b) mk = { extra, b }; } } catch {} }
+  if (isOwner()) { try { const f = await api('/api/owner/markups-forecast?month=' + S.month); const x = f?.people?.find((y) => y.username === u.username) || (f?.admin?.username === u.username && f.admin.target ? f.admin : null); if (x && f.bonus?.amount) { const from = x.bonusFrom ?? x.target, extra = Math.max(0, x.done - from); const b = f.bonus.mode === 'per10' ? Math.floor(extra / 10) * f.bonus.amount : extra * f.bonus.amount; if (b) mk = { extra, b, from }; } } catch {} }
   const amt = (d) => d.deduction + (d.waived || 0);
   const calc = () => {
     const all = lines.reduce((a, d) => a + amt(d), 0);
@@ -3541,7 +3541,7 @@ async function slipCard(el, r) {
         <div class="small muted" style="margin-top:.2rem">Tick a line = don't deduct it (you allow it).</div>` : '<p class="small muted">No deductions this month. 👍</p>'}
       <h3 style="margin:.7rem 0 .3rem">Bonus from manager</h3>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slBonus" inputmode="numeric" value="${bonus || ''}" placeholder="0" style="width:7rem"><input id="slBonusNote" placeholder="What for (e.g. markups, Eid)" value="${esc(bonusNote)}"></div>
-      ${mk ? `<button type="button" class="ghost sm" id="slMk" style="margin-top:.3rem">+ Markups bonus: ${num(mk.extra)} above target = ${money(mk.b)}</button>` : ''}
+      ${mk ? `<button type="button" class="ghost sm" id="slMk" style="margin-top:.3rem">+ Markups bonus: ${num(mk.extra)} above ${num(mk.from)} = ${money(mk.b)}</button>` : ''}
       <h3 style="margin:.7rem 0 .3rem">Extra bonus</h3>
       <div class="row" style="gap:.4rem;flex-wrap:nowrap">Rs <input id="slExtra" inputmode="numeric" value="${extra || ''}" placeholder="0" style="width:7rem"><input id="slExtraNote" placeholder="What for (e.g. Eid, overtime, performance)" value="${esc(extraNote)}"></div>
       <div style="margin-top:.5rem"><input id="slNote" placeholder="Note on the slip (optional)" value="${esc(note)}"></div>
@@ -3558,7 +3558,7 @@ async function slipCard(el, r) {
     X.oninput = () => { extra = Number(X.value.replace(/[^\d.]/g, '')) || 0; el.querySelector('#slTot').innerHTML = totHTML(); };
     el.querySelector('#slExtraNote').oninput = (e) => { extraNote = e.target.value; };
     el.querySelector('#slNote').oninput = (e) => { note = e.target.value; };
-    el.querySelector('#slMk')?.addEventListener('click', () => { bonus = (Number(bonus) || 0) + mk.b; bonusNote = bonusNote || `Markups: ${mk.extra} above target`; mk = null; paint(); });
+    el.querySelector('#slMk')?.addEventListener('click', () => { bonus = (Number(bonus) || 0) + mk.b; bonusNote = bonusNote || `Markups: ${mk.extra} above ${mk.from}`; mk = null; paint(); });
     el.querySelector('#slSave').onclick = (e) => withBtn(e.target, async () => {
       bonus = Number(B.value.replace(/[^\d.]/g, '')) || 0;
       await api('/api/admin/slip', { method: 'PUT', body: { username: u.username, month: S.month, waiveAll, waived: [...waived], bonus, bonusNote, extra: Number(X.value.replace(/[^\d.]/g, '')) || 0, extraNote, note } });

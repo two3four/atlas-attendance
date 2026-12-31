@@ -864,6 +864,8 @@ function migrate(state) {
   }
   // Markups from January 2027: 150 markups for EACH person, no hidden goal; the bonus is for every markup above 150
   if (!state.markupsPerPerson150) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 150 }; state.markupsPerPerson150 = true; }
+  // Markups from January 2027: 175 each (Raheel too), the Rs 50 bonus counts every markup above 150
+  if (!state.markupsPerPerson175) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 175, bonusFrom: 150 }; state.markupsPerPerson175 = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -3046,7 +3048,8 @@ function markupsForecast(month, now) {
       else if (works) wdLeft++;
     }
     const perDay = wdDone ? done / wdDone : 0;
-    return { username: u.username, name: u.name, done, target: monthlyTargetFor(u, a, month), perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
+    const tg = monthlyTargetFor(u, a, month);
+    return { username: u.username, name: u.name, done, target: tg, bonusFrom: perPersonOn(pr, month) ? pr.perPerson.bonusFrom ?? tg : tg, perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
   });
   // admin markups (credited to Raheel) – same per-day pace over the team's working days
   let admin = null;
@@ -3057,6 +3060,7 @@ function markupsForecast(month, now) {
       if (i <= lastDay) { done += v; if (teamWorks && (i < lastDay || v > 0)) days++; else if (teamWorks && i === lastDay) left++; } else if (teamWorks) left++;
     }
     admin = { done, projected: Math.round(done + (days ? done / days : 0) * left) };
+    if (perPersonOn(pr, month)) { const au = adminProfileUser(); Object.assign(admin, { username: au, target: pr.perPerson.target, bonusFrom: pr.perPerson.bonusFrom ?? pr.perPerson.target }); } /* Raheel: same target and bonus as everyone */
   }
   const pv = projectValues(month, now, true).projects.find((x) => x.id === pr.id);
   const { frac } = memberValues(month, now);
