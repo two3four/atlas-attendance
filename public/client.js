@@ -3636,7 +3636,10 @@ function trListen(onText, { continuous = false, onEnd } = {}) {
 async function trainerView(v) {
   S.trTab = S.trTab || 'help';
   const r = await api('/api/trainer'); S.trData = r;
-  const tabs = [['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['coach', '🧑‍🏫 Coach'], ['library', '📚 Teach / dialogues']];
+  const boss = S.me.role === 'owner' || S.me.role === 'admin';
+  if (S.trTab === 'newbie' && !(boss || r.isNewbie)) S.trTab = 'help';
+  if (!S.trTabSet && r.isNewbie) { S.trTab = 'newbie'; S.trTabSet = true; } // a newbie starts in the course
+  const tabs = [...(boss || r.isNewbie ? [['newbie', '🎓 Newbie course']] : []), ['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['coach', '🧑‍🏫 Coach'], ['library', '📚 Teach / dialogues']];
   v.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🗣 English trainer</h2>${r.me ? `<span class="small muted">You: ${r.me.sessions} practice${r.me.sessions === 1 ? '' : 's'} · avg ${r.me.avg}%</span>` : ''}</div>
     <p class="small muted" style="margin:.3rem 0 .6rem">Tow dispatch English with drivers, customers and insurance / motor clubs – learns from your own dialogues and rules. Works best in Chrome (mic + voice are free, built into the browser).</p>
     <div class="chips">${tabs.map(([k, l]) => `<button type="button" class="chip-btn ${S.trTab === k ? 'on' : ''}" data-trt="${k}">${l}</button>`).join('')}</div></div><div id="trBody"></div>`;
@@ -3645,6 +3648,7 @@ async function trainerView(v) {
   if (S.trTab === 'library') return trLibrary(box, r);
   if (S.trTab === 'help') return trHelp(box, r);
   if (S.trTab === 'coach') return trCoach(box, r);
+  if (S.trTab === 'newbie') return trNewbie(box, r);
   return trPractice(box, r);
 }
 let TR_STOPFN = null, TR_ONSTOP = null, TR_CUT = () => {}; const H_HOLD = () => !!S.trH?.meHold;
@@ -3732,7 +3736,7 @@ function trCoach(box, r) {
   box.querySelector('#trOwnGo').onclick = () => { const t = box.querySelector('#trOwn').value.trim(); if (t) trDrill(trGrammar(t).fixed, 0, () => trainerView(document.getElementById('view'))); };
 }
 /** say one sentence 10 times: the app says it, you repeat, each good try counts */
-function trDrill(text, startAt = 0, onDone) {
+function trDrill(text, startAt = 0, onDone, voiceOnly = false) {
   let n = Math.min(startAt, 9), last = null;
   openModal(`<h2>🔁 Say it 10 times</h2>
     <div class="tr-drill-text">${esc(text)}</div>
@@ -3740,12 +3744,13 @@ function trDrill(text, startAt = 0, onDone) {
     <div class="tr-drill-count" id="dCount"></div>
     <div id="dRes" class="small" style="min-height:2.6em;text-align:center"></div>
     <button id="dMic" class="tr-me" style="position:static">🎤 Tap and say it</button>
-    <div class="row" style="gap:.4rem;margin-top:.5rem;flex-wrap:nowrap"><input id="dType" placeholder="…or type it"><button class="secondary" id="dTypeGo">Check</button></div>
+    <div class="row" style="gap:.4rem;margin-top:.5rem;flex-wrap:nowrap;${voiceOnly ? 'display:none' : ''}"><input id="dType" placeholder="…or type it"><button class="secondary" id="dTypeGo">Check</button></div>
     <button class="ghost" id="cx" style="margin-top:.6rem">Close</button>`, (m) => {
     const cnt = m.querySelector('#dCount'), res = m.querySelector('#dRes'), mic = m.querySelector('#dMic');
     const show = () => { cnt.innerHTML = Array.from({ length: 10 }, (_, i) => `<span class="tr-dot2 ${i < n ? 'on' : ''}"></span>`).join('') + `<div><b>${n}/10</b></div>`; };
     const save = () => api('/api/trainer/drill', { method: 'POST', body: { text, done: n } }).catch(() => {});
     const check = (said) => {
+      if (n >= 10) return; // already finished
       const sc = Math.round(trSim(said, text) * 100), miss = trMissing(said, text);
       if (sc >= 75) { n++; res.innerHTML = `<span class="ok-t">✓ Good (${sc}%)</span>${n < 10 ? ' – again!' : ''}`; }
       else res.innerHTML = `<span class="bad-t">✗ Try again (${sc}%)</span>${miss.length ? `<br>Say clearly: ${miss.slice(0, 6).map((w) => `<b>${esc(w)}</b>`).join(', ')}` : ''}<br><span class="muted">You said: “${esc(said)}”</span>`;
@@ -3761,8 +3766,129 @@ function trDrill(text, startAt = 0, onDone) {
     };
     const ty = m.querySelector('#dType'); const go = () => { if (ty.value.trim()) { check(ty.value.trim()); ty.value = ''; } };
     m.querySelector('#dTypeGo').onclick = go; ty.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-    m.querySelector('#cx').onclick = () => { if (last) { try { last(); } catch { /* */ } } closeModal(); onDone?.(); };
+    m.querySelector('#cx').onclick = () => { if (last) { try { last(); } catch { /* */ } } closeModal(); onDone?.(n); };
     show(); trSpeak(text);
+  });
+}
+/* ----- 🎓 Newbie course: built from the rules, dialogues, real calls and learned answers – it grows with them ----- */
+const TR_GRAM_LESSONS = [
+  ['g-checked', 'I just check with the driver.', 'I just checked with the driver.', 'You already did it → past tense: checked, called, confirmed.'],
+  ['g-said', 'I say 40 minutes.', 'I said 40 minutes.', 'Past tense of “say” is “said”.'],
+  ['g-willsend', 'I will sending you the ticket.', 'I will send you the ticket.', 'After will / can / should → the plain verb: will send, can check.'],
+  ['g-willbe', 'He will coming soon.', 'He will be coming soon.', '“will be + -ing”, or simply “He will come soon.”'],
+  ['g-the', 'What is make and model of vehicle?', 'What is the make and model of the vehicle?', 'Use “the” before make, model, vehicle, driver.'],
+  ['g-poss', "We can't share driver number.", "We can't share the driver's number.", 'Belongs to the driver → the driver’s number.'],
+  ['g-way', 'Driver is on way.', 'The driver is on the way.', '“on the way” – always with “the”.'],
+  ['g-hold', 'Thanks for hold.', 'Thank you for holding.', 'Holding (-ing): Thank you for holding.'],
+  ['g-minutes', 'He will be there in 40 to 50 minute.', 'He will be there in 40 to 50 minutes.', 'More than one → minutes (with s).'],
+  ['g-polite', 'Give me make and model.', 'Can you please tell me the make and model of the vehicle?', 'Ask politely: “Can you please…?”, never an order.'],
+];
+const trPartyOfRule = (q) => (/\b(driver (is )?(online|free)|ticket|last call|going (home|off)|off duty|dolly|winch)\b/i.test((q.when || '') + ' ' + (q.rule || '')) ? 'driver' : /\bjob id|insurance|motor club\b/i.test((q.when || '') + ' ' + (q.rule || '')) ? 'insurance' : 'client');
+function trCourse(r) {
+  const G = r.greeting || 'Hi, this is Colonial Towing, how can I help you?', ETA = r.eta || '40 to 50 minutes', st = [];
+  const read = (id, title, html) => st.push({ id, kind: 'read', title, html });
+  const say = (id, title, text, why) => st.push({ id, kind: 'say', title, text, why });
+  const demo = (id, title, party, pass = 60, voice = false) => st.push({ id, kind: 'demo', title, party, pass, voice });
+  read('intro-what', 'What is dispatching?', `<p>We are the dispatch office for <b>Colonial Towing</b>. Tow trucks pick up broken-down cars and take them to a shop or dealer.</p>
+    <p>All day we answer phone calls and help three kinds of people. We give the ETA (when the driver will arrive), send tickets (jobs) to drivers, and solve problems – always calm, polite and in clear English.</p>
+    <p>You will learn: the call steps, the <b>golden rules</b>, the sentences we use, English grammar, and then practise on <b>demo calls with the bot</b>.</p>`);
+  read('intro-who', 'Who calls us', `<p>🛻 <b>Drivers</b> – our tow truck drivers: “I'm online, any job?”, “The car is not here”, “I need dollies”, “This is my last call”.</p>
+    <p>🙋 <b>Customers</b> – the car owners: “Where is my tow truck?”, “How long?”, “Can I leave the keys?”, “Was my tow cancelled?”</p>
+    <p>🛡 <b>Insurance / motor clubs</b> (roadside assistance, AAA…): “I'm calling about job ID…”, “What is the ETA?”, “Why is it delayed?”, “Can we assign a ticket to you?”</p>`);
+  read('intro-flow', 'How every call goes', `<ol><li><b>Greet</b>: “${esc(G)}” (not for drivers).</li><li><b>Ask the make and model</b> – customers and insurance: we can't find the ticket without it.</li>
+    <li><b>Hold</b>: “Please hold on, let me check with the driver.” – never answer right away.</li><li><b>Come back</b>: “Are you there, sir? Thank you for holding.”</li>
+    <li><b>Answer</b>: the ETA is usually <b>${esc(ETA)}</b>, or what you found.</li><li><b>Close</b>: “You're welcome. I'll keep you updated.”</li></ol>`);
+  read('intro-golden', 'The golden rules (never break these)', `<ul><li>Never share the driver's phone number.</li><li>Always ask the make and model first (customers and insurance).</li><li>Never answer right away – hold and check first.</li>
+    <li>The main ETA is <b>${esc(ETA)}</b>. If they hear “14”, say “No sir, forty – four zero.”</li><li>Never invent a job for a driver – read the real ticket on the dashboard.</li><li>If a driver says it's his last call – no new job, thank him.</li>
+    <li>Stay calm and say sorry when someone is upset.</li></ul>`);
+  // golden sentences – say each 10 times
+  say('ph-greet', 'Greeting', G, 'The first thing customers and insurance hear.');
+  say('ph-mm', 'Ask the make and model', 'Sure. Can you please tell me the make and model of the vehicle?', 'Always the first question.');
+  say('ph-hold', 'Put them on hold', 'Thank you. Please hold on, let me check with the driver.', 'Never answer right away.');
+  say('ph-back', 'Coming back from hold', 'Are you there, sir? Thank you for holding.', 'Always when you come back.');
+  say('ph-eta', 'Give the ETA', `I just checked with the driver, he will be there in ${ETA}.`, 'Our main ETA.');
+  say('ph-number', 'The driver\'s number', "Sorry, we can't share the driver's number, but I can give him any message.", 'Golden rule.');
+  demo('demo-basic', 'Demo call: a customer', 'client');
+  // every rule (new rules appear here automatically)
+  (r.rules || []).forEach((q, i, all) => {
+    st.push({ id: 'rule-' + q.id, kind: 'rule', title: 'Rule: ' + (q.rule || '').slice(0, 60), rule: q });
+    if (i % 3 === 2 || i === all.length - 1) { const grp = all.slice(i - (i % 3), i + 1); const party = trPartyOfRule(grp[grp.length - 1]); demo('demo-rules-' + grp.map((x) => x.id).join('-').slice(0, 60), `Demo call: ${TR_PARTY[party]}`, party); }
+  });
+  // grammar
+  read('gram-intro', 'English grammar for calls', `<p>Short, simple, polite sentences. The mistakes below are the ones dispatchers make most – you will fix each one and say it 10 times.</p>
+    <ul>${TR_GRAM.map((g) => `<li>${esc(g[2])}</li>`).join('')}</ul>`);
+  TR_GRAM_LESSONS.forEach(([id, wrong, right, why]) => st.push({ id, kind: 'say', title: 'Grammar: ' + why.split(/[:→.]/)[0], text: right, wrong, why }));
+  demo('demo-grammar', 'Demo call: speak with good grammar', 'client', 65);
+  // dialogues per party, oldest first so new ones become new steps at the end of each part
+  for (const party of ['driver', 'client', 'insurance']) {
+    const ds = r.dialogues.filter((d) => d.party === party && !d.practiceOnly).sort((a, b) => (a.at || 0) - (b.at || 0));
+    for (let k = 0; k < ds.length; k += 4) { const chunk = ds.slice(k, k + 4); st.push({ id: 'dlg-' + party + '-' + chunk.map((d) => d.id).join('-'), kind: 'dialogues', title: `${TR_PARTY[party]} calls ${k / 4 + 1}`, party, ds: chunk }); }
+    if (ds.length) demo('demo-party-' + party, `Demo call: ${TR_PARTY[party]}`, party, 65);
+  }
+  // good / corrected answers from everyone's bot calls – new ones become new steps
+  for (const party of ['driver', 'client', 'insurance']) {
+    const bl = (r.botLearn || []).filter((d) => d.party === party).slice().reverse();
+    for (let k = 0; k < bl.length; k += 5) { const chunk = bl.slice(k, k + 5); st.push({ id: 'dlg-bot-' + chunk.map((d) => d.id).join('-'), kind: 'dialogues', title: `Good answers from bot calls – ${TR_PARTY[party]} ${k / 5 + 1}`, party, ds: chunk.map((d) => ({ ...d, title: d.title.replace(/^🤖 /, '🤖 Bot call: ') })) }); }
+  }
+  for (let k = 1; k <= 3; k++) demo('exam-' + k, `Final exam ${k}/3 – voice only`, null, 70, true);
+  return st;
+}
+function trNewbie(box, r) {
+  const steps = trCourse(r), C = r.course || { steps: {}, dlg: [] }, boss = S.me.role === 'owner' || S.me.role === 'admin';
+  /** success score: course progress, demo / exam scores, practice average */
+  const scoreOf = (c, practice) => { const done = steps.filter((s0) => (s0.kind === 'dialogues' ? s0.ds.every((d) => (c.dlg || []).includes(d.id)) : !!c.steps?.[s0.id])).length;
+    const demos = steps.filter((s0) => s0.kind === 'demo' && c.steps?.[s0.id]).map((s0) => c.steps[s0.id].score), exams = steps.filter((s0) => /^exam-/.test(s0.id) && c.steps?.[s0.id]).map((s0) => c.steps[s0.id].score);
+    const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null), pc = Math.round((done / steps.length) * 100);
+    const parts = [pc, avg(demos), avg(exams)].filter((x) => x != null); /* success = course progress + demo calls + final exam */ return { done, pc, demo: avg(demos), exam: avg(exams), practice: practice?.avg ?? null, total: Math.round(parts.reduce((x, y) => x + y, 0) / parts.length) }; };
+  const scoreHtml = (x) => `<div class="tr-score"><div><b>${x.total}%</b><span>Success</span></div><div><b>${x.pc}%</b><span>Course</span></div><div><b>${x.demo ?? '–'}${x.demo != null ? '%' : ''}</b><span>Demo calls</span></div><div><b>${x.exam ?? '–'}${x.exam != null ? '%' : ''}</b><span>Final exam</span></div><div><b>${x.practice ?? '–'}${x.practice != null ? '%' : ''}</b><span>Practice</span></div></div>`;
+  if (boss) { S.trBossBox = () => { const nb = new Set((r.coursePeople || []).map((p) => p.username)); return `<div class="card"><h3 style="margin-top:0">👥 Who takes the course</h3><p class="small muted" style="margin:.2rem 0 .4rem">Only the people you tick see the 🎓 Newbie course (and get the English trainer).</p><div class="row" style="gap:.4rem;flex-wrap:wrap">${(r.staff || []).map((u) => `<label class="chip-btn ${nb.has(u.username) ? 'on' : ''}" style="cursor:pointer"><input type="checkbox" data-nb="${esc(u.username)}" ${nb.has(u.username) ? 'checked' : ''} style="display:none">${esc(u.name)}</label>`).join('')}</div></div>`; }; }
+  const isDone = (s0, c = C) => (s0.kind === 'dialogues' ? s0.ds.every((d) => (c.dlg || []).includes(d.id)) : !!c.steps?.[s0.id]);
+  const cur = steps.findIndex((s0) => !isDone(s0)), done = steps.filter((s0) => isDone(s0)).length, pct = Math.round((done / steps.length) * 100);
+  const icon = { read: '📖', say: '🔁', rule: '📏', demo: '📞', dialogues: '💬' };
+  const mark = async (step, score) => { await api('/api/trainer/course', { method: 'POST', body: { step, score } }); trainerView(document.getElementById('view')); };
+  box.innerHTML = `${boss ? S.trBossBox() : ''}<div class="card"><div class="row between"><h3 style="margin:0">🎓 Newbie course</h3><span class="small muted">${done}/${steps.length} steps · ${pct}%</span></div>
+      ${r.isNewbie ? scoreHtml(scoreOf(C, r.me)) : boss ? '<p class="small muted" style="margin:.3rem 0 0">👁 You can open every step to check it – nothing you do here is counted.</p>' : ''}
+      <div class="tr-bar"><span style="width:${pct}%"></span></div>
+      <p class="small muted" style="margin:.4rem 0 0">Step by step: what dispatching is, the rules, the sentences, English grammar and demo calls. Steps open one after another – you can't skip. Sentences must be said <b>10 times</b>. New rules and dialogues are added to the course automatically.</p>
+      ${cur === -1 ? '<p><b>🎉 Course complete!</b> Keep practising with 📞 Call with bot.</p>' : ''}</div>
+    ${boss && r.coursePeople?.length ? `<div class="card"><h3 style="margin-top:0">👀 Newbies' progress and success score</h3>${r.coursePeople.map((p) => { const x = scoreOf(p, p.practice), at = steps.find((s0) => !isDone(s0, p)); return `<div style="padding:.45rem 0;border-bottom:1px solid #eef2f0"><div class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">${x.done}/${steps.length} · ${at ? 'now: ' + esc(at.title) : '✅ finished'}</span></span>${S.me.role === 'owner' && x.done ? `<button class="sm ghost" data-reset="${esc(p.username)}">↺ Restart</button>` : ''}</div>${scoreHtml(x)}</div>`; }).join('')}</div>` : ''}
+    <div class="card tr-steps">${steps.map((s0, i) => { const ok = isDone(s0), open = boss || i <= cur || ok || cur === -1;
+      return `<button type="button" class="tr-step ${ok ? 'done' : i === cur ? 'now' : ''}" data-step="${i}" ${open ? '' : 'disabled'}><span>${ok ? '✅' : open ? icon[s0.kind] : '🔒'}</span><span>${i + 1}. ${esc(s0.title)}</span>${boss && !r.isNewbie ? '<span class="small muted">👁</span>' : ''}</button>`; }).join('')}</div>`;
+  box.querySelectorAll('[data-nb]').forEach((cb) => cb.onchange = async () => { const list = [...box.querySelectorAll('[data-nb]')].filter((x) => x.checked).map((x) => x.dataset.nb); await api('/api/trainer/newbies', { method: 'PUT', body: { newbies: list } }); toast('Saved'); trainerView(document.getElementById('view')); });
+  box.querySelectorAll('[data-reset]').forEach((b) => b.onclick = () => withBtn(b, async () => { if (!confirm('Start the course again for this person?')) return; await api('/api/trainer/course', { method: 'POST', body: { reset: true, username: b.dataset.reset } }); trainerView(document.getElementById('view')); }));
+  box.querySelectorAll('[data-step]').forEach((b) => b.onclick = () => {
+    const i = +b.dataset.step, s0 = steps[i], preview = boss && !r.isNewbie; // owner / admin only check the steps
+    if (s0.kind === 'demo') {
+      const tries = { n: 0 };
+      const go = () => trBotCall(r, null, s0.voice, { party: s0.party, onDone: (avg, complete) => { tries.n++; if (preview) return;
+        if (complete && avg >= s0.pass) { toast(`✅ Passed with ${avg}%`); api('/api/trainer/course', { method: 'POST', body: { step: s0.id, score: avg } }).then(() => { S.trPassed = true; }); }
+        else toast(complete ? `${avg}% – you need ${s0.pass}%. Try again.` : 'Finish the whole call to pass this step.', true); }, after: () => trainerView(document.getElementById('view')) });
+      return go();
+    }
+    if (s0.kind === 'say' || s0.kind === 'rule') {
+      const text = s0.kind === 'rule' ? s0.rule.say : s0.text;
+      openModal(`<h2>${icon[s0.kind]} ${esc(s0.title)}</h2>
+        ${s0.kind === 'rule' ? `<div class="tr-rule"><b>📏 ${esc(s0.rule.rule)}</b>${s0.rule.when ? `<div class="small muted">When they say: ${esc(s0.rule.when)}</div>` : ''}</div>` : ''}
+        ${s0.wrong ? `<p>❌ <s>${esc(s0.wrong)}</s><br>✅ <b>${esc(s0.text)}</b></p>` : ''}
+        ${s0.why ? `<p class="small muted">${esc(s0.why)}</p>` : ''}
+        ${text ? `<p>Say this <b>10 times</b>:</p><div class="tr-drill-text">${esc(text)}</div>` : ''}
+        <div class="row" style="gap:.4rem;margin-top:.6rem">${text ? `<button id="nGo">🔁 Start – say it 10 times</button>` : `<button id="nOk">✓ I understand</button>`}<button class="ghost" id="cx">Close</button></div>`, (m) => {
+        m.querySelector('#cx').onclick = closeModal;
+        m.querySelector('#nOk')?.addEventListener('click', () => { closeModal(); if (!preview) mark(s0.id); });
+        m.querySelector('#nGo')?.addEventListener('click', () => { closeModal(); trDrill(text, 0, (n) => { if (n >= 10 && !preview) mark(s0.id); else if (n < 10) toast(`${n}/10 – you need all 10 to finish this step`, true); }, !boss); });
+      });
+      return;
+    }
+    // read / dialogues: must stay on the page a little before "I've read it" works
+    const body = s0.kind === 'read' ? s0.html : s0.ds.map((d) => `<div class="tr-dlg"><b>${esc(d.title)}</b>${d.situation ? `<div class="small muted">${esc(d.situation)}</div>` : ''}${d.lines.map((l) => `<div class="tr-msg ${l.who}"><span class="small muted">${l.who === 'me' ? '🧑 Dispatcher' : esc(TR_PARTY[d.party])}</span><br>${esc(l.who === 'me' ? trRefine(l.text) : l.text)} ${l.who === 'me' ? `<button class="sm ghost" data-say="${esc(trRefine(l.text))}">🔊</button>` : ''}</div>`).join('')}</div>`).join('');
+    const wait = s0.kind === 'read' ? 8 : 6 * s0.ds.length;
+    openModal(`<h2>${icon[s0.kind]} ${esc(s0.title)}</h2><div class="tr-read">${body}</div>
+      <div class="row" style="gap:.4rem;margin-top:.6rem"><button id="nRead" disabled>⏳ Read first…</button><button class="ghost" id="cx">Close</button></div>`, (m) => {
+      m.querySelectorAll('[data-say]').forEach((x) => x.onclick = () => trSpeak(x.dataset.say));
+      m.querySelector('#cx').onclick = closeModal; const btn = m.querySelector('#nRead'); let t = preview ? 0 : wait;
+      const tick = () => { if (!document.body.contains(btn)) return; if (t <= 0) { btn.disabled = false; btn.textContent = '✓ I have read it'; return; } btn.textContent = `⏳ Read first… ${t}s`; t--; setTimeout(tick, 1000); }; tick();
+      btn.onclick = () => withBtn(btn, async () => { closeModal(); if (preview) return; if (s0.kind === 'dialogues') { await api('/api/trainer/course', { method: 'POST', body: { dlg: s0.ds.map((d) => d.id) } }); trainerView(document.getElementById('view')); } else mark(s0.id); });
+    });
   });
 }
 /* ----- 📞 Call with bot: a random driver / customer / insurance call in focus mode; feedback after every answer ----- */
@@ -3810,8 +3936,8 @@ function trGenScenarios(r) {
       'Can you give me his number?', "Sorry, we can't share the driver's number, but I can give him any message, and he'll call you when he's close.")] },
   ];
 }
-function trBotCall(r, again, voice = !!S.trBotVoice) {
-  const ds = r.dialogues.concat(r.botLearn || []).filter((d) => d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
+function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
+  const ds = r.dialogues.concat(r.botLearn || []).filter((d) => d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)).filter((d) => !opts.party || d.party === opts.party); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
   if (!ds.length) return toast('Add some dialogues first', true);
   // weak scenarios come back more often; never-tried ones are likely too
   const st = r.botStats || {}, wgt = (x) => (st[x.id] ? Math.max(10, 110 - st[x.id].avg) : 80) * (x.fromCall || x.learned ? 1.6 : 1); // real calls come up more often
@@ -3834,7 +3960,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
           <span class="row" style="gap:.3rem;flex-wrap:nowrap">${done ? '' : `<button class="sm ghost" id="bHint">💡 Hint</button>`}${B.voice ? '' : `<button class="sm ghost" id="bSpk">${B.speak ? '🔊 Voice on' : '🔇 Voice off'}</button>`}<button id="bEnd" class="danger sm">${done ? 'Close' : '⏹ End'}</button></span></div>
         <div class="tr-hint">${done
           ? `<div class="tr-hint-say">🏁 Call finished – your score: <b>${avg}%</b></div><div class="small muted">${B.scores.length} answers${B.hints ? ` · 💡 ${B.hints} hint${B.hints > 1 ? 's' : ''} used` : ''} · ${B.weak.length ? B.weak.length + ' to practise in 🧑‍🏫 Coach' : 'no weak answers 🎉'}</div>
-             <div class="row" style="gap:.4rem;margin-top:.5rem"><button id="bNew">📞 New random call</button><button class="secondary" id="bSame">↻ Same call again</button></div>`
+             <div class="row" style="gap:.4rem;margin-top:.5rem"><button id="bNew">${opts.onDone ? '⬅ Back to the course' : '📞 New random call'}</button><button class="secondary" id="bSame">↻ Same call again</button></div>`
           : them.length && B.voice ? `<div class="tr-hint-say">🎧 Listen to the ${esc(who.replace(/^\S+\s/, '').toLowerCase())} and answer. <button class="sm ghost" id="bSay">🔁 Repeat</button></div>`
           : them.length ? `<div class="tr-hint-heard"><span class="small muted">${esc(who)} says:</span></div><div class="tr-hint-say">“${esc(them.join(' '))}” <button class="sm ghost" id="bSay">🔊</button></div>`
           : `<div class="tr-hint-say">📞 The phone is ringing – ${d.party === 'driver' ? 'answer the driver' : 'answer the call'}.</div>`}</div>
@@ -3848,15 +3974,15 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
         <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer</button></div>`}
     </div>`;
     const lg = ov.querySelector('.tr-log'); lg.scrollTop = lg.scrollHeight;
-    ov.querySelector('#bEnd').onclick = () => { if (!done && B.scores.length) finish(); close(); };
+    ov.querySelector('#bEnd').onclick = () => { if (!done && B.scores.length) finish(); close(); if (opts.onDone) opts.after?.(); };
     if (ov.querySelector('#bSpk')) ov.querySelector('#bSpk').onclick = () => { B.speak = S.trBotSpeak = !B.speak; B.paint(); };
     ov.querySelector('#bHint')?.addEventListener('click', () => { B.hintAt = B.hintAt === k ? null : k; if (B.hintAt === k) B.hints = (B.hints || 0) + 1; B.paint(); });
     ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(trModel(r, d.lines[k])));
     ov.querySelectorAll('[data-bup],[data-bdn]').forEach((b) => b.onclick = () => { const x = B.log[+(b.dataset.bup ?? b.dataset.bdn)]; const up = b.dataset.bup != null;
       withBtn(b, async () => { await trVote(r, x.best, x.said, up, x.ctx, d.party); x.voted = up ? 'up' : 'down'; if (!up) { x.ok = true; const j = B.weak.lastIndexOf(x.said); if (j >= 0 && !x.tips?.length) B.weak.splice(j, 1); } B.paint(); }); });
     ov.querySelector('#bSay')?.addEventListener('click', () => trSpeak(them.join(' ')));
-    ov.querySelector('#bNew')?.addEventListener('click', () => { close(); trBotCall(r, null, B.voice); });
-    ov.querySelector('#bSame')?.addEventListener('click', () => { close(); trBotCall(r, again || d, B.voice); });
+    ov.querySelector('#bNew')?.addEventListener('click', () => { close(); if (opts.onDone) return opts.after?.(); trBotCall(r, null, B.voice); });
+    ov.querySelector('#bSame')?.addEventListener('click', () => { close(); trBotCall(r, again || d, B.voice, opts); });
     if (done) return;
     const answer = (said) => {
       said = trFix(said).trim(); if (!said) return;
@@ -3868,7 +3994,8 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
       if (d.party !== 'driver' && !carGiven && /\b(make|model)\b/i.test(said) && /\b(vehicle|car|make|model|details)\b/i.test(want)) score = Math.max(score, 85); // asking the make and model is always right before you know the ticket
       const needCar = /make and model/i.test(want) && !/\b(make|model|vehicle|car)\b/i.test(said) && d.lines.slice(k + 1).some((l) => l.car);
       const ok = score >= 60 && !needCar;
-      B.hintAt = null;
+      const usedHint = B.hintAt === k; B.hintAt = null;
+      if (usedHint) score = Math.min(score, 60); /* a hinted answer counts at most 60% */
       B.log.push({ who: 'me', text: said }, { fb: true, ok, score, said, ctx: them.join(' '), best: want, tips: needCar ? ['You forgot to ask the make and model of the vehicle.', ...g.tips] : g.tips, fixed: g.fixed });
       B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length || needCar) B.weak.push(said);
       if (ok && score < 95 && !g.tips.length) api('/api/trainer/alt', { method: 'POST', body: { want, said } }).catch(() => {}); // learn his good wording
@@ -3891,6 +4018,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice) {
   const finish = () => {
     const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
     api('/api/trainer/botstat', { method: 'POST', body: { key: d.id, score: avg } }).catch(() => {}); // weak scenarios come back more often
+    opts.onDone?.(avg, mineAt() === -1);
     { const out = []; B.log.forEach((x) => { if (x.fb) { const m = out[out.length - 1]; if (m && m.who === 'me') Object.assign(m, { score: x.score, best: x.best, tips: x.tips || [], fixed: x.fixed }); } else out.push({ who: x.who, text: x.text }); });
       api('/api/trainer/botlog', { method: 'POST', body: { key: d.id, title: d.title, party: d.party, score: avg, lines: out } }).catch(() => {}); } // keep the whole call
     api('/api/trainer/score', { method: 'POST', body: { score: avg, lines: B.scores.length } }).catch(() => {});
