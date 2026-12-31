@@ -3639,7 +3639,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], practice: T.scores?.[un] || null })) : null,
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
         staff: me.role === 'owner' || me.role === 'admin' ? db.users.filter((u) => u.role !== 'owner' && u.role !== 'admin' && u.active !== false).map((u) => ({ username: u.username, name: displayName(u.username) })) : null, botLearn: (T.botLogs || []).slice(0, 150).map((L) => ({ id: 'bot-' + L.id, party: L.party, title: '🤖 ' + L.title, lines: L.lines.reduce((out, l, i, all) => { // only caller line → good or corrected answer pairs
   if (l.who !== 'me') return out; const good = l.corrected || (l.score >= 60 && !(l.tips || []).length ? l.text : ''); const q = all[i - 1];
   if (good && q && q.who === 'them') out.push({ who: 'them', text: q.text }, { who: 'me', text: good }); return out; }, []) })).filter((d) => d.lines.length), botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
@@ -3710,9 +3710,15 @@ async function api(req, res, url, body) {
     }
     if (p === '/api/trainer/course' && m === 'POST') { // 🎓 newbie course: a finished step (or dialogues read)
       T.course = T.course || {}; const c = T.course[me.username] = T.course[me.username] || { steps: {}, dlg: [] };
-      if (body.reset && me.role === 'owner') { delete T.course[String(body.username || '')]; await saveDb(); return send(res, 200, { ok: true }); }
+      const restart = (x) => { if (!x) return; x.hist = x.hist || {}; x.steps = {}; x.dlg = []; x.restarts = (x.restarts || 0) + 1; x.restartAt = now; }; // the score history is kept
+      if (body.reset && me.role === 'owner') { restart(T.course[String(body.username || '')]); await saveDb(); return send(res, 200, { ok: true }); }
+      if (body.restart) { restart(c); await saveDb(); return send(res, 200, c); }
       const step = String(body.step || '').slice(0, 120);
-      if (step) c.steps[step] = { at: now, score: Math.max(0, Math.min(100, Number(body.score) || 100)) };
+      if (step) {
+        const score = Math.max(0, Math.min(100, Number(body.score ?? 100) || 0)), passed = body.passed !== false;
+        c.hist = c.hist || {}; c.hist[step] = (c.hist[step] || []).concat({ at: now, score, passed }).slice(-50); // every try, passed or not
+        if (passed) { const old = c.steps[step]; c.steps[step] = { at: now, score, best: Math.max(score, old?.best ?? old?.score ?? 0) }; }
+      }
       if (Array.isArray(body.dlg)) c.dlg = [...new Set([...c.dlg, ...body.dlg.map((x) => String(x).slice(0, 40))])].slice(-2000);
       await saveDb(); return send(res, 200, c);
     }

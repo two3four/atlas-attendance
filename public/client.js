@@ -3790,7 +3790,7 @@ function trCourse(r) {
   const G = r.greeting || 'Hi, this is Colonial Towing, how can I help you?', ETA = r.eta || '40 to 50 minutes', st = [];
   const read = (id, title, html) => st.push({ id, kind: 'read', title, html });
   const say = (id, title, text, why) => st.push({ id, kind: 'say', title, text, why });
-  const demo = (id, title, party, pass = 60, voice = false) => st.push({ id, kind: 'demo', title, party, pass, voice });
+  const demo = (id, title, party, pass = 60, voice = false, hard = false) => st.push({ id, kind: 'demo', title, party, pass, voice, hard });
   read('intro-what', 'What is dispatching?', `<p>We are the dispatch office for <b>Colonial Towing</b>. Tow trucks pick up broken-down cars and take them to a shop or dealer.</p>
     <p>All day we answer phone calls and help three kinds of people. We give the ETA (when the driver will arrive), send tickets (jobs) to drivers, and solve problems – always calm, polite and in clear English.</p>
     <p>You will learn: the call steps, the <b>golden rules</b>, the sentences we use, English grammar, and then practise on <b>demo calls with the bot</b>.</p>`);
@@ -3832,7 +3832,8 @@ function trCourse(r) {
     const bl = (r.botLearn || []).filter((d) => d.party === party).slice().reverse();
     for (let k = 0; k < bl.length; k += 5) { const chunk = bl.slice(k, k + 5); st.push({ id: 'dlg-bot-' + chunk.map((d) => d.id).join('-'), kind: 'dialogues', title: `Good answers from bot calls – ${TR_PARTY[party]} ${k / 5 + 1}`, party, ds: chunk.map((d) => ({ ...d, title: d.title.replace(/^🤖 /, '🤖 Bot call: ') })) }); }
   }
-  for (let k = 1; k <= 3; k++) demo('exam-' + k, `Final exam ${k}/3 – voice only`, null, 70, true);
+  demo('demo-voice', 'Voice-only call (hints allowed)', null, 65, true);
+  for (let k = 1; k <= 3; k++) demo('exam-' + k, `🔥 Final test ${k}/3 – hard: voice only, no hints, no text`, null, 70, true, true);
   return st;
 }
 function trNewbie(box, r) {
@@ -3847,24 +3848,32 @@ function trNewbie(box, r) {
   const isDone = (s0, c = C) => (s0.kind === 'dialogues' ? s0.ds.every((d) => (c.dlg || []).includes(d.id)) : !!c.steps?.[s0.id]);
   const cur = steps.findIndex((s0) => !isDone(s0)), done = steps.filter((s0) => isDone(s0)).length, pct = Math.round((done / steps.length) * 100);
   const icon = { read: '📖', say: '🔁', rule: '📏', demo: '📞', dialogues: '💬' };
+  const H0 = C.hist || {}, tries = (id) => H0[id] || [], when = (t) => new Date(t).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const allTries = Object.entries(H0).flatMap(([id, xs]) => xs.map((x) => ({ ...x, id }))).sort((a, b) => b.at - a.at);
+  const titleOf = (id) => steps.find((s0) => s0.id === id)?.title || id;
   const mark = async (step, score) => { await api('/api/trainer/course', { method: 'POST', body: { step, score } }); trainerView(document.getElementById('view')); };
   box.innerHTML = `${boss ? S.trBossBox() : ''}<div class="card"><div class="row between"><h3 style="margin:0">🎓 Newbie course</h3><span class="small muted">${done}/${steps.length} steps · ${pct}%</span></div>
       ${r.isNewbie ? scoreHtml(scoreOf(C, r.me)) : boss ? '<p class="small muted" style="margin:.3rem 0 0">👁 You can open every step to check it – nothing you do here is counted.</p>' : ''}
       <div class="tr-bar"><span style="width:${pct}%"></span></div>
       <p class="small muted" style="margin:.4rem 0 0">Step by step: what dispatching is, the rules, the sentences, English grammar and demo calls. Steps open one after another – you can't skip. Sentences must be said <b>10 times</b>. New rules and dialogues are added to the course automatically.</p>
       ${cur === -1 ? '<p><b>🎉 Course complete!</b> Keep practising with 📞 Call with bot.</p>' : ''}</div>
-    ${boss && r.coursePeople?.length ? `<div class="card"><h3 style="margin-top:0">👀 Newbies' progress and success score</h3>${r.coursePeople.map((p) => { const x = scoreOf(p, p.practice), at = steps.find((s0) => !isDone(s0, p)); return `<div style="padding:.45rem 0;border-bottom:1px solid #eef2f0"><div class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">${x.done}/${steps.length} · ${at ? 'now: ' + esc(at.title) : '✅ finished'}</span></span>${S.me.role === 'owner' && x.done ? `<button class="sm ghost" data-reset="${esc(p.username)}">↺ Restart</button>` : ''}</div>${scoreHtml(x)}</div>`; }).join('')}</div>` : ''}
+    ${boss && r.coursePeople?.length ? `<div class="card"><h3 style="margin-top:0">👀 Newbies' progress and success score</h3>${r.coursePeople.map((p) => { const x = scoreOf(p, p.practice), at = steps.find((s0) => !isDone(s0, p)); return `<div style="padding:.45rem 0;border-bottom:1px solid #eef2f0"><div class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">${x.done}/${steps.length} · ${at ? 'now: ' + esc(at.title) : '✅ finished'}</span></span>${S.me.role === 'owner' && x.done ? `<button class="sm ghost" data-reset="${esc(p.username)}">↺ Restart</button>` : ''}</div>${scoreHtml(x)}${(() => { const t = Object.entries(p.hist || {}).flatMap(([id, xs]) => xs.map((y) => ({ ...y, id }))).sort((a, b) => b.at - a.at).slice(0, 5); return t.length ? `<div class="small muted" style="margin-top:.3rem">Last tries: ${t.map((y) => `${y.passed ? '✅' : '❌'} ${esc(titleOf(y.id).replace(/^Demo call: |^🔥 /, ''))} <b>${y.score}%</b>`).join(' · ')}${p.restarts ? ` · ↺ restarted ${p.restarts}×` : ''}</div>` : ''; })()}</div>`; }).join('')}</div>` : ''}
     <div class="card tr-steps">${steps.map((s0, i) => { const ok = isDone(s0), open = boss || i <= cur || ok || cur === -1;
-      return `<button type="button" class="tr-step ${ok ? 'done' : i === cur ? 'now' : ''}" data-step="${i}" ${open ? '' : 'disabled'}><span>${ok ? '✅' : open ? icon[s0.kind] : '🔒'}</span><span>${i + 1}. ${esc(s0.title)}</span>${boss && !r.isNewbie ? '<span class="small muted">👁</span>' : ''}</button>`; }).join('')}</div>`;
+      return `<button type="button" class="tr-step ${ok ? 'done' : i === cur ? 'now' : ''}" data-step="${i}" ${open ? '' : 'disabled'}><span>${ok ? '✅' : open ? icon[s0.kind] : '🔒'}</span><span>${i + 1}. ${esc(s0.title)}</span>${tries(s0.id).length ? `<span class="small muted">${s0.kind === 'demo' ? `best ${Math.max(...tries(s0.id).map((x) => x.score))}% · ` : ''}${tries(s0.id).length} ${tries(s0.id).length === 1 ? 'try' : 'tries'}</span>` : ''}${boss && !r.isNewbie ? '<span class="small muted">👁</span>' : ''}</button>`; }).join('')}</div>
+    ${r.isNewbie ? `<div class="card"><h3 style="margin-top:0">📈 My score history</h3>${allTries.length ? allTries.slice(0, 25).map((x) => `<div class="row between small" style="padding:.2rem 0;border-bottom:1px solid #eef2f0"><span>${x.passed ? '✅' : '❌'} ${esc(titleOf(x.id))}</span><span><b>${x.score}%</b> · ${when(x.at)}</span></div>`).join('') : '<p class="small muted">Your tries will show here.</p>'}
+      <p class="small muted" style="margin:.6rem 0 .3rem">You can redo any finished step as often as you like – tap it. Every try is saved here.</p>
+      ${done ? '<button class="secondary" id="nRestart">↺ Retake the whole course</button>' : ''}</div>` : ''}`;
   box.querySelectorAll('[data-nb]').forEach((cb) => cb.onchange = async () => { const list = [...box.querySelectorAll('[data-nb]')].filter((x) => x.checked).map((x) => x.dataset.nb); await api('/api/trainer/newbies', { method: 'PUT', body: { newbies: list } }); toast('Saved'); trainerView(document.getElementById('view')); });
+  box.querySelector('#nRestart')?.addEventListener('click', (e) => withBtn(e.target, async () => { if (!confirm('Start the whole course again? Your score history is kept.')) return; await api('/api/trainer/course', { method: 'POST', body: { restart: true } }); trainerView(document.getElementById('view')); }));
   box.querySelectorAll('[data-reset]').forEach((b) => b.onclick = () => withBtn(b, async () => { if (!confirm('Start the course again for this person?')) return; await api('/api/trainer/course', { method: 'POST', body: { reset: true, username: b.dataset.reset } }); trainerView(document.getElementById('view')); }));
   box.querySelectorAll('[data-step]').forEach((b) => b.onclick = () => {
     const i = +b.dataset.step, s0 = steps[i], preview = boss && !r.isNewbie; // owner / admin only check the steps
     if (s0.kind === 'demo') {
       const tries = { n: 0 };
-      const go = () => trBotCall(r, null, s0.voice, { party: s0.party, onDone: (avg, complete) => { tries.n++; if (preview) return;
-        if (complete && avg >= s0.pass) { toast(`✅ Passed with ${avg}%`); api('/api/trainer/course', { method: 'POST', body: { step: s0.id, score: avg } }).then(() => { S.trPassed = true; }); }
-        else toast(complete ? `${avg}% – you need ${s0.pass}%. Try again.` : 'Finish the whole call to pass this step.', true); }, after: () => trainerView(document.getElementById('view')) });
+      const go = () => trBotCall(r, null, s0.voice, { party: s0.party, hard: s0.hard, onDone: (avg, complete) => { tries.n++; if (preview) return;
+        const passed = complete && avg >= s0.pass;
+        api('/api/trainer/course', { method: 'POST', body: { step: s0.id, score: complete ? avg : Math.min(avg, s0.pass - 1), passed } }).catch(() => {}); /* every try goes in the history */
+        if (passed) toast(`✅ Passed with ${avg}%`); else toast(complete ? `${avg}% – you need ${s0.pass}%. Try again.` : 'Finish the whole call to pass this step.', true); }, after: () => trainerView(document.getElementById('view')) });
       return go();
     }
     if (s0.kind === 'say' || s0.kind === 'rule') {
@@ -3947,7 +3956,8 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
   // a different car every call – the bot only says it when asked
   const car = trCar(); d = { ...d, lines: d.lines.map((l) => (l.who === 'them' && TR_CARS.test(l.text) && trWords(l.text).length <= 9 ? { ...l, text: `It's a ${car}.`, car: true } : l)) };
   { const f = d.lines.findIndex((l) => l.who === 'them'); if (f > 0) d = { ...d, lines: d.lines.slice(f) }; } // the caller speaks first
-  const B = { d, i: 0, log: [], scores: [], weak: [], listening: null, heard: '', speak: voice || !!S.trBotSpeak, voice };
+  if (opts.hard) voice = true;
+  const B = { d, i: 0, log: [], scores: [], weak: [], listening: null, heard: '', speak: voice || !!S.trBotSpeak, voice, hard: !!opts.hard };
   const who = TR_PARTY[d.party];
   const ov = document.createElement('div'); ov.className = 'tr-focus'; document.body.appendChild(ov); document.body.classList.add('tr-focus-on');
   const close = () => { try { B.listening?.(); } catch { /* */ } try { speechSynthesis.cancel(); } catch { /* */ } ov.remove(); trUnfocus(); };
@@ -3958,8 +3968,8 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
     ov.innerHTML = `<div class="tr-f-in">
       <div class="tr-f-top">
-        <div class="row between" style="flex-wrap:nowrap;gap:.5rem"><b>📞 Call with ${esc(who)} <span class="small muted">(bot${B.voice ? ' · 🎧 voice only' : ''})</span></b>
-          <span class="row" style="gap:.3rem;flex-wrap:nowrap">${done ? '' : `<button class="sm ghost" id="bHint">💡 Hint</button>`}${B.voice ? '' : `<button class="sm ghost" id="bSpk">${B.speak ? '🔊 Voice on' : '🔇 Voice off'}</button>`}<button id="bEnd" class="danger sm">${done ? 'Close' : '⏹ End'}</button></span></div>
+        <div class="row between" style="flex-wrap:nowrap;gap:.5rem"><b>📞 Call with ${esc(who)} <span class="small muted">(bot${B.hard ? ' · 🔥 hard test' : B.voice ? ' · 🎧 voice only' : ''})</span></b>
+          <span class="row" style="gap:.3rem;flex-wrap:nowrap">${done || B.hard ? '' : `<button class="sm ghost" id="bHint">💡 Hint</button>`}${B.voice ? '' : `<button class="sm ghost" id="bSpk">${B.speak ? '🔊 Voice on' : '🔇 Voice off'}</button>`}<button id="bEnd" class="danger sm">${done ? 'Close' : '⏹ End'}</button></span></div>
         <div class="tr-hint">${done
           ? `<div class="tr-hint-say">🏁 Call finished – your score: <b>${avg}%</b></div><div class="small muted">${B.scores.length} answers${B.hints ? ` · 💡 ${B.hints} hint${B.hints > 1 ? 's' : ''} used` : ''} · ${B.weak.length ? B.weak.length + ' to practise in 🧑‍🏫 Coach' : 'no weak answers 🎉'}</div>
              <div class="row" style="gap:.4rem;margin-top:.5rem"><button id="bNew">${opts.onDone ? '⬅ Back to the course' : '📞 New random call'}</button><button class="secondary" id="bSame">↻ Same call again</button></div>`
@@ -3969,7 +3979,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
         ${!done && B.hintAt === k ? `<div class="tr-fb ok" style="margin-top:.4rem">💡 Say: <b>${esc(trModel(r, d.lines[k]))}</b> <button class="sm ghost" id="bHintSay">🔊</button>${(() => { const o = d.lines[k].text, m = trModel(r, d.lines[k]), xs = [...new Set([o, ...((r.alts || {})[o] || [])].map(trRefine))].filter((t) => t.toLowerCase() !== m.toLowerCase()).slice(0, 2); return xs.map((t) => `<div class="small">or: “${esc(t)}”</div>`).join(''); })()}</div>` : ''}
         <div id="bLive" style="margin-top:.4rem;min-height:1.2em"></div>
       </div>
-      <div class="tr-f-mid tr-log">${B.log.map((x) => x.fb
+      <div class="tr-f-mid tr-log">${B.hard && !done ? `<p class="small muted" style="text-align:center;margin-top:1.5rem">🔥 <b>Hard test</b> – voice only, no hints, nothing is shown.<br>Listen, hold the button and answer.<br><br>Answers so far: <b>${B.scores.length}</b></p>` : B.log.map((x) => x.fb
         ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}${x.score < 90 && !x.voted && trWords(x.said || '').length >= 3 ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" data-bup="${B.log.indexOf(x)}">👍 OK, I'll use it</button><button class="sm ghost" data-bdn="${B.log.indexOf(x)}">👎 My answer is better</button></div>` : x.voted ? `<br><span class="small muted">${x.voted === 'up' ? '👍 noted' : '👎 learned – your answer is now the best answer'}</span>` : ''}</div>`
         : `<div class="tr-msg ${x.who}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(who)}</span><br>${x.who !== 'me' && B.voice && !done ? '🔊 <i class="muted">(voice only)</i>' : esc(x.text)}</div>`).join('') || `<p class="small muted" style="text-align:center;margin-top:1.5rem">${esc(d.situation || '')}<br>Hold the button and answer like a real call.</p>`}</div>
       ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap;${B.voice ? 'display:none' : ''}"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
@@ -4010,7 +4020,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     mic.onpointerdown = (e) => {
       e.preventDefault(); if (B.listening) return; let got = '';
       mic.classList.add('on'); mic.textContent = '🎤 Listening… (let go when done)';
-      B.listening = trListen((t) => { got = t; live.innerHTML = `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; }, { continuous: true });
+      B.listening = trListen((t) => { got = t; live.innerHTML = B.hard ? '<div class="tr-livetext me">🎤 …</div>' : `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; }, { continuous: true });
       const up = () => { document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up);
         setTimeout(() => { const f = B.listening; B.listening = null; try { f?.(); } catch { /* */ } answer(got); }, 350); };
       document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up);
