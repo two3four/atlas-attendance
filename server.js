@@ -3743,7 +3743,7 @@ async function api(req, res, url, body) {
       const step = String(body.step || '').slice(0, 120);
       if (step) {
         const score = Math.max(0, Math.min(100, Number(body.score ?? 100) || 0)), passed = body.passed !== false;
-        c.hist = c.hist || {}; c.hist[step] = (c.hist[step] || []).concat({ at: now, score, passed }).slice(-50); // every try, passed or not
+        c.hist = c.hist || {}; c.hist[step] = (c.hist[step] || []).concat({ at: now, score, passed, ...(body.note ? { note: String(body.note).slice(0, 60) } : {}) }).slice(-50); // every try, passed or not
         if (passed) { const old = c.steps[step]; c.steps[step] = { at: now, score, best: Math.max(score, old?.best ?? old?.score ?? 0) }; }
       }
       if (Array.isArray(body.dlg)) c.dlg = [...new Set([...c.dlg, ...body.dlg.map((x) => String(x).slice(0, 40))])].slice(-2000);

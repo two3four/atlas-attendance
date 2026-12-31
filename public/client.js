@@ -3623,7 +3623,28 @@ function trSim(a, b) {
   return Math.min(1, (recall * 0.65 + prec * 0.15 + bi * 0.35) * short);
 }
 const trMissing = (said, want) => { const s0 = new Set(trWords(said)); return [...new Set(trWords(want).filter((w) => !TR_STOP.has(w) && w.length > 2 && !s0.has(w)))]; };
-function trSpeak(text, rate = 0.92) { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'en-US'; u.rate = rate; speechSynthesis.speak(u); } catch { /* no voice */ } }
+/* ----- the bot's voice (free, built into the phone). Phones drop speech that starts right after the mic stops or right after cancel(),
+   pick no voice before the voice list loads, and iPhones need one tap to unlock sound – all handled here. ----- */
+const TR_SOUND = { ok: false, fails: 0 }; let TR_VOICES = [];
+const trLoadVoices = () => { try { TR_VOICES = speechSynthesis.getVoices() || []; } catch { /* none */ } };
+try { trLoadVoices(); speechSynthesis.onvoiceschanged = trLoadVoices; } catch { /* no speech on this device */ }
+document.addEventListener('pointerdown', function trUnlock() { try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch { /* */ } document.removeEventListener('pointerdown', trUnlock); }, true);
+function trSpeak(text, rate = 0.92, onFail) {
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') { TR_SOUND.fails++; onFail?.('none'); return; }
+  try { speechSynthesis.cancel(); } catch { /* */ }
+  setTimeout(() => {
+    try {
+      if (!TR_VOICES.length) trLoadVoices();
+      const v = TR_VOICES.find((x) => /^en[-_]US/i.test(x.lang) && x.localService) || TR_VOICES.find((x) => /^en[-_]US/i.test(x.lang)) || TR_VOICES.find((x) => /^en/i.test(x.lang));
+      const u = new SpeechSynthesisUtterance(text); if (v) { try { u.voice = v; } catch { /* keep the default voice */ } } u.lang = v?.lang || 'en-US'; u.rate = rate; u.volume = 1;
+      let started = false; u.onstart = () => { started = true; TR_SOUND.ok = true; TR_SOUND.fails = 0; };
+      u.onerror = (e) => { if (!started && e.error !== 'interrupted' && e.error !== 'canceled') { TR_SOUND.fails++; onFail?.(e.error || 'error'); } };
+      try { speechSynthesis.resume(); } catch { /* */ }
+      speechSynthesis.speak(u);
+      setTimeout(() => { if (!started && !speechSynthesis.speaking && !TR_SOUND.ok) { TR_SOUND.fails++; onFail?.('silent'); } }, 6000); /* slow phones need a few seconds the first time */
+    } catch { TR_SOUND.fails++; onFail?.('error'); }
+  }, 150);
+}
 const TR_REC = window.SpeechRecognition || window.webkitSpeechRecognition;
 /** One listening session: calls onText(text, final) – returns a stop function. */
 function trListen(onText, { continuous = false, onEnd } = {}) {
@@ -3858,10 +3879,10 @@ function trNewbie(box, r) {
       <div class="tr-bar"><span style="width:${pct}%"></span></div>
       <p class="small muted" style="margin:.4rem 0 0">Step by step: what dispatching is, the rules, the sentences, English grammar and demo calls. Steps open one after another – you can't skip. Sentences must be said <b>10 times</b>. New rules and dialogues are added to the course automatically.</p>
       ${cur === -1 ? '<p><b>🎉 Course complete!</b> Keep practising with 📞 Call with bot.</p>' : ''}</div>
-    ${boss && r.coursePeople?.length ? `<div class="card"><h3 style="margin-top:0">👀 Newbies' progress and success score</h3>${r.coursePeople.map((p) => { const x = scoreOf(p, p.practice), at = steps.find((s0) => !isDone(s0, p)); return `<div style="padding:.45rem 0;border-bottom:1px solid #eef2f0"><div class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">${x.done}/${steps.length} · ${at ? 'now: ' + esc(at.title) : '✅ finished'}</span></span>${S.me.role === 'owner' && x.done ? `<button class="sm ghost" data-reset="${esc(p.username)}">↺ Restart</button>` : ''}</div>${scoreHtml(x)}${(() => { const t = Object.entries(p.hist || {}).flatMap(([id, xs]) => xs.map((y) => ({ ...y, id }))).sort((a, b) => b.at - a.at).slice(0, 5); return t.length ? `<div class="small muted" style="margin-top:.3rem">Last tries: ${t.map((y) => `${y.passed ? '✅' : '❌'} ${esc(titleOf(y.id).replace(/^Demo call: |^🔥 /, ''))} <b>${y.score}%</b>`).join(' · ')}${p.restarts ? ` · ↺ restarted ${p.restarts}×` : ''}</div>` : ''; })()}</div>`; }).join('')}</div>` : ''}
+    ${boss && r.coursePeople?.length ? `<div class="card"><h3 style="margin-top:0">👀 Newbies' progress and success score</h3>${r.coursePeople.map((p) => { const x = scoreOf(p, p.practice), at = steps.find((s0) => !isDone(s0, p)); return `<div style="padding:.45rem 0;border-bottom:1px solid #eef2f0"><div class="row between"><span><b>${esc(p.name)}</b> <span class="small muted">${x.done}/${steps.length} · ${at ? 'now: ' + esc(at.title) : '✅ finished'}</span></span>${S.me.role === 'owner' && x.done ? `<button class="sm ghost" data-reset="${esc(p.username)}">↺ Restart</button>` : ''}</div>${scoreHtml(x)}${(() => { const t = Object.entries(p.hist || {}).flatMap(([id, xs]) => xs.map((y) => ({ ...y, id }))).sort((a, b) => b.at - a.at).slice(0, 5); return t.length ? `<div class="small muted" style="margin-top:.3rem">Last tries: ${t.map((y) => `${y.passed ? '✅' : '❌'} ${esc(titleOf(y.id).replace(/^Demo call: |^🔥 /, ''))} <b>${y.score}%</b>${y.note ? ' (📝 no sound)' : ''}`).join(' · ')}${p.restarts ? ` · ↺ restarted ${p.restarts}×` : ''}</div>` : ''; })()}</div>`; }).join('')}</div>` : ''}
     <div class="card tr-steps">${steps.map((s0, i) => { const ok = isDone(s0), open = boss || i <= cur || ok || cur === -1;
       return `<button type="button" class="tr-step ${ok ? 'done' : i === cur ? 'now' : ''}" data-step="${i}" ${open ? '' : 'disabled'}><span>${ok ? '✅' : open ? icon[s0.kind] : '🔒'}</span><span>${i + 1}. ${esc(s0.title)}</span>${tries(s0.id).length ? `<span class="small muted">${s0.kind === 'demo' ? `best ${Math.max(...tries(s0.id).map((x) => x.score))}% · ` : ''}${tries(s0.id).length} ${tries(s0.id).length === 1 ? 'try' : 'tries'}</span>` : ''}${boss && !r.isNewbie ? '<span class="small muted">👁</span>' : ''}</button>`; }).join('')}</div>
-    ${r.isNewbie ? `<div class="card"><h3 style="margin-top:0">📈 My score history</h3>${allTries.length ? allTries.slice(0, 25).map((x) => `<div class="row between small" style="padding:.2rem 0;border-bottom:1px solid #eef2f0"><span>${x.passed ? '✅' : '❌'} ${esc(titleOf(x.id))}</span><span><b>${x.score}%</b> · ${when(x.at)}</span></div>`).join('') : '<p class="small muted">Your tries will show here.</p>'}
+    ${r.isNewbie ? `<div class="card"><h3 style="margin-top:0">📈 My score history</h3>${allTries.length ? allTries.slice(0, 25).map((x) => `<div class="row between small" style="padding:.2rem 0;border-bottom:1px solid #eef2f0"><span>${x.passed ? '✅' : '❌'} ${esc(titleOf(x.id))}${x.note ? ` <span class="muted">(${esc(x.note)})</span>` : ''}</span><span><b>${x.score}%</b> · ${when(x.at)}</span></div>`).join('') : '<p class="small muted">Your tries will show here.</p>'}
       <p class="small muted" style="margin:.6rem 0 .3rem">You can redo any finished step as often as you like – tap it. Every try is saved here.</p>
       ${done ? '<button class="secondary" id="nRestart">↺ Retake the whole course</button>' : ''}</div>` : ''}`;
   box.querySelectorAll('[data-nb]').forEach((cb) => cb.onchange = async () => { const list = [...box.querySelectorAll('[data-nb]')].filter((x) => x.checked).map((x) => x.dataset.nb); await api('/api/trainer/newbies', { method: 'PUT', body: { newbies: list } }); toast('Saved'); trainerView(document.getElementById('view')); });
@@ -3871,9 +3892,9 @@ function trNewbie(box, r) {
     const i = +b.dataset.step, s0 = steps[i], preview = boss && !r.isNewbie; // owner / admin only check the steps
     if (s0.kind === 'demo') {
       const tries = { n: 0 };
-      const go = () => trBotCall(r, null, s0.voice, { party: s0.party, hard: s0.hard, onDone: (avg, complete) => { tries.n++; if (preview) return;
+      const go = () => trBotCall(r, null, s0.voice, { party: s0.party, hard: s0.hard, onDone: (avg, complete, info = {}) => { tries.n++; if (preview) return;
         const passed = complete && avg >= s0.pass;
-        api('/api/trainer/course', { method: 'POST', body: { step: s0.id, score: complete ? avg : Math.min(avg, s0.pass - 1), passed } }).catch(() => {}); /* every try goes in the history */
+        api('/api/trainer/course', { method: 'POST', body: { step: s0.id, score: complete ? avg : Math.min(avg, s0.pass - 1), passed, note: info.textShown ? 'words shown – no sound' : '' } }).catch(() => {}); /* every try goes in the history */
         if (passed) toast(`✅ Passed with ${avg}%`); else toast(complete ? `${avg}% – you need ${s0.pass}%. Try again.` : 'Finish the whole call to pass this step.', true); }, after: () => trainerView(document.getElementById('view')) });
       return go();
     }
@@ -3969,8 +3990,8 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
     ov.innerHTML = `<div class="tr-f-in">
       <div class="tr-f-top">
-        <div class="row between" style="flex-wrap:nowrap;gap:.5rem"><b>📞 Call with ${esc(who)} <span class="small muted">(bot${B.hard ? ' · 🔥 hard test' : B.voice ? ' · 🎧 voice only' : ''})</span></b>
-          <span class="row" style="gap:.3rem;flex-wrap:nowrap">${done || B.hard ? '' : `<button class="sm ghost" id="bHint">💡 Hint</button>`}${B.voice ? '' : `<button class="sm ghost" id="bSpk">${B.speak ? '🔊 Voice on' : '🔇 Voice off'}</button>`}<button id="bEnd" class="danger sm">${done ? 'Close' : '⏹ End'}</button></span></div>
+        <div class="row between" style="flex-wrap:nowrap;gap:.5rem"><b>📞 Call with ${esc(who)} <span class="small muted">(bot${B.hard ? ' · 🔥 hard test' : B.voice ? ' · 🎧 voice only' : ''}${B.textHelp ? ' · 📝 words shown (no sound)' : ''})</span></b>
+          <span class="row" style="gap:.3rem;flex-wrap:nowrap">${done || B.hard ? '' : `<button class="sm ghost" id="bHint">💡 Hint</button>`}${B.voice || B.textHelp ? `<button class="sm ghost" id="bDeaf">🔇 Can't hear?</button>` : ''}${B.voice ? '' : `<button class="sm ghost" id="bSpk">${B.speak ? '🔊 Voice on' : '🔇 Voice off'}</button>`}<button id="bEnd" class="danger sm">${done ? 'Close' : '⏹ End'}</button></span></div>
         <div class="tr-hint">${done
           ? `<div class="tr-hint-say">🏁 Call finished – your score: <b>${avg}%</b></div><div class="small muted">${B.scores.length} answers${B.hints ? ` · 💡 ${B.hints} hint${B.hints > 1 ? 's' : ''} used` : ''} · ${B.weak.length ? B.weak.length + ' to practise in 🧑‍🏫 Coach' : 'no weak answers 🎉'}</div>
              <div class="row" style="gap:.4rem;margin-top:.5rem"><button id="bNew">${opts.onDone ? '⬅ Back to the course' : '📞 New random call'}</button><button class="secondary" id="bSame">↻ Same call again</button></div>`
@@ -3983,7 +4004,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
       <div class="tr-f-mid tr-log">${B.hard && !done ? `<p class="small muted" style="text-align:center;margin-top:1.5rem">🔥 <b>Hard test</b> – voice only, no hints, nothing is shown.<br>Listen, hold the button and answer.<br><br>Answers so far: <b>${B.scores.length}</b></p>` : B.log.map((x) => x.fb
         ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}${x.score < 90 && !x.voted && trWords(x.said || '').length >= 3 ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" data-bup="${B.log.indexOf(x)}">👍 OK, I'll use it</button><button class="sm ghost" data-bdn="${B.log.indexOf(x)}">👎 My answer is better</button></div>` : x.voted ? `<br><span class="small muted">${x.voted === 'up' ? '👍 noted' : '👎 learned – your answer is now the best answer'}</span>` : ''}</div>`
         : `<div class="tr-msg ${x.who}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(who)}</span><br>${x.who !== 'me' && B.voice && !done ? '🔊 <i class="muted">(voice only)</i>' : esc(x.text)}</div>`).join('') || `<p class="small muted" style="text-align:center;margin-top:1.5rem">${esc(d.situation || '')}<br>Hold the button and answer like a real call.</p>`}</div>
-      ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap;${B.voice ? 'display:none' : ''}"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
+      ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap;${B.voice || B.hard ? 'display:none' : ''}"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
         <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer</button></div>`}
     </div>`;
     const lg = ov.querySelector('.tr-log'); lg.scrollTop = lg.scrollHeight;
@@ -3993,7 +4014,13 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     ov.querySelector('#bHintSay')?.addEventListener('click', () => trSpeak(trModel(r, d.lines[k])));
     ov.querySelectorAll('[data-bup],[data-bdn]').forEach((b) => b.onclick = () => { const x = B.log[+(b.dataset.bup ?? b.dataset.bdn)]; const up = b.dataset.bup != null;
       withBtn(b, async () => { await trVote(r, x.best, x.said, up, x.ctx, d.party); x.voted = up ? 'up' : 'down'; if (!up) { x.ok = true; const j = B.weak.lastIndexOf(x.said); if (j >= 0 && !x.tips?.length) B.weak.splice(j, 1); } B.paint(); }); });
-    ov.querySelector('#bSay')?.addEventListener('click', () => trSpeak(them.join(' ')));
+    ov.querySelector('#bSay')?.addEventListener('click', () => B.say(them.join(' ')));
+    ov.querySelector('#bDeaf')?.addEventListener('click', () => openModal(`<h2>🔇 Can't hear the caller?</h2>
+      <ul class="small" style="line-height:1.6"><li>Turn up the <b>media volume</b> (press the volume button while the call is on – not the ringer).</li><li><b>iPhone:</b> switch off <b>silent mode</b> (the switch on the side).</li>
+      <li><b>Android:</b> Settings → search <b>“Text-to-speech”</b> → choose <b>Speech Services by Google</b>, and download the English voice.</li><li>Bluetooth earphones connected? Disconnect them or check their volume.</li><li>Open the app in <b>Chrome</b> (or Safari on iPhone).</li></ul>
+      <div class="row" style="gap:.4rem;margin-top:.5rem"><button id="dTry">🔊 Test sound</button><button class="secondary" id="dText">📝 Show the words instead</button><button class="ghost" id="cx">Close</button></div>`, (m) => {
+        m.querySelector('#cx').onclick = closeModal; m.querySelector('#dTry').onclick = () => trSpeak('Sound check. Hi, this is Colonial Towing.', 0.92, () => toast('Still no sound – the phone did not play it', true));
+        m.querySelector('#dText').onclick = () => { closeModal(); B.voice = false; B.textHelp = true; B.paint(); }; }));
     ov.querySelector('#bNew')?.addEventListener('click', () => { close(); if (opts.onDone) return opts.after?.(); trBotCall(r, null, B.voice); });
     ov.querySelector('#bSame')?.addEventListener('click', () => { close(); trBotCall(r, again || d, B.voice, opts); });
     if (done) return;
@@ -4013,7 +4040,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
       B.scores.push(needCar ? Math.min(score, 30) : score); if (!ok || g.tips.length || needCar) B.weak.push(said);
       if (ok && score < 95 && !g.tips.length) api('/api/trainer/alt', { method: 'POST', body: { want, said } }).catch(() => {}); // learn his good wording
       if (needCar) { B.log.push({ who: 'them', text: trPick(['Hello? Can you check it for me?', 'So what do you need from me?', 'Okay… can you look it up?']) }); B.paint(); return; } // the bot waits until he asks for the car
-      B.i = k + 1; B.paint(); const nx = themNow(); if (B.speak && nx.length) trSpeak(nx.join(' '));
+      B.i = k + 1; B.paint(); const nx = themNow(); if (B.speak && nx.length) setTimeout(() => B.say(nx.join(' ')), 450); /* let the mic let go of the speaker first */
     };
     const ty = ov.querySelector('#bType'); const go = () => { const v = ty.value; ty.value = ''; answer(v); };
     ov.querySelector('#bGo').onclick = go; ty.onkeydown = (e) => { if (e.key === 'Enter') go(); };
@@ -4031,7 +4058,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
   const finish = () => {
     const avg = B.scores.length ? Math.round(B.scores.reduce((a, b) => a + b, 0) / B.scores.length) : 0;
     api('/api/trainer/botstat', { method: 'POST', body: { key: d.id, score: avg } }).catch(() => {}); // weak scenarios come back more often
-    opts.onDone?.(avg, mineAt() === -1);
+    opts.onDone?.(avg, mineAt() === -1, { textShown: !!B.textHelp });
     { const out = []; B.log.forEach((x) => { if (x.fb) { const m = out[out.length - 1]; if (m && m.who === 'me') Object.assign(m, { score: x.score, best: x.best, tips: x.tips || [], fixed: x.fixed }); } else out.push({ who: x.who, text: x.text }); });
       api('/api/trainer/botlog', { method: 'POST', body: { key: d.id, title: d.title, party: d.party, score: avg, lines: out } }).catch(() => {}); } // keep the whole call
     api('/api/trainer/score', { method: 'POST', body: { score: avg, lines: B.scores.length } }).catch(() => {});
@@ -4040,7 +4067,8 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
   const origPaint = paint;
   const wrapped = () => { origPaint(); if (mineAt() === -1 && !B.finished && B.scores.length) { B.finished = true; finish(); } };
   // repaint through the wrapper so the score is saved once at the end
-  B.paint = wrapped; wrapped(); const first = themNow(); if (B.speak && first.length) trSpeak(first.join(' '));
+  B.say = (t) => trSpeak(t, 0.92, () => { if (B.voice && TR_SOUND.fails >= 1 && !TR_SOUND.ok && !B.noSound) { B.noSound = true; B.voice = false; B.textHelp = true; B.paint(); toast("🔇 No sound from this phone – the caller's words are shown instead", true); } });
+  B.paint = wrapped; wrapped(); const first = themNow(); if (B.speak && first.length) B.say(first.join(' '));
 }
 /* ----- saved bot calls: check them, correct an answer (the correction goes to Coach and is learned), or turn one into a dialogue ----- */
 function trBotLogs(el, r) {
