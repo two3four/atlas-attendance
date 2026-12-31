@@ -868,6 +868,8 @@ function migrate(state) {
   if (!state.markupsPerPerson175) { state.markupsPerPerson175 = true; }
   // Markups from January 2027: 150 each for the team (unlocks the Rs 50 bonus), a team goal of 700 everyone sees, and the rest is the admin's silent target
   if (!state.markupsGoal700) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk) mk.perPerson = { from: '2027-01', target: 150, bonusFrom: 150, goal: 700 }; state.markupsGoal700 = true; }
+  // Markups January 2027: 175 each (Raheel's silent share comes to 175 too), the bonus still starts after 150, team goal 700
+  if (!state.markups175b) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 175, bonusFrom: 150, goal: 700 }; state.markups175b = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
