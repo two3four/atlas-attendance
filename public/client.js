@@ -3655,7 +3655,7 @@ function trListen(onText, { continuous = false, onEnd, whole = false } = {}) {
     if (!whole) { for (let i = e.resultIndex; i < e.results.length; i++) onText(e.results[i][0].transcript.trim(), e.results[i].isFinal); return; }
     let cur = '';
     for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript.trim(); if (!t) continue;
-      if (e.results[i].isFinal) { const last = done[done.length - 1]; if (last && t.toLowerCase().startsWith(last.toLowerCase())) done[done.length - 1] = t; else if (!last || !last.toLowerCase().endsWith(t.toLowerCase())) done.push(t); } else cur = t; }
+      if (e.results[i].isFinal) { const last = done[done.length - 1]; if (last && t.toLowerCase().startsWith(last.toLowerCase())) done[done.length - 1] = t; else if (!last || !last.toLowerCase().endsWith(t.toLowerCase())) done.push(t); } else cur += ' ' + t; } /* laptop Chrome splits the unfinished words into several pieces – keep them all */
     onText([...done, cur].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(), !cur);
   };
   r.onerror = (e) => { if (e.error === 'not-allowed') toast('Allow the microphone for this app', true); };
@@ -4030,7 +4030,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
         ? `<div class="tr-fb ${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓' : '✗'} ${x.score}% ${x.ok ? 'Good' : 'Try to say:'} ${x.ok ? '' : `<b>${esc(x.best)}</b>`}${x.tips?.length ? `<br>✍️ ${x.tips.map(esc).join(' ')} → <b>${esc(x.fixed)}</b>` : ''}${x.ok && x.score < 90 ? `<br><span class="muted">Best: ${esc(x.best)}</span>` : ''}${x.score < 90 && !x.voted && trWords(x.said || '').length >= 3 ? `<div class="row" style="gap:.3rem;margin-top:.3rem"><button class="sm ghost" data-bup="${B.log.indexOf(x)}">👍 OK, I'll use it</button><button class="sm ghost" data-bdn="${B.log.indexOf(x)}">✅ My answer is right</button></div>` : x.voted ? `<br><span class="small muted">${x.voted === 'up' ? '👍 noted' : (S.me.role === 'owner' || S.me.role === 'admin' ? '✅ learned – your answer is used from now on' : '📨 sent to the owner / admin for review')}</span>` : ''}</div>`
         : `<div class="tr-msg ${x.who}"><span class="small muted">${x.who === 'me' ? '🧑 You' : esc(who)}</span><br>${x.who !== 'me' && B.voice && !done ? '🔊 <i class="muted">(voice only)</i>' : esc(x.text)}</div>`).join('') || `<p class="small muted" style="text-align:center;margin-top:1.5rem">${esc(d.situation || '')}<br>Hold the button and answer like a real call.</p>`}</div>
       ${done ? '' : `<div class="tr-f-bot"><div class="row" style="gap:.4rem;flex-wrap:nowrap;${B.voice || B.hard ? 'display:none' : ''}"><input id="bType" placeholder="…or type your answer and press Enter"><button class="secondary" id="bGo">Send</button></div>
-        <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer</button></div>`}
+        <button type="button" id="bMic" class="tr-me">🎤 HOLD to answer <span class="small">(or tap to start, tap to stop)</span></button></div>`}
     </div>`;
     const lg = ov.querySelector('.tr-log'); lg.scrollTop = lg.scrollHeight;
     ov.querySelector('#bEnd').onclick = () => { if (!done && B.scores.length) finish(); close(); if (opts.onDone) opts.after?.(); };
@@ -4084,12 +4084,19 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     ov.querySelector('#bGo').onclick = go; ty.onkeydown = (e) => { if (e.key === 'Enter') go(); };
     const mic = ov.querySelector('#bMic'), live = ov.querySelector('#bLive');
     mic.onpointerdown = (e) => {
-      e.preventDefault(); if (B.listening) return; let got = '';
+      e.preventDefault();
+      if (B.listening) { if (B.tapMode) B.endMic?.(); return; } /* tap mode: second tap = done */
+      let got = '', most = '', waiting = false, ended = false; const t0 = Date.now(); B.tapMode = false;
       mic.classList.add('on'); mic.textContent = '🎤 Listening… (let go when done)';
-      B.listening = trListen((t) => { got = t; live.innerHTML = B.hard ? '<div class="tr-livetext me">🎤 …</div>' : `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; }, { continuous: true, whole: true });
-      const up = () => { document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up);
-        setTimeout(() => { const f = B.listening; B.listening = null; try { f?.(); } catch { /* */ } answer(got); }, 350); };
-      document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up);
+      const words = (x) => x.split(/\s+/).filter(Boolean).length;
+      const fin = () => { if (ended) return; ended = true; B.listening = null; B.endMic = null; B.tapMode = false; const t = words(got) >= words(most) * 0.6 ? got : most; answer(t); }; /* never score a few last words when more was heard */
+      B.listening = trListen((t, isFinal) => { got = t; if (words(t) >= words(most)) most = t; live.innerHTML = B.hard ? '<div class="tr-livetext me">🎤 …</div>' : `<div class="tr-livetext me">🧑 ${esc(t)}<span class="tr-dot">…</span></div>`; if (waiting && isFinal) setTimeout(fin, 200); }, { continuous: true, whole: true });
+      B.endMic = () => { document.removeEventListener('pointerup', up); const f = B.listening; waiting = true; mic.textContent = '⏳ …'; try { f?.(); } catch { /* */ } setTimeout(fin, 1600); }; /* the phone sends the last words after the mic stops – wait for them */
+      const up = () => {
+        if (Date.now() - t0 < 600) { B.tapMode = true; mic.textContent = '🎤 Listening… tap again when done'; document.removeEventListener('pointerup', up); return; } /* a quick tap: keep listening until the next tap */
+        B.endMic();
+      };
+      document.addEventListener('pointerup', up); /* (no pointercancel – a small finger move must not cut the answer) */
     };
     mic.oncontextmenu = (e) => e.preventDefault();
   };
