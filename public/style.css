@@ -900,3 +900,4 @@ body.tr-focus-on { overflow: hidden; }
 .tr-hint-guess { background: #fff8e1; border: 1px dashed #e0b400; border-radius: 8px; padding: .35rem .5rem; margin-bottom: .35rem; font-size: .95rem; }
 .tr-rq-who { text-align: center; margin-top: 1.5rem; font-weight: 600; color: var(--brand); } .tr-rq-q { text-align: center; font-size: 1.35rem; margin: .6rem 1rem; line-height: 1.4; }
 .tr-rq-time { text-align: center; font-size: 2rem; margin: .6rem 0; } .tr-rapid .tr-fb { margin: .45rem 0; }
+.tr-rq-time.low b { color: #c0392b; }

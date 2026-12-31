@@ -3965,7 +3965,7 @@ function trNewbie(box, r) {
   });
 }
 /* ----- ⚡ Rapid fire: 10 random questions, a few seconds each, results and the right answers only at the end ----- */
-const TR_RAPID_SECS = 12;
+const TR_RAPID_BANK = 90; /* seconds for all 10 answers together – fast answers leave more time for the hard ones */
 function trRapidPool(r) {
   const out = [], seen = new Set();
   for (const d of r.dialogues.concat(trGenScenarios(r), r.botLearn || [])) {
@@ -3985,7 +3985,7 @@ function trRapid(r, opts = {}) {
   const fresh = pool.filter((x) => !old.has(x.key)), base = fresh.length >= 10 ? fresh : pool; // new questions every time
   const Q = base.slice().sort(() => Math.random() - 0.5).slice(0, 10);
   localStorage.setItem(LS, JSON.stringify([...old, ...Q.map((x) => x.key)].slice(-Math.max(10, pool.length - 10))));
-  const R = { i: -1, ans: [], timer: null, left: 0, stop: null, got: '' };
+  const R = { i: -1, ans: [], timer: null, left: TR_RAPID_BANK, stop: null, got: '' };
   const ov = document.createElement('div'); ov.className = 'tr-focus tr-rapid'; document.body.appendChild(ov); document.body.classList.add('tr-focus-on');
   const close = () => { clearInterval(R.timer); try { R.stop?.(); } catch { /* */ } try { speechSynthesis.cancel(); } catch { /* */ } ov.remove(); document.body.classList.remove('tr-focus-on'); opts.after?.(); };
   const score = (x, said) => { if (!said) return 0; let sc = Math.round(Math.max(...x.accepted.map((a) => trSim(said, a))) * 100);
@@ -3995,21 +3995,23 @@ function trRapid(r, opts = {}) {
     clearInterval(R.timer); try { R.stop?.(); } catch { /* */ } R.stop = null;
     if (R.i >= 0) { const said = noEcho(trFix(R.got.trim()), Q[R.i].q); R.ans.push({ said, sc: score(Q[R.i], said) }); }
     R.i++; R.got = ''; if (R.i >= Q.length) return results();
-    const x = Q[R.i]; R.left = TR_RAPID_SECS;
-    ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-top"><div class="row between"><b>⚡ Rapid fire</b><span class="small">${R.i + 1} / ${Q.length}</span><button class="sm ghost" id="rqX">✕</button></div><div class="tr-bar"><span id="rqBar" style="width:100%"></span></div></div>
-      <div class="tr-f-mid"><div class="tr-rq-who">${TR_PARTY[x.party]} says:</div><div class="tr-rq-q">“${esc(x.q)}”</div><div class="tr-rq-time"><b id="rqT">${R.left}</b>s</div><div class="tr-livetext me" id="rqLive"></div></div>
+    if (R.left <= 0) { while (R.ans.length < Q.length) R.ans.push({ said: '', sc: 0, out: true }); return results(); } /* the time bank is empty – the rest count as not answered */
+    const x = Q[R.i];
+    ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-top"><div class="row between"><b>⚡ Rapid fire</b><span class="small">${R.i + 1} / ${Q.length}</span><button class="sm ghost" id="rqX">✕</button></div><div class="tr-bar"><span id="rqBar" style="width:${(R.left / TR_RAPID_BANK) * 100}%"></span></div></div>
+      <div class="tr-f-mid"><div class="tr-rq-who">${TR_PARTY[x.party]} says:</div><div class="tr-rq-q">“${esc(x.q)}”</div><div class="tr-rq-time"><b id="rqT">${R.left}</b>s <span class="small muted">left for all ${Q.length - R.i} answers</span></div><div class="tr-livetext me" id="rqLive"></div></div>
       <div class="tr-f-bot"><button type="button" id="rqMic" class="tr-me">🎤 Tap and answer</button><div class="row" style="gap:.4rem;margin-top:.4rem"><input id="rqType" placeholder="…or type and press Enter" style="flex:1"><button class="sm secondary" id="rqNext">Next ➜</button></div></div></div>`;
     ov.querySelector('#rqX').onclick = () => { if (confirm('Stop the rapid test?')) close(); };
-    ov.querySelector('#rqNext').onclick = () => { if (!R.got) R.got = ov.querySelector('#rqType').value; next(); };
+    const done = () => { clearInterval(R.timer); if (R.stop) { const f = R.stop; R.stop = null; mic.textContent = '⏳ …'; try { f(); } catch { /* */ } setTimeout(next, 900); } else next(); }; /* clock stops – the saved seconds stay for the next answers */
+    ov.querySelector('#rqNext').onclick = () => { if (!R.got) R.got = ov.querySelector('#rqType').value; done(); };
     const ty = ov.querySelector('#rqType'); ty.onkeydown = (e) => { if (e.key === 'Enter') { R.got = ty.value; next(); } };
     const mic = ov.querySelector('#rqMic'), live = ov.querySelector('#rqLive');
     const listen = () => { if (R.stop) return; mic.classList.add('on'); mic.textContent = '🎤 Listening… tap when done';
       R.stop = trListen((t) => { R.got = t; live.textContent = '🧑 ' + t; }, { continuous: true, whole: true }); };
-    mic.onclick = () => { if (R.stop) { mic.textContent = '⏳ …'; const f = R.stop; R.stop = null; try { f(); } catch { /* */ } setTimeout(next, 900); } else listen(); }; /* the last words come in after the mic stops */
+    mic.onclick = () => { if (R.stop) done(); else listen(); }; /* the last words come in after the mic stops */
     const myQ = R.i; mic.textContent = '🔊 Listen to the question…'; mic.disabled = true;
     const go = () => { if (R.i !== myQ || R.started) return; R.started = true; mic.disabled = false; mic.textContent = '🎤 Tap and answer'; setTimeout(() => { if (R.i === myQ && !R.stop && !R.got) listen(); }, 350); startClock(); }; /* mic and clock only after the bot has finished speaking – it must not hear the bot */
     R.started = false; trSpeak(x.q, 1.0, () => go(), () => go());
-    const startClock = () => R.timer = setInterval(() => { R.left--; const t = ov.querySelector('#rqT'), b = ov.querySelector('#rqBar'); if (t) t.textContent = R.left; if (b) b.style.width = (R.left / TR_RAPID_SECS) * 100 + '%';
+    const startClock = () => R.timer = setInterval(() => { R.left--; const t = ov.querySelector('#rqT'), b = ov.querySelector('#rqBar'); if (t) t.textContent = R.left; if (b) b.style.width = (R.left / TR_RAPID_BANK) * 100 + '%'; if (t && R.left <= 10) t.parentElement.classList.add('low');
       if (R.left <= 0) { clearInterval(R.timer); const f = R.stop; R.stop = null; try { f?.(); } catch { /* */ } setTimeout(next, 700); } }, 1000);
   };
   const noEcho = (said, q) => { /* anything the mic still caught of the question is cut off the start of the answer */
@@ -4025,7 +4027,7 @@ function trRapid(r, opts = {}) {
       <div class="tr-f-mid tr-log"><div class="tr-score"><div><b>${avg}%</b><span>Score</span></div><div><b>${right}/${R.ans.length}</b><span>Right</span></div></div>
       ${Q.map((x, k) => { const a = R.ans[k], ok = a.sc >= 50, g = a.said ? trGrammar(a.said) : { tips: [] }, miss = a.said ? trMissing(a.said, x.want) : [];
         return `<div class="tr-fb ${ok ? 'ok' : 'bad'}" style="text-align:left"><div class="small muted">${k + 1}. ${TR_PARTY[x.party]}: “${esc(x.q)}”</div>
-          <div>${ok ? '✓' : '✗'} <b>${a.sc}%</b> – you said: ${a.said ? `“${esc(a.said)}”` : '<i>nothing (time ran out)</i>'}</div>
+          <div>${ok ? '✓' : '✗'} <b>${a.sc}%</b> – you said: ${a.said ? `“${esc(a.said)}”` : `<i>${a.out ? 'not reached – the time ran out' : 'nothing (time ran out)'}</i>`}</div>
           ${ok && a.sc >= 85 ? '' : `<div>✅ Correct answer: <b>${esc(x.want)}</b> <button class="sm ghost" data-say="${esc(x.want)}">🔊</button></div>`}
           ${miss.length && !ok ? `<div class="small">💡 Hint: use the words <b>${esc(miss.slice(0, 5).join(', '))}</b></div>` : ''}${g.tips.length ? `<div class="small">✏️ ${esc(g.tips.join(' '))}</div>` : ''}</div>`; }).join('')}</div>
       <div class="tr-f-bot"><button id="rqAgain" class="tr-me" style="position:static">⚡ New rapid test (new questions)</button><button class="secondary" id="rqClose" style="width:100%;margin-top:.4rem">Close</button></div></div>`;
@@ -4033,7 +4035,7 @@ function trRapid(r, opts = {}) {
     ov.querySelector('#rqX').onclick = close; ov.querySelector('#rqClose').onclick = close;
     ov.querySelector('#rqAgain').onclick = () => { ov.remove(); document.body.classList.remove('tr-focus-on'); trRapid(r, opts); };
   };
-  ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-mid" style="text-align:center;padding-top:3rem"><h2>⚡ Rapid fire</h2><p>10 quick questions from drivers, customers and insurance.<br>You have <b>${TR_RAPID_SECS} seconds</b> for each answer – answer fast!<br>The mic opens by itself after each question.<br>Results and the right answers come at the end.</p><button id="rqGo" class="tr-me" style="position:static">▶ Start</button><button class="secondary" id="rqX" style="width:100%;margin-top:.5rem">Cancel</button></div></div>`;
+  ov.innerHTML = `<div class="tr-f-in"><div class="tr-f-mid" style="text-align:center;padding-top:3rem"><h2>⚡ Rapid fire</h2><p>10 quick questions from drivers, customers and insurance.<br>You have <b>${TR_RAPID_BANK} seconds for all 10 answers</b>.<br>The clock runs only while you answer (not while the question is read).<br>Answer fast and press <b>Next ➜</b> – the seconds you save are kept for the harder questions.<br>The mic opens by itself after each question.<br>Results and the right answers come at the end.</p><button id="rqGo" class="tr-me" style="position:static">▶ Start</button><button class="secondary" id="rqX" style="width:100%;margin-top:.5rem">Cancel</button></div></div>`;
   ov.querySelector('#rqX').onclick = close; ov.querySelector('#rqGo').onclick = () => next();
 }
 /* ----- 📞 Call with bot: a random driver / customer / insurance call in focus mode; feedback after every answer ----- */
