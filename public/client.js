@@ -3587,6 +3587,7 @@ TR_FIX.push(
   [/\b(two|too|total|toe)\s+(the|my|your|his)\s+(car|vehicle|truck)\b/gi, 'tow $2 $3'], [/\btotaling\b/gi, 'towing'], [/\bflat bed\b/gi, 'flatbed'], [/\bwinch out\b/gi, 'winch-out'],
   [/\b(cheruki|cherokie|cherokey|chair oki)\b/gi, 'Cherokee'], [/\b(camery|camri)\b/gi, 'Camry'], [/\b(corola|carolla)\b/gi, 'Corolla'], [/\b(sylvia|silverado)\b/gi, 'Silverado'], [/\b(ultima|altimo)\b/gi, 'Altima'],
   [/\b(checking|check|what's|whats|what is|for|on) (on |for )?the (80|eighty|eta|e t a|8 a|a t a)\b/gi, '$1 $2the ETA'], [/\bthe 80 for\b/gi, 'the ETA for'],
+  [/\b(just|one|wait|give me) (a )?(ameen|amin|amine|amen|a mean|a min|admin|mint|minnit)\b/gi, (m, w) => (/^one$/i.test(w) ? 'one minute' : w + ' a minute')], [/\b(ameen|amin|amen)\b(?=\W*$)/gi, 'a minute'],
   [/\b(bo|know) (car|vehicle)\b(?! (is|was))/gi, 'no $2'],
   [/\bplease (for download|hold down|old on|hold own|whole don|fold on)\b/gi, 'please hold on'], [/\b(14|40) ?(50)\b/g, '40 to 50'], [/\b40 (to )?50\b/g, '40 to 50'], [/\bi say 1440\b/gi, 'I said 40'],
   [/\b(wind turned|wind|when|win) (dolly|dollies|dolley)\b/gi, 'dollies'], [/\b(dolly|dolley|dollys)\b/gi, 'dollies'], [/\ba dollies\b/gi, 'dollies'], [/\b(jerocky|jerokee|cherokey|charon ki|charonki|cheroki|chair okie|sharon key)\b/gi, 'Cherokee'], [/\bwench\b/gi, 'winch'],
@@ -3710,7 +3711,8 @@ function trRefine(t) {
 function trCoach(box, r) {
   const good = []; for (const d of r.dialogues) if (!d.fromCall) d.lines.forEach((l) => { if (l.who === 'me') good.push(l.text); });
   const items = [];
-  for (const x of (r.said || []).slice().reverse()) {
+  for (const x0 of (r.said || []).slice().reverse()) {
+    const x = { ...x0, raw: x0.text, text: trFix(x0.text) }; /* mishearing fixes ("just Ameen" → "just a minute") */
     const g = trGrammar(x.text);
     const best = good.map((t) => ({ t, s: trSim(x.text, t) })).sort((a, b) => b.s - a.s)[0];
     const model = best && best.s >= 0.45 && best.s < 0.9 ? best.t : null;
@@ -3732,7 +3734,7 @@ function trCoach(box, r) {
     <h3>Practise any sentence</h3><div class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="trOwn" placeholder="Type a sentence to practise 10 times"><button class="secondary" id="trOwnGo">🔁 Start</button></div></div>`;
   box.querySelectorAll('[data-say]').forEach((b) => b.onclick = () => trSpeak(b.dataset.say));
   box.querySelectorAll('[data-drill]').forEach((b) => b.onclick = () => trDrill(items[+b.dataset.drill].better, items[+b.dataset.drill].done, () => trainerView(document.getElementById('view'))));
-  box.querySelectorAll('[data-dis]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/trainer/said', { method: 'POST', body: { remove: [items[+b.dataset.dis].text] } }); trainerView(document.getElementById('view')); }));
+  box.querySelectorAll('[data-dis]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/trainer/said', { method: 'POST', body: { remove: [items[+b.dataset.dis].raw || items[+b.dataset.dis].text] } }); trainerView(document.getElementById('view')); }));
   box.querySelector('#trOwnGo').onclick = () => { const t = box.querySelector('#trOwn').value.trim(); if (t) trDrill(trGrammar(t).fixed, 0, () => trainerView(document.getElementById('view'))); };
 }
 /** say one sentence 10 times: the app says it, you repeat, each good try counts */
