@@ -3580,7 +3580,7 @@ const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's":
 const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
 const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please alright allright right well hey hi hello like actually really mean know sir maam ma\'am oh hmm basically gonna want need would could should there here that this what'.split(' '));
 /** Words speech often gets wrong on tow calls → what was meant. */
-const TR_FIX = [[/\bflat[ -]bed\b/gi, "flatbed"], [/\b(make|maker|mate|make a|make in|make on|make an|make end|make your|make of the year|make of the|make the|make that|make and the|make and a|make and your) (model|modal|motel|mono|year)\b/gi, 'make and model'], [/\bmake of the year\b/gi, 'make and model'], [/\b(?:but they|but the|but what'?s the|what the|what is a|what'?s a) make and model\b/gi, "what's the make and model"], [/\bmake and model of (a|your|the) (vehicle|car)\b/gi, 'make and model of the $2'], [/\b(oh right|all right|alrights?|oh rights?)( man)?\b(?=,? what)/gi, 'Alright'], [/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
+const TR_FIX = [[/\b(american|a merican|mac and|mack and|make an|making|make n|make and the|make or|make of) (model|models|modal|mortal|motto)\b/gi, 'make and model'], [/\bmake and (mortal|modal|motel|motto)\b/gi, 'make and model'], [/\bflat[ -]bed\b/gi, "flatbed"], [/\b(make|maker|mate|make a|make in|make on|make an|make end|make your|make of the year|make of the|make the|make that|make and the|make and a|make and your) (model|modal|motel|mono|year)\b/gi, 'make and model'], [/\bmake of the year\b/gi, 'make and model'], [/\b(?:but they|but the|but what'?s the|what the|what is a|what'?s a) make and model\b/gi, "what's the make and model"], [/\bmake and model of (a|your|the) (vehicle|car)\b/gi, 'make and model of the $2'], [/\b(oh right|all right|alrights?|oh rights?)( man)?\b(?=,? what)/gi, 'Alright'], [/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
   [/\bticket (i\.?d|eye d)\b/gi, 'ticket ID'], [/\bpick up\b/gi, 'pickup'], [/\bdrop off\b/gi, 'drop-off'], [/\bfree way\b/gi, 'freeway'], [/\bhigh way\b/gi, 'highway'], [/\bmotor club\b/gi, 'motor club'], [/\bcolonial toeing\b/gi, 'Colonial Towing'], [/\bon line\b/gi, 'online'], [/\bnot their\b/gi, 'not there'], [/\bu\b/g, 'you'], [/\bur\b/g, 'your'], [/\bpls\b/gi, 'please']];
 TR_FIX.push(
   [/\b(two|too|total|toe|tool|toll|towel|tole)\s+(service|services|driver|drivers|truck|trucks|company|guy|call|request|job)\b/gi, 'tow $2'],
@@ -3668,7 +3668,7 @@ function trListen(onText, { continuous = false, onEnd, whole = false } = {}) {
 async function trainerView(v) {
   S.trTab = S.trTab || 'help';
   const r = await api('/api/trainer'); S.trData = r;
-  r.botLearn = (r.botLearn || []).map((d) => ({ ...d, lines: d.lines.reduce((out, l, i, all) => { if (l.who !== 'me') return out; const a = trRefine(l.text); if (trWords(a).length >= 3 && !trGrammar(a).tips.length && !/\b(ve|vehic)\W*$/i.test(a)) out.push(all[i - 1], { who: 'me', text: a }); return out; }, []) })).filter((d) => d.lines.length); /* only clean, full sentences are taught */
+  const seenA = []; r.botLearn = (r.botLearn || []).map((d) => ({ ...d, lines: d.lines.reduce((out, l, i, all) => { if (l.who !== 'me') return out; const a = trRefine(trNoEcho(l.text, all[i - 1]?.text)); if (seenA.some((x) => trSim(x, a) >= 0.85)) return out; seenA.push(a); if (trWords(a).length >= 3 && !trGrammar(a).tips.length && !/\b(ve|vehic)\W*$/i.test(a)) out.push(all[i - 1], { who: 'me', text: a }); return out; }, []) })).filter((d) => d.lines.length); /* only clean, full sentences are taught */
   const boss = S.me.role === 'owner' || S.me.role === 'admin';
   if (S.trTab === 'newbie' && !(boss || r.isNewbie)) S.trTab = 'help';
   if (!S.trTabSet && r.isNewbie) { S.trTab = 'newbie'; S.trTabSet = true; } // a newbie starts in the course
@@ -3722,6 +3722,12 @@ function trGrammar(t) {
   for (const [re, to, why] of TR_GRAM) { re.lastIndex = 0; if (re.test(fixed)) { re.lastIndex = 0; fixed = fixed.replace(re, to); if (!tips.includes(why)) tips.push(why); } }
   if (fixed) fixed = fixed.charAt(0).toUpperCase() + fixed.slice(1);
   return { fixed, tips };
+}
+/** cut what the mic caught of the other person's line from the start of an answer ("…do you have a driver" + the answer) */
+function trNoEcho(said, other) {
+  const sw = trWords(said), qw = trWords(other || ''); if (!qw.length || sw.length < 3) return said; let cut = 0;
+  for (let n = Math.min(sw.length - 2, qw.length); n >= 2; n--) { const head = sw.slice(0, n).join(' '); if (qw.slice(-n - 4).join(' ').includes(head)) { cut = n; break; } }
+  return cut ? said.trim().split(/\s+/).slice(cut).join(' ') : said;
 }
 /** is a training line a fair guess for what was heard? Enough of the same important words – never a random line */
 const TR_GSTOP = new Set('i me my you your he she it its we they the a an is are was were be been am do does did to of in on at for with and or but so if that this there here what when where how can could would will just like um uh yeah yes no ok okay please hi hello sir maam'.split(' '));
@@ -3994,7 +4000,7 @@ function trRapid(r, opts = {}) {
     if (/\b(hold on|let me check)\b/i.test(said) && /\b(hold on|let me check)\b/i.test(x.want)) sc = Math.max(sc, 80); return sc; };
   const next = () => {
     clearInterval(R.timer); try { R.stop?.(); } catch { /* */ } R.stop = null;
-    if (R.i >= 0) { const said = noEcho(trFix(R.got.trim()), Q[R.i].q); R.ans.push({ said, sc: score(Q[R.i], said) }); }
+    if (R.i >= 0) { const said = trNoEcho(trFix(R.got.trim()), Q[R.i].q); R.ans.push({ said, sc: score(Q[R.i], said) }); }
     R.i++; R.got = ''; if (R.i >= Q.length) return results();
     if (R.left <= 0) { while (R.ans.length < Q.length) R.ans.push({ said: '', sc: 0, out: true }); return results(); } /* the time bank is empty – the rest count as not answered */
     const x = Q[R.i];
@@ -4142,6 +4148,7 @@ function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
     if (done) return;
     const answer = (said) => {
       said = trFix(said).trim(); if (!said) return;
+      said = trNoEcho(said, them[them.length - 1] || [...B.log].reverse().find((x) => x.who === 'them')?.text || ''); /* the mic caught the end of the caller's line */
       { // 🧠 the bot listens: answer the dispatcher's own question, or react to what he decided, instead of blindly reading the script
         const reply = (t, extra = {}) => { if (B.shownAt !== k) them.forEach((x) => B.log.push({ who: 'them', text: x })); B.shownAt = k; B.log.push({ who: 'me', text: said }); if (t) B.log.push({ who: 'them', text: t }); Object.assign(B, extra); B.paint(); if (t && B.speak) setTimeout(() => B.say(t), 450); };
         const carLater = d.lines.slice(k).find((l) => l.car), carSaid = B.log.some((x) => x.who === 'them' && TR_CARS.test(x.text));
@@ -4713,7 +4720,7 @@ function trReviewCard(r) {
       <div class="small muted">📞 ${esc(x.callTitle || 'Live call')} · by <b>${esc(x.name)}</b> · ${when(x.at)}</div>
       <label class="small">Who asks <select data-f="party">${Object.entries(TR_PARTY).map(([k, l]) => `<option value="${k}" ${x.party === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="small">❓ They ask<textarea data-f="q" rows="2">${esc(x.q)}</textarea></label>
-      <label class="small">💬 Answer to suggest to the dispatcher<textarea data-f="a" rows="2">${esc(x.a)}</textarea></label>
+      <label class="small">💬 Answer to suggest to the dispatcher <span class="muted">(cleaned up – fix it if the meaning is wrong)</span><textarea data-f="a" rows="2">${esc(trRefine(x.a))}</textarea></label>${trRefine(x.a) !== x.a ? `<div class="small muted">🎙 Heard: “${esc(x.a)}”</div>` : ''}${trGrammar(trRefine(x.a)).tips.length || trWords(x.a).length < 4 ? '<div class="small" style="color:#b9461a">⚠️ This answer still looks wrong or too short – please rewrite it before approving.</div>' : ''}
       ${x.said ? `<div class="small muted">🧑 The dispatcher actually said: “${esc(x.said)}”</div>` : ''}${x.hint ? `<div class="small muted">💡 The app suggested: “${esc(x.hint)}” <button type="button" class="sm ghost" data-usehint="${esc(x.hint)}">use this</button></div>` : ''}
       <div class="row" style="gap:.4rem;margin-top:.4rem"><button class="sm" data-pact="approve">✅ Approve & add</button><button class="sm secondary" data-pact="save">💾 Save</button><button class="sm ghost" data-pact="reject">🗑 Reject</button></div></div>`).join('')}</div>`;
 }
@@ -4721,7 +4728,9 @@ function trReviewWire(box) {
   box.querySelectorAll('[data-usehint]').forEach((b) => b.onclick = () => { b.closest('.tr-pend').querySelector('[data-f="a"]').value = b.dataset.usehint; });
   box.querySelectorAll('[data-pact]').forEach((b) => b.onclick = () => withBtn(b, async () => {
     const el = b.closest('.tr-pend'), f = (k) => el.querySelector(`[data-f="${k}"]`).value;
-    await api('/api/trainer/pending/' + el.dataset.pid, { method: 'PUT', body: { q: f('q'), a: f('a'), party: f('party'), action: b.dataset.pact } });
+    if (b.dataset.pact === 'approve') { const a = f('a').trim(), g = trGrammar(a); el.querySelector('[data-f="a"]').value = trRefine(a);
+      if ((g.tips.length || trWords(a).length < 4 || /[a-z]\.?$/.test(a) && !/[.?!]$/.test(a)) && !confirm(`This answer may be wrong:\n“${a}”\n${g.tips.join(' ')}\n\nEveryone (the live helper, bot calls, newbie course) will learn it. Approve anyway?`)) return; }
+    await api('/api/trainer/pending/' + el.dataset.pid, { method: 'PUT', body: { q: f('q'), a: b.dataset.pact === 'approve' ? trRefine(f('a')) : f('a'), party: f('party'), action: b.dataset.pact } });
     toast({ approve: '✅ Added – the helper, bot and newbie course use it now', save: 'Saved', reject: 'Removed' }[b.dataset.pact]);
     trainerView(document.getElementById('view'));
   }));
