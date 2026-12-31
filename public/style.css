@@ -894,3 +894,6 @@ body.tr-focus-on { overflow: hidden; }
 .tr-step span:nth-child(2) { flex: 1; } .tr-rule { background: #f3f7ff; border-left: 4px solid #4a74c9; padding: .5rem .7rem; border-radius: 8px; margin-bottom: .5rem; }
 .tr-read { max-height: 60vh; overflow: auto; } .tr-dlg { border-top: 1px solid #e6ece9; padding: .5rem 0; display: grid; gap: .3rem; }
 .tr-score { display: grid; grid-template-columns: repeat(5, 1fr); gap: .3rem; margin-top: .45rem; } .tr-score div { background: #f4f7f6; border-radius: 8px; padding: .3rem; text-align: center; } .tr-score b { display: block; font-size: 1.05rem; } .tr-score span { font-size: .7rem; color: var(--muted, #5c6b64); } .tr-score div:first-child { background: var(--brand); color: #fff; } .tr-score div:first-child span { color: #e6f2ee; }
+.tr-badge { background: #d0602f; color: #fff; border-radius: 10px; padding: 0 .4rem; font-size: .75rem; margin-left: .2rem; }
+.tr-revnote { display: block; width: 100%; margin-top: .5rem; background: #fff6ec; color: #8a4b12; border: 1px solid #f1cfa6; text-align: left; font-weight: 600; }
+.tr-review { border: 2px solid #f1b36b; } .tr-pend { border-top: 1px solid #f0e2d0; padding: .6rem 0; display: grid; gap: .3rem; } .tr-pend textarea { width: 100%; }

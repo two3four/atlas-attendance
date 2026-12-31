@@ -3665,7 +3665,8 @@ async function trainerView(v) {
   const tabs = [...(boss || r.isNewbie ? [['newbie', '🎓 Newbie course']] : []), ['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['coach', '🧑‍🏫 Coach'], ['library', '📚 Teach / dialogues']];
   v.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🗣 English trainer</h2>${r.me ? `<span class="small muted">You: ${r.me.sessions} practice${r.me.sessions === 1 ? '' : 's'} · avg ${r.me.avg}%</span>` : ''}</div>
     <p class="small muted" style="margin:.3rem 0 .6rem">Tow dispatch English with drivers, customers and insurance / motor clubs – learns from your own dialogues and rules. Works best in Chrome (mic + voice are free, built into the browser).</p>
-    <div class="chips">${tabs.map(([k, l]) => `<button type="button" class="chip-btn ${S.trTab === k ? 'on' : ''}" data-trt="${k}">${l}</button>`).join('')}</div></div><div id="trBody"></div>`;
+    <div class="chips">${tabs.map(([k, l]) => `<button type="button" class="chip-btn ${S.trTab === k ? 'on' : ''}" data-trt="${k}">${l}${k === 'library' && r.pending?.length ? ` <span class="tr-badge">${r.pending.length}</span>` : ''}</button>`).join('')}</div>
+    ${r.pending?.length && S.trTab !== 'library' ? `<button type="button" class="tr-revnote" data-trt="library">🆕 ${r.pending.length} new question${r.pending.length > 1 ? 's' : ''} and answer${r.pending.length > 1 ? 's' : ''} from live calls to review →</button>` : ''}</div><div id="trBody"></div>`;
   v.querySelectorAll('[data-trt]').forEach((b) => b.onclick = () => { S.trTab = b.dataset.trt; trStop(); trainerView(v); });
   const box = v.querySelector('#trBody');
   if (S.trTab === 'library') return trLibrary(box, r);
@@ -3711,6 +3712,22 @@ function trGrammar(t) {
   for (const [re, to, why] of TR_GRAM) { re.lastIndex = 0; if (re.test(fixed)) { re.lastIndex = 0; fixed = fixed.replace(re, to); if (!tips.includes(why)) tips.push(why); } }
   if (fixed) fixed = fixed.charAt(0).toUpperCase() + fixed.slice(1);
   return { fixed, tips };
+}
+/** a live call → new question / answer pairs: what the caller asked and what the dispatcher answered (cleaned up),
+    or the app's hint when the dispatcher's words had mistakes. Things the app already knows are left out. */
+function trPairsFromCall(log, pool, party) {
+  const out = [], cap = (t) => { t = trFix(t).trim(); t = t.charAt(0).toUpperCase() + t.slice(1); return /[.?!]$/.test(t) ? t : t + (/^(can|could|may|what|where|when|how|is|are|do|does|did|will|would|who|which|why)\b/i.test(t) ? '?' : '.'); };
+  log.forEach((x, i) => {
+    if (x.who !== 'them' || x.ack || x.partial || trWords(x.text).length < 3) return;
+    let me = null; for (let j = i + 1; j < log.length; j++) { const y = log[j]; if (y.who === 'me') { me = y; break; } if (!y.ack && !y.partial) break; } /* the dispatcher's reply before the next question */
+    if (!me || trWords(me.text).length < 3 || /\brepeat\b|say that again/i.test(me.text)) return;
+    const said = trRefine(me.text), h0 = x.reply || me.sugg || '', hint = h0 && !/\brepeat\b|say that again|slower/i.test(h0) ? trRefine(h0) : '';
+    const a = trGrammar(me.text).tips.length && hint ? hint : said, q = cap(x.text);
+    if (/^(okay|alright|thank you)[,.]? please hold on, let me check( with the driver)?\.?$/i.test(a)) return; // just the hold line – nothing new
+    const known = pool.some((p) => trSim(q, p.text) >= 0.72 && p.reply && trSim(a, p.reply) >= 0.7); if (known) return;
+    out.push({ party, q, a, said: said !== a ? said : '', hint: hint && hint !== a ? hint : '' });
+  });
+  return out;
 }
 /** clean up a dispatcher's spoken answer before the app suggests it: grammar fixes, I / contractions, commas, full stop */
 function trRefine(t) {
@@ -3845,7 +3862,7 @@ function trCourse(r) {
   demo('demo-grammar', 'Demo call: speak with good grammar', 'client', 65);
   // dialogues per party, oldest first so new ones become new steps at the end of each part
   for (const party of ['driver', 'client', 'insurance']) {
-    const ds = r.dialogues.filter((d) => d.party === party && !d.practiceOnly).sort((a, b) => (a.at || 0) - (b.at || 0));
+    const ds = r.dialogues.filter((d) => d.party === party && !d.practiceOnly && !(d.fromCall && !d.reviewed)).sort((a, b) => (a.at || 0) - (b.at || 0));
     for (let k = 0; k < ds.length; k += 4) { const chunk = ds.slice(k, k + 4); st.push({ id: 'dlg-' + party + '-' + chunk.map((d) => d.id).join('-'), kind: 'dialogues', title: `${TR_PARTY[party]} calls ${k / 4 + 1}`, party, ds: chunk }); }
     if (ds.length) demo('demo-party-' + party, `Demo call: ${TR_PARTY[party]}`, party, 65);
   }
@@ -3970,7 +3987,7 @@ function trGenScenarios(r) {
   ];
 }
 function trBotCall(r, again, voice = !!S.trBotVoice, opts = {}) {
-  const ds = r.dialogues.concat(r.botLearn || []).filter((d) => d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)).filter((d) => !opts.party || d.party === opts.party); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
+  const ds = r.dialogues.concat(r.botLearn || []).filter((d) => !(d.fromCall && !d.reviewed) && d.lines.some((l) => l.who === 'me') && d.lines.some((l) => l.who === 'them')).concat(trGenScenarios(r)).filter((d) => !opts.party || d.party === opts.party); // dialogues, real calls (with their hints), learned answers, bot logs, made-up scenarios
   if (!ds.length) return toast('Add some dialogues first', true);
   // weak scenarios come back more often; never-tried ones are likely too
   const st = r.botStats || {}, wgt = (x) => (st[x.id] ? Math.max(10, 110 - st[x.id].avg) : 80) * (x.fromCall || x.learned ? 1.6 : 1); // real calls come up more often
@@ -4179,7 +4196,7 @@ function trRuleHits(text, rules) {
 const TR_REPEAT = ['Sorry, can you please repeat that?', 'Sorry, could you say that a little slower, please?', 'Just to confirm, did you say …?'];
 function trHelp(box, r) {
   const them = [], mine = [];
-  for (const d of r.dialogues.concat(trGenScenarios(r), r.botLearn || [])) if (!d.practiceOnly) d.lines.forEach((l, i) => { // all dialogues, saved real calls, learned answers, bot scenarios and good / corrected answers from bot calls
+  for (const d of r.dialogues.concat(trGenScenarios(r), r.botLearn || [])) if (!d.practiceOnly && !(d.fromCall && !d.reviewed)) d.lines.forEach((l, i) => { // all dialogues, saved real calls, learned answers, bot scenarios and good / corrected answers from bot calls
     if (l.who === 'them' && trWords(l.text).length <= 2) return; // "Okay." / "Sure." – nothing to match
     if (l.who === 'them') { const rep = d.lines.slice(i + 1).find((x) => x.who === 'me'); const later = d.lines.slice(i + 1).find((x) => x.who === 'me' && (/thank you for holding/i.test(x.text) || (/make and model/i.test(rep?.text || '') && x !== rep && !/make and model|^(thank you\.? )?please hold on|^okay\.?$/i.test(x.text)))); /* the real answer after "make and model?" + hold */ them.push({ d, text: l.text, reply: rep?.text || null, later: later?.text || null }); }
     else mine.push({ d, text: l.text });
@@ -4221,7 +4238,9 @@ function trHelp(box, r) {
     const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true };
     const mine0 = H.log.filter((x) => x.who === 'me').map((x) => x.text); // what the dispatcher really said
     if (mine0.length) api('/api/trainer/said', { method: 'POST', body: { lines: mine0 } }).catch(() => {});
-    try { const d = await api(H.savedId ? '/api/trainer/' + H.savedId : '/api/trainer', { method: H.savedId ? 'PUT' : 'POST', body }); H.savedId = d.id; H.savedLen = lines.length; toast('Call saved to Dialogues and Practice'); if (box.isConnected) paint(); } catch (e) { toast(e.message || 'Could not save the call', true); }
+    try { const d = await api(H.savedId ? '/api/trainer/' + H.savedId : '/api/trainer', { method: H.savedId ? 'PUT' : 'POST', body }); H.savedId = d.id; H.savedLen = lines.length;
+      { const items = trPairsFromCall(H.log, them, party).filter((x) => !(H.pendSent || (H.pendSent = new Set())).has(x.q + '|' + x.a)); items.forEach((x) => H.pendSent.add(x.q + '|' + x.a));
+        if (items.length) api('/api/trainer/pending', { method: 'POST', body: { items: items.map((x) => ({ ...x, callId: d.id, callTitle: d.title })) } }).catch(() => {}); } /* new questions and answers → waiting for the owner / admin */ toast('Call saved to Dialogues and Practice'); if (box.isConnected) paint(); } catch (e) { toast(e.message || 'Could not save the call', true); }
   };
   const best = (text, list) => list.map((p) => ({ ...p, s: score(text, p) })).sort((a, b) => b.s - a.s);
   /** one heard sentence → who said it + what to say */
@@ -4231,7 +4250,8 @@ function trHelp(box, r) {
     if (trWords(text).length < 2 && !/^\d/.test(text) && !(H.addrStep === 'confirm' && /^(yes|yeah|yep|correct|right|no|nope)\W*$/i.test(text.trim()))) return; // a single word – wait for more
     { const w = trWords(text), ur = w.filter((x) => /^(yaar|yar|abhi|thodi|thoda|kya|hai|hain|nahi|nahin|acha|achha|theek|thik|bhai|haan|han|kar|karo|raha|rahi|wala|wali|kam|hamen|humein|mein|aur|ye|yeh|wo|woh|jaldi|chalo|bas|ji|kahan|kidhar|batao|dekho|suno)$/.test(x)).length; if (ur >= 2 || (w.length <= 4 && ur >= 1 && ur / w.length >= 0.5)) return; } // Urdu side-talk – not part of the call
     const prev = H.log[H.log.length - 1];
-    if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) H.log.pop(); // same sentence, now longer
+    let carry = null;
+    if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) carry = H.log.pop(); // same sentence, now longer
     else if (prev && prev.who === 'them' && prev.partial && !span?.held && now() - prev.at < 9000) { H.log.pop(); text = prev.text + ' ' + text; } /* the phone cut the sentence – join the two parts */
     const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
     let bt = best(text, inParty(them)); const all = best(text, them);
@@ -4314,6 +4334,7 @@ function trHelp(box, r) {
       row.reply = R; row.alts = opts.map(trRefine).filter((t) => !seen2.has(t.toLowerCase()) && seen2.add(t.toLowerCase())).slice(0, 3).map((t) => ({ reply: t })); // every suggestion is cleaned up first
     }
     if (row.hold) row.hold = trRefine(trPref(r, row.hold));
+    if (who === 'them' && carry && carry.who === 'them' && carry.reply && (row.unclear || !row.reply)) { for (const k of ['reply', 'hold', 'first', 'alts', 'match', 'rules', 'noHold', 'eta', 'cancel', 'off', 'addr']) if (carry[k] !== undefined) row[k] = carry[k]; delete row.unclear; delete row.partial; } /* the longer version wasn't understood as well – keep the good hint */
     const dangling = /\b(to|the|a|an|my|i|so|and|but|of|for|with|your|like|want|would|just|if|when|because|um|uh)\W*$/i.test(text);
     if (who === 'them' && !row.addr && !row.noHold && dangling && row.match && row.match.s < 0.5 && !row.cancel) { delete row.reply; row.alts = []; row.unclear = true; row.hold = null; } /* a weak guess on half a sentence – don't show it */
     if (who === 'them' && row.unclear && !row.reply && (trWords(text).length <= 5 || dangling)) { row.partial = true; delete row.unclear; } /* half a sentence – wait for the rest, keep the last good hint */
@@ -4551,10 +4572,32 @@ function trEdit(d, fromCall = false) {
       withBtn(e.target.querySelector('button:not([type])') || e.target.querySelector('button'), async () => { await api(isEdit ? '/api/trainer/' + d.id : '/api/trainer', { method: isEdit ? 'PUT' : 'POST', body: { title: f.title, party: f.party, situation: f.situation, lines } }); closeModal(); toast('Saved – the trainer now knows this conversation'); trainerView(document.getElementById('view')); }); };
   });
 }
+function trReviewCard(r) {
+  const P = r.pending || []; if (!P.length) return '';
+  const when = (t) => new Date(t).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  return `<div class="card tr-review" id="trReview"><h3 style="margin:0 0 .2rem">🆕 From live calls – waiting for your review (${P.length})</h3>
+    <p class="small muted" style="margin:0 0 .5rem">The app found these questions and answers in real calls. Fix the words if needed, then ✅ Approve – it goes into the live call helper, the bot calls and the newbie course. 🗑 if it's wrong.</p>
+    ${P.slice().reverse().map((x) => `<div class="tr-pend" data-pid="${x.id}">
+      <div class="small muted">📞 ${esc(x.callTitle || 'Live call')} · by <b>${esc(x.name)}</b> · ${when(x.at)}</div>
+      <label class="small">Who asks <select data-f="party">${Object.entries(TR_PARTY).map(([k, l]) => `<option value="${k}" ${x.party === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="small">❓ They ask<textarea data-f="q" rows="2">${esc(x.q)}</textarea></label>
+      <label class="small">💬 Answer to suggest to the dispatcher<textarea data-f="a" rows="2">${esc(x.a)}</textarea></label>
+      ${x.said ? `<div class="small muted">🧑 The dispatcher actually said: “${esc(x.said)}”</div>` : ''}${x.hint ? `<div class="small muted">💡 The app suggested: “${esc(x.hint)}” <button type="button" class="sm ghost" data-usehint="${esc(x.hint)}">use this</button></div>` : ''}
+      <div class="row" style="gap:.4rem;margin-top:.4rem"><button class="sm" data-pact="approve">✅ Approve & add</button><button class="sm secondary" data-pact="save">💾 Save</button><button class="sm ghost" data-pact="reject">🗑 Reject</button></div></div>`).join('')}</div>`;
+}
+function trReviewWire(box) {
+  box.querySelectorAll('[data-usehint]').forEach((b) => b.onclick = () => { b.closest('.tr-pend').querySelector('[data-f="a"]').value = b.dataset.usehint; });
+  box.querySelectorAll('[data-pact]').forEach((b) => b.onclick = () => withBtn(b, async () => {
+    const el = b.closest('.tr-pend'), f = (k) => el.querySelector(`[data-f="${k}"]`).value;
+    await api('/api/trainer/pending/' + el.dataset.pid, { method: 'PUT', body: { q: f('q'), a: f('a'), party: f('party'), action: b.dataset.pact } });
+    toast({ approve: '✅ Added – the helper, bot and newbie course use it now', save: 'Saved', reject: 'Removed' }[b.dataset.pact]);
+    trainerView(document.getElementById('view'));
+  }));
+}
 function trLibrary(box, r) {
   const F = S.trF || (S.trF = { party: 'all' });
   const list = r.dialogues.filter((d) => F.party === 'all' || (F.party === 'calls' ? d.fromCall : d.party === F.party));
-  box.innerHTML = `<div class="card"><h3 style="margin:0 0 .3rem">👋 Greeting</h3>
+  box.innerHTML = `${trReviewCard(r)}<div class="card"><h3 style="margin:0 0 .3rem">👋 Greeting</h3>
     <p class="small muted" style="margin:0 0 .3rem">First thing to say on every customer and insurance call (not drivers).</p>
     <input id="trGreet" value="${esc(r.greeting || '')}" placeholder="Hi, this is Colonial Towing, how can I help you?">
     <h3 style="margin:.7rem 0 .3rem">⏳ Hold line</h3><p class="small muted" style="margin:0 0 .3rem">Customers and insurance are always put on hold first, before any answer.</p>
@@ -4565,7 +4608,7 @@ function trLibrary(box, r) {
     <div class="card"><div class="row between"><h3 style="margin:0">📚 Dialogues (${r.dialogues.length})</h3><button class="sm" id="trAdd">+ Add dialogue</button></div>
     <p class="small muted" style="margin:.2rem 0 0">Every dialogue can be changed – tap ✏️ Edit (the starter ones too).</p>
     <div class="chips" style="margin:.5rem 0">${[['all', 'All'], ...Object.entries(TR_PARTY), ['calls', '📞 Saved calls']].map(([k, l]) => `<button type="button" class="chip-btn ${F.party === k ? 'on' : ''}" data-fp="${k}">${l}</button>`).join('')}</div>
-    <ul class="list">${list.map((d) => `<li style="padding:.5rem 0"><div class="row between"><span><b>${esc(d.title)}</b> <span class="small muted">${TR_PARTY[d.party]} · ${d.lines.length} lines · by ${esc(d.editedBy || d.by || '')}</span></span>
+    <ul class="list">${list.map((d) => `<li style="padding:.5rem 0"><div class="row between"><span><b>${esc(d.title)}</b>${d.fromCall && !d.reviewed ? ' <span class="tr-badge" title="Its new questions are waiting in the review list; edit it to mark it checked">⏳ not reviewed</span>' : ''} <span class="small muted">${TR_PARTY[d.party]} · ${d.lines.length} lines · by ${esc(d.editedBy || d.by || '')}</span></span>
       <span class="row" style="gap:.3rem"><button class="sm secondary" data-ed="${d.id}">✏️ Edit</button><button class="sm ghost" data-del="${d.id}" aria-label="Delete">🗑</button></span></div>
       ${d.situation ? `<div class="small muted">📍 ${esc(d.situation)}</div>` : ''}<div class="small tr-peek" data-ed="${d.id}">${esc(d.lines.slice(0, 2).map((l) => (l.who === 'me' ? 'Me: ' : '') + l.text).join(' → ')).slice(0, 140)}…</div></li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
     <div class="row between" style="margin-top:1rem"><h3 style="margin:0">📏 Rules (${(r.rules || []).length})</h3><button class="sm secondary" id="trRuleAdd">+ Add rule</button></div>
@@ -4592,5 +4635,6 @@ function trLibrary(box, r) {
   box.querySelectorAll('[data-red]').forEach((b) => b.onclick = () => editRule((r.rules || []).find((x) => x.id === b.dataset.red)));
   box.querySelectorAll('[data-rdel]').forEach((b) => b.onclick = () => { if (!confirm('Delete this rule?')) return; withBtn(b, () => saveRules((r.rules || []).filter((x) => x.id !== b.dataset.rdel))); });
   box.querySelectorAll('[data-ed]').forEach((b) => b.onclick = () => edit(r.dialogues.find((d) => d.id === b.dataset.ed)));
+  trReviewWire(box);
   box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (!confirm('Delete this dialogue?')) return; withBtn(b, async () => { await api('/api/trainer/' + b.dataset.del, { method: 'DELETE' }); trainerView(document.getElementById('view')); }); });
 }

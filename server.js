@@ -848,6 +848,8 @@ function migrate(state) {
     T.rules.push({ id: id(), when: 'change the address, change the pickup, new address, different address, wrong address, new location, moved the car', rule: 'Address change – ask the new address, repeat it back to confirm, then put them on hold and update it.', say: 'Sure. What is the new pickup address?' });
     state.trainerAddr = true;
   }
+  // the saved calls so far were checked and cleaned by hand
+  if (state.trainer && !state.trainerReviewed) { for (const d of state.trainer.dialogues) if (d.fromCall) d.reviewed = true; state.trainerReviewed = true; }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1177,7 +1179,7 @@ function cleanDialogue(b, old = {}) {
   const oldHint = new Map((old.lines || []).filter((l) => l.hint).map((l) => [l.text, l.hint]));
   const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => { const text = String(l.text || '').trim().slice(0, 600), hint = String(l.hint || oldHint.get(text) || '').trim().slice(0, 600); return { who: l.who === 'me' ? 'me' : 'them', text, ...(hint && l.who === 'me' ? { hint } : {}) }; }).filter((l) => l.text).slice(0, 200); // hint: what the app suggested on the real call
   if (!lines.length) bad('Add at least one line');
-  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly, learned: !!old.learned };
+  return { party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly, learned: !!old.learned, approved: !!old.approved, reviewed: !!old.reviewed };
 }
 const publicUser = (u) => ({
   username: u.username, name: u.name, role: u.role, salary: u.salary, active: u.active, noAttendance: !!u.noAttendance, minuteCut: !!u.minuteCut, anyLocation: !!u.anyLocation, anyTime: !!u.anyTime, rulesNote: u.rulesNote || null, breakMinutes: u.breakMinutes || 0, startDate: u.startDate || null,
@@ -3666,7 +3668,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, pending: me.role === 'owner' || me.role === 'admin' ? (T.pending || []).filter((x) => x.status === 'new') : null, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
         staff: me.role === 'owner' || me.role === 'admin' ? db.users.filter((u) => u.role !== 'owner' && u.role !== 'admin' && u.active !== false).map((u) => ({ username: u.username, name: displayName(u.username) })) : null, botLearn: (T.botLogs || []).slice(0, 150).map((L) => ({ id: 'bot-' + L.id, party: L.party, title: '🤖 ' + L.title, lines: L.lines.reduce((out, l, i, all) => { // only caller line → good or corrected answer pairs
   if (l.who !== 'me') return out; const good = l.corrected || (l.score >= 60 && !(l.tips || []).length ? l.text : ''); const q = all[i - 1];
   if (good && q && q.who === 'them') out.push({ who: 'them', text: q.text }, { who: 'me', text: good }); return out; }, []) })).filter((d) => d.lines.length), botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
@@ -3676,7 +3678,7 @@ async function api(req, res, url, body) {
       T.dialogues.push(d); await saveDb(); return send(res, 200, d);
     }
     const tm = p.match(/^\/api\/trainer\/([a-f0-9]{12})$/);
-    if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); await saveDb(); return send(res, 200, d); }
+    if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); if (d.fromCall && (me.role === 'owner' || me.role === 'admin') && body.reviewed !== false) d.reviewed = true; /* fixed by the owner / admin = checked */ await saveDb(); return send(res, 200, d); }
     if (tm && m === 'DELETE') { T.dialogues = T.dialogues.filter((x) => x.id !== tm[1]); await saveDb(); return send(res, 200, { ok: true }); }
     if (p === '/api/trainer/said' && m === 'POST') { // what the dispatcher really said on calls (button held) – for the coach
       T.said = T.said || {};
@@ -3730,6 +3732,29 @@ async function api(req, res, url, body) {
         }
       }
       await saveDb(); return send(res, 200, { prefer: T.prefer || {} });
+    }
+    if (p === '/api/trainer/pending' && m === 'POST') { // question → answer pairs found in a live call, waiting for the owner / admin
+      T.pending = T.pending || []; const key = (q, a) => (q + '|' + a).toLowerCase().replace(/[^a-z0-9|]+/g, ' ').trim(); const have = new Set(T.pending.map((x) => key(x.q, x.a))); let added = 0;
+      for (const it of (Array.isArray(body.items) ? body.items : []).slice(0, 40)) {
+        const q = String(it.q || '').trim().slice(0, 400), a = String(it.a || '').trim().slice(0, 400); if (!q || !a || have.has(key(q, a))) continue; have.add(key(q, a));
+        T.pending.push({ id: crypto.randomBytes(6).toString('hex'), status: 'new', party: TRAINER_PARTIES.includes(it.party) ? it.party : 'client', q, a, said: String(it.said || '').slice(0, 400), hint: String(it.hint || '').slice(0, 400), callId: String(it.callId || '').slice(0, 20), callTitle: String(it.callTitle || '').slice(0, 120), by: me.username, name: displayName(me.username), at: now }); added++;
+      }
+      T.pending = T.pending.slice(-500); await saveDb(); return send(res, 200, { added });
+    }
+    if (p.startsWith('/api/trainer/pending/') && m === 'PUT') {
+      if (!(me.role === 'owner' || me.role === 'admin')) throw new HttpError(403, 'Owner or admin only');
+      const it = (T.pending || []).find((x) => x.id === p.split('/').pop()); if (!it) throw new HttpError(404, 'Not found');
+      if (body.q !== undefined) it.q = String(body.q).trim().slice(0, 400); if (body.a !== undefined) it.a = String(body.a).trim().slice(0, 400); if (TRAINER_PARTIES.includes(body.party)) it.party = body.party;
+      if (body.action === 'reject') { it.status = 'rejected'; it.doneBy = me.username; it.doneAt = now; }
+      if (body.action === 'approve') {
+        if (!it.q || !it.a) bad('Question and answer are needed');
+        const title = '✅ From live calls – ' + { driver: 'driver', client: 'customer', insurance: 'insurance' }[it.party];
+        let d = T.dialogues.find((x) => x.approved && x.party === it.party);
+        if (!d) { d = { id: crypto.randomBytes(6).toString('hex'), party: it.party, title, situation: 'Questions from real calls and the answers the owner / admin approved.', by: displayName(me.username), at: now, approved: true, lines: [] }; T.dialogues.push(d); }
+        d.lines.push({ who: 'them', text: it.q }, { who: 'me', text: it.a }); d.lines = d.lines.slice(-200); d.editedBy = me.name || me.username; d.editedAt = now;
+        it.status = 'approved'; it.doneBy = me.username; it.doneAt = now;
+      }
+      await saveDb(); return send(res, 200, it);
     }
     if (p === '/api/trainer/newbies' && m === 'PUT') { // who takes the 🎓 newbie course
       if (!(me.role === 'owner' || me.role === 'admin')) throw new HttpError(403, 'Owner or admin only');
