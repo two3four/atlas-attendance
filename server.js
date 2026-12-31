@@ -3678,7 +3678,7 @@ async function api(req, res, url, body) {
       T.dialogues.push(d); await saveDb(); return send(res, 200, d);
     }
     const tm = p.match(/^\/api\/trainer\/([a-f0-9]{12})$/);
-    if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); if (d.fromCall && (me.role === 'owner' || me.role === 'admin') && body.reviewed !== false) d.reviewed = true; /* fixed by the owner / admin = checked */ await saveDb(); return send(res, 200, d); }
+    if (tm && m === 'PUT') { const d = T.dialogues.find((x) => x.id === tm[1]); if (!d) throw new HttpError(404, 'Not found'); Object.assign(d, cleanDialogue(body, d), { editedBy: me.name || me.username, editedAt: now }); if (d.fromCall && (me.role === 'owner' || me.role === 'admin')) d.reviewed = body.reviewed !== false; /* fixed by the owner / admin = checked */ await saveDb(); return send(res, 200, d); }
     if (tm && m === 'DELETE') { T.dialogues = T.dialogues.filter((x) => x.id !== tm[1]); await saveDb(); return send(res, 200, { ok: true }); }
     if (p === '/api/trainer/said' && m === 'POST') { // what the dispatcher really said on calls (button held) – for the coach
       T.said = T.said || {};
