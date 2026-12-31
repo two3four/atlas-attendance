@@ -3726,6 +3726,7 @@ function trPairsFromCall(log, pool, party) {
   const out = [], cap = (t) => { t = trFix(t).trim(); t = t.charAt(0).toUpperCase() + t.slice(1); return /[.?!]$/.test(t) ? t : t + (/^(can|could|may|what|where|when|how|is|are|do|does|did|will|would|who|which|why)\b/i.test(t) ? '?' : '.'); };
   log.forEach((x, i) => {
     if (x.who !== 'them' || x.ack || x.partial || trWords(x.text).length < 3) return;
+    if (x.guess) x = { ...x, reply: '' }; /* a guess is not a known answer */
     let me = null; for (let j = i + 1; j < log.length; j++) { const y = log[j]; if (y.who === 'me') { me = y; break; } if (!y.ack && !y.partial) break; } /* the dispatcher's reply before the next question */
     if (!me || trWords(me.text).length < 3 || /\brepeat\b|say that again/i.test(me.text)) return;
     const said = trRefine(me.text), h0 = x.reply || me.sugg || '', hint = h0 && !/\brepeat\b|say that again|slower/i.test(h0) ? trRefine(h0) : '';
@@ -4280,7 +4281,8 @@ function trHelp(box, r) {
     const prev = H.log[H.log.length - 1];
     let carry = null;
     if (prev && now() - prev.at < 15000 && text.toLowerCase().startsWith(prev.text.toLowerCase())) carry = H.log.pop(); // same sentence, now longer
-    else if (prev && prev.who === 'them' && prev.partial && !span?.held && now() - prev.at < 9000) { H.log.pop(); text = prev.text + ' ' + text; } /* the phone cut the sentence – join the two parts */
+    else if (prev && prev.who === 'them' && (prev.partial || prev.guess || prev.unclear) && !span?.held && now() - prev.at < 14000) { H.log.pop(); text = prev.text + ' ' + text; } /* a slow caller – keep adding his words to the same line */
+    else if (prev && prev.who === 'them' && !prev.ack && !span?.held && now() - prev.at < 5000 && trWords(prev.text).length <= 5 && !/[?.!]$/.test(prev.text) && !/^(hello|hi|hey|yes|yeah|no|okay|ok|thank)/i.test(text)) { H.log.pop(); text = prev.text + ' ' + text; } /* a short piece and more words right after – same sentence */ /* the phone cut the sentence – join the two parts */
     const inParty = (list) => (H.party ? list.filter((x) => x.d.party === H.party) : list);
     let bt = best(text, inParty(them)); const all = best(text, them);
     if (H.party !== 'driver' && (!bt[0] || (all[0] && all[0].s > bt[0].s + 0.25))) bt = all; // much better match elsewhere – use it (never for drivers: customer answers don't fit them)
@@ -4316,6 +4318,11 @@ function trHelp(box, r) {
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
       else if (trWords(text).length >= 4) row.unclear = true; // a real sentence we can't understand → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;
+      if (!row.reply && t0 && t0.s >= 0.12 && t0.reply && trWords(text).length >= 2) { /* 🤔 not clear – best guess from what the app knows */
+        row.guess = t0.text; row.match = t0; delete row.unclear;
+        row.reply = /make and model/i.test(t0.reply) && t0.later && asked ? t0.later.replace(/^(are you there(,? (sir|ma'?am))?\?\s*)?(thank you for holding\.?\s*)?/i, '') : t0.reply; }
+      else if (row.reply && !row.byRule && t0 && t0.s < 0.5) row.guess = t0.text; /* a weak match is a guess too – say so */
+      if (row.guess) row.guessReply = row.reply;
     }
     const ETA = r.eta || '40 to 50 minutes';
     // 📍 pickup address change: ask the new address → repeat it to confirm → hold
@@ -4354,6 +4361,7 @@ function trHelp(box, r) {
     if (row.noHold) { /* a quick answer – no hold */ }
     else if (row.reply && party !== 'driver' && !askedMM && !givesCar && !/make and model/i.test(row.reply)) row.hold = 'Okay. Can you please tell me the make and model of the vehicle?', row.first = 'ask'; // always ask the vehicle first
     else if (row.reply && party !== 'driver' && r.hold && !/hold on|let me check|make and model|\?\s*$/i.test(row.reply)) row.hold = r.hold; // (not before a question like "make and model?") // customers / insurance: always hold first
+    if (row.guess && row.reply !== row.guessReply) delete row.guess; /* a clear rule took over – not a guess any more */
     if (row.reply) { // the team's preferred wording first, the other good answers as options
       const orig = row.reply, main = trPref(r, orig), seen = new Set([main.toLowerCase()]);
       const opts = row.off || H.log.some((x) => x.off) ? [] : [orig, ...((r.alts || {})[orig] || []), ...((r.alts || {})[main] || []), ...(row.alts || []).map((a) => a.reply)]
@@ -4364,7 +4372,9 @@ function trHelp(box, r) {
     if (row.hold) row.hold = trRefine(trPref(r, row.hold));
     if (who === 'them' && carry && carry.who === 'them' && carry.reply && (row.unclear || !row.reply)) { for (const k of ['reply', 'hold', 'first', 'alts', 'match', 'rules', 'noHold', 'eta', 'cancel', 'off', 'addr']) if (carry[k] !== undefined) row[k] = carry[k]; delete row.unclear; delete row.partial; } /* the longer version wasn't understood as well – keep the good hint */
     const dangling = /\b(to|the|a|an|my|i|so|and|but|of|for|with|your|like|want|would|just|if|when|because|um|uh)\W*$/i.test(text);
-    if (who === 'them' && !row.addr && !row.noHold && dangling && row.match && row.match.s < 0.5 && !row.cancel) { delete row.reply; row.alts = []; row.unclear = true; row.hold = null; } /* a weak guess on half a sentence – don't show it */
+    if (row.guess && row.reply) { row.alts = [{ reply: TR_REPEAT[0] }, ...(row.alts || []).filter((a) => a.reply !== TR_REPEAT[0])].slice(0, 3); if (trWords(text).length <= 7 || dangling) row.partial = true; }
+    if (who === 'them' && !row.addr && !row.noHold && trWords(text).length <= 3 && !(t0 && t0.s >= 0.6)) row.partial = true; /* two or three words – he is still talking, wait for the rest */ /* show the guess, but keep listening – his next words join this line */
+    else if (who === 'them' && !row.addr && !row.noHold && dangling && row.match && row.match.s < 0.5 && !row.cancel) { delete row.reply; row.alts = []; row.unclear = true; row.hold = null; } /* a weak guess on half a sentence – don't show it */
     if (who === 'them' && row.unclear && !row.reply && (trWords(text).length <= 5 || dangling)) { row.partial = true; delete row.unclear; } /* half a sentence – wait for the rest, keep the last good hint */
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
@@ -4377,7 +4387,7 @@ function trHelp(box, r) {
     const trEta = (t) => (r.eta && r.eta !== '40 to 50 minutes' ? String(t || '').replace(/40 to 50 minutes/g, r.eta) : t);
     let hint = hintRow ? (hintRow.unclear
         ? `<div class="tr-hint-say warn">🙋 SAY: <b>${esc(TR_REPEAT[0])}</b></div><div class="small muted">or: ${esc(TR_REPEAT[1])}</div>`
-        : `${hintRow.hold ? `<div class="tr-hint-hold">${hintRow.first === 'ask' ? '🚗 FIRST ASK' : '⏳ FIRST SAY'}: <b>${esc(hintRow.hold)}</b></div>` : ''}
+        : `${hintRow.guess ? `<div class="tr-hint-guess">🤔 Not fully clear – best guess, they mean: <b>“${esc(hintRow.guess)}”</b>${hintRow.partial ? ' <span class="small muted">· still listening…</span>' : ''}</div>` : ''}${hintRow.hold ? `<div class="tr-hint-hold">${hintRow.first === 'ask' ? '🚗 FIRST ASK' : '⏳ FIRST SAY'}: <b>${esc(hintRow.hold)}</b></div>` : ''}
            <div class="tr-hint-say">💬 ${hintRow.hold ? 'THEN SAY' : 'SAY'}: <b>${esc(trEta(hintRow.reply))}</b> <button class="sm ghost" data-say="${esc(hintRow.reply)}" aria-label="Listen">🔊</button></div>
            ${hintRow.eta ? `<div class="tr-hint-hold" style="margin-top:.35rem">⏱ Main ETA: <b>${esc(r.eta || '40 to 50 minutes')}</b> – say “four zero” clearly</div>` : ''}
            ${hintRow.alts?.length ? `<div class="tr-opts">${hintRow.alts.map((a) => `<div class="small">or: “${esc(trEta(a.reply))}” <button class="sm ghost" data-say="${esc(trEta(a.reply))}">🔊</button></div>`).join('')}</div>` : ''}`)
