@@ -3617,6 +3617,8 @@ const TR_STOP = new Set('a an the is are am i you he she it we they to of and or
 const TR_FIX = [[/\b(please|pls|alright|okay|ok|sir|ma'?am|just|kindly),? (heard|hard|hole|hurt|hood|hot|old|herd) on\b/gi, '$1 hold on'],
   [/\b(heard|hard|hole|herd) on,? (let me|i('| wi)ll|just)\b/gi, 'hold on, $2'],
   [/\bcolonial (drawing|doing|toeing|tolling|toying|throwing|towin)\b/gi, 'Colonial Towing'],
+  [/\b(?:for the )+(?:for |four |ford )?(?:the )?explorer\b/gi, 'for the Ford Explorer'], [/\b(?:four|fort|for) explorer\b/gi, 'Ford Explorer'],
+  [/\bautomobile (bulldog|bullet|boulder|bolivard|boulevards?)\b/gi, 'Automobile Boulevard'], [/\bthrowing machine\b/gi, 'towing machine'],
   [/\b(mega|meg a|make a|maker) model\b/gi, 'make and model'],
   [/\b(jio ?a|geo a|gio a|g\.? ?o\.? ?a\.?)\b/gi, 'GOA'], [/\bgone on a rival\b/gi, 'gone on arrival'],
   [/\b(pick ?up and drop|pickup and drop) publication\b/gi, 'pickup and drop-off location'], [/\bpublication\b/gi, 'pickup location'],
@@ -3752,7 +3754,7 @@ async function trAudioListen(a, fileOrBlob, onNote) {
   await W.ready; const out = []; const t0 = performance.now();
   for (let i = 0; i < pieces.length; i++) {
     onNote(`✍️ Writing piece <b>${i + 1}</b> of ${pieces.length}… ${out.length ? `<br><span class="muted">${esc(out.map((p) => p.text).join(' ').slice(-200))}</span>` : ''}`);
-    const t1 = performance.now(); const text = trWClean(await W.run(pieces[i].audio), pieces[i].to - pieces[i].from);
+    const t1 = performance.now(); const text = trFix(trNoHindi(trWClean(await W.run(pieces[i].audio), pieces[i].to - pieces[i].from))); // the same word fixes the live helper uses
     out.push({ from: Math.round(pieces[i].from * 10) / 10, to: Math.round(pieces[i].to * 10) / 10, text, ms: Math.round(performance.now() - t1) });
   }
   const text = out.map((p) => p.text).filter(Boolean).join(' ');
