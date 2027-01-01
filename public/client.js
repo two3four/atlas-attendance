@@ -3828,6 +3828,13 @@ async function trainerView(v) {
 const TR_SPACE = {}; let TR_WCTX = null; const TR_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent);
 const TR_BOT = { talking: false, until: 0, said: [] }; const trBotBusy = () => TR_BOT.talking || Date.now() < TR_BOT.until;
 /* is this line just the bot's own voice coming back through the mic? (most of its words are in what the bot said in the last few seconds) */
+const trNorm = (t) => ' ' + String(t).toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+/* take the bot's own sentences (heard back through the mic) out of the caller's line */
+const trBotStrip = (text) => { const recent = TR_BOT.said.filter((x) => Date.now() - x.at < 8000); if (!recent.length) return text; // only what it said just now
+  let t = trNorm(text); const orig = t;
+  const parts = recent.flatMap((x) => x.text.split(/[.?!,;]+/)).map(trNorm).filter((c) => c.trim().split(' ').length >= 3).sort((a, b) => b.length - a.length);
+  for (const c of parts) while (t.includes(c)) t = t.replace(c, ' ');
+  if (t === orig) return text; t = t.replace(/\s+/g, ' ').trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; };
 const trBotEcho = (text) => { const live = TR_BOT.said.filter((x) => Date.now() - x.at < 4000); if (!live.length) return false; // only while / just after the bot speaks
   const sw = (t) => String(t).toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter((x) => x.length >= 3 || /^\d+$/.test(x));
   const said = new Set(live.flatMap((x) => sw(x.text))), w = sw(text); if (!w.length) return TR_BOT.talking;
@@ -3893,7 +3900,7 @@ function trPairsFromCall(log, pool, party) {
     if (x.who !== 'them' || x.ack || x.partial || trWords(x.text).length < 3) return;
     if (x.guess) x = { ...x, reply: '' }; /* a guess is not a known answer */
     let me = null; for (let j = i + 1; j < log.length; j++) { const y = log[j]; if (y.who === 'me') { me = y; break; } if (!y.ack && !y.partial) break; } /* the dispatcher's reply before the next question */
-    if (me?.bot && (/\brepeat\b|say that again/i.test(me.text)) || (!me && log.some((y) => y.bot) && !x.reply)) { if (trWords(x.text).length >= 4 && !pool.some((p) => trSim(cap(x.text), p.text) >= 0.72)) out.push({ party, q: cap(x.text), a: '', said: '', hint: '🤖 New question – the bot could not answer, please write the right answer', open: true }); return; }
+    if (me?.bot && (/\brepeat\b|say that again/i.test(me.text)) || (!me && log.some((y) => y.bot) && !x.reply)) { if (trWords(x.text).length >= 5 && /\?\s*$|^(can|could|will|would|do|does|did|is|are|what|where|when|how|why|who|which)\b|\b(can you|could you|please|let me know|i need|i want|tell me)\b/i.test(x.text) && !pool.some((p) => trSim(cap(x.text), p.text) >= 0.72)) out.push({ party, q: cap(x.text), a: '', said: '', hint: '🤖 New question – the bot could not answer, please write the right answer', open: true }); return; }
     if (!me || trWords(me.text).length < 3 || /\brepeat\b|say that again/i.test(me.text)) return;
     const said = trRefine(me.text), h0 = x.reply || me.sugg || '', hint = h0 && !/\brepeat\b|say that again|slower/i.test(h0) ? trRefine(h0) : '';
     const a = trGrammar(me.text).tips.length && hint ? hint : said, q = cap(x.text);
@@ -4526,7 +4533,7 @@ function trHelp(box, r) {
   const best = (text, list) => list.map((p) => ({ ...p, s: score(text, p) })).sort((a, b) => b.s - a.s);
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf, span) => {
-    if (H.bot && !span?.held && !H_HOLD() && trBotEcho(text)) return; // the bot's own voice heard by the mic
+    if (H.bot && !span?.held && !H_HOLD()) { if (trBotEcho(text)) return; text = trBotStrip(text); if (trWords(text).length < 2 && !/^\$?\d/.test(text)) return; } // the bot's own voice heard by the mic
     if (H.bot && TR_BOT.talking && !span?.held && !H_HOLD() && trWords(text).length >= 3) { try { speechSynthesis.cancel(); } catch { /* */ } TR_BOT.talking = false; TR_BOT.stop = true; } // the caller talks over the bot – stop and listen
     text = trFix(text);
     const snd = span ? TR_VOICE.measure(span.from, span.to) : null;
@@ -4553,6 +4560,7 @@ function trHelp(box, r) {
     // simple rule: button held = dispatcher, not held = the caller
     if (span?.src === 'sys') { who = 'them'; sure = true; } // 🧠 laptop call: the laptop sound is the caller
     else if (pressed) { who = 'me'; sure = true; }
+    else if (H.bot) { who = 'them'; }
     else if (/\b(make|model)\b.*\b(vehicle|car)\b|colonial towing|how (can|may) i help you|confirm (your|the) (correct )?(pickup |exact )?location|\bi (just |have )?(check|checked) with the driver|are you there,? (sir|ma'?am)|thank you for holding|^(you'?re|your|are|you are) welcome\b|^yes,? (how|colonial)|how may (i )?help/i.test(text)) { who = 'me'; sure = true; } // only the dispatcher says these
     void told; void voice;
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
@@ -4566,7 +4574,7 @@ function trHelp(box, r) {
     }
     if (who === 'them') row.rules = trRuleHits(trCarText(text), r.rules).filter((q) => H.party !== 'driver' || !/gave the vehicle|stay calm|make and model|they want the eta|never answer right away|driver's phone number/i.test(q.rule || '')); // customer rules don't apply to drivers
     const ack = who === 'them' && H.addrStep !== 'confirm' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
-    if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
+    if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); if (H.bot && TR_STOPFN && /\b(thank|thanks|bye)\b/i.test(text)) { clearTimeout(TR_BOT.wait); TR_BOT.wait = setTimeout(botTurn, 1100); } return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
       const asked = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && (x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || ''))));
       if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = /make and model/i.test(t0.reply) && t0.later && (asked || (H.party || t0.d.party) !== 'driver') ? t0.later.replace(/^(are you there(,? (sir|ma'?am))?( \/ ma'?am)?\?\s*)?(thank you for holding\.?\s*)?/i, '') || t0.later : t0.reply; /* the make & model question is shown as FIRST ASK, the real answer after it */ /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 4).filter((x) => x.s >= 0.25 && x.reply && trMeaning(text, x.text) >= 0.9).slice(0, 2); /* no 'or:' answer for a different meaning */ if (!H.fixed) H.party = H.party || t0.d.party; }
@@ -4615,6 +4623,17 @@ function trHelp(box, r) {
     else if (who === 'them' && H.party !== 'client' && /\b(dropped|delivered|dropped off|drop(ped)? (it|the car|the vehicle) (off|at)|just drop|car is (at|in) the (shop|dealer|yard))\b/i.test(text) && !/\b(where|which|can i|should i)\b/i.test(text)) { row.reply = "Perfect, thank you. Please upload the drop-off pictures, and I'll close the ticket."; row.alts = []; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // the driver delivered the car
     else if (who === 'them' && H.party !== 'client' && /\b(winch(es|ing)?|dolly|dollies|stuck|in the mud|in a ditch|go-?jacks|skates|wheel lift|flat tires?|no keys?|locked)\b/i.test(text) && (!/\?\s*$/.test(text) || /\b(add|charges?|ticket|invoice|bill)\b/i.test(text))) { row.reply = "Alright, I've added it to the ticket. Please also upload the pictures."; row.alts = [{ reply: 'Okay, please take the pictures first, and I will add it to the ticket right away.' }]; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // extra service / equipment
     else if (who === 'them' && H.party !== 'client' && /\b(where (should|do|can) i (drop|take|deliver)|drop[- ]?off (address|location)|which (shop|dealer|address))\b/i.test(text)) { row.reply = 'Please check the drop-off address on the ticket in the app.'; row.alts = [{ reply: 'Please hold on, let me check the drop-off address for you.' }]; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // driver asks where to drop
+    else if (who === 'them' && /\b(is this|am i (speaking|talking) (to|with)|did i reach) colonial towing\b/i.test(text)) { row.reply = 'Yes, this is Colonial Towing. How can I help you?'; row.alts = []; row.noHold = true; row.rules = []; delete row.unclear; delete row.guess; row.match = null; }
+    else if (who === 'them' && trWords(text).length <= 14 && !/\?\s*$/.test(text) && !/\b(when|where|how|what|why|can you|could you|eta|key|driver)\b/i.test(text.replace(/^.*\b(thank you|thanks)\b/i, '')) && /\b(thank you|thanks|that'?s all|that'?s it|nothing else|no,? (that'?s|i'?m) (all|good|fine)|bye|have a (good|nice|great))\b/i.test(text)) { // closing the call
+      const askedElse = H.log.slice(-4).some((x) => x.who === 'me' && /anything else/i.test(x.text));
+      const done = askedElse || /\b(that'?s all|that'?s it|nothing else|bye|have a (good|nice|great)|no,? (that'?s|i'?m))\b/i.test(text);
+      row.reply = H.party === 'driver' ? (done ? 'Alright, thank you. Drive safe, and call me if you need anything.' : "You're welcome. Is there anything else you need?")
+        : done ? 'Alright, thank you for calling Colonial Towing. Have a great day!' : "You're welcome. Is there anything else I can help you with?";
+      row.alts = [{ reply: done ? 'Thank you, have a nice day. Bye!' : "You're welcome! Anything else I can help you with?" }]; row.noHold = true; row.rules = []; delete row.unclear; delete row.guess; row.match = null; row.closing = true; }
+    else if (who === 'them' && H.party === 'driver' && /\b(available|free|online) for (the )?(next )?(\d+|an? (hour|few)|half an hour|couple)|\b(if|when) (something|anything|a (ticket|call|job)) comes\b|\blet me know if (something|anything|a (ticket|call|job))\b|\bclosing (the|my) day\b/i.test(text)) { // driver: "I'm free for the next 40 minutes, then I'm done"
+      const mins = (text.match(/\bnext (\d+)\s*min/i) || [])[1];
+      row.reply = `Sure, no problem. If any ticket comes in${mins ? ` the next ${mins} minutes` : ' before you finish'}, I'll send it to you right away. Thank you for your work today.`;
+      row.alts = [{ reply: "Okay, noted. I'll let you know if anything comes up." }]; row.noHold = true; row.rules = []; delete row.unclear; delete row.guess; row.match = null; }
     else if (who === 'them' && /^(hello|hi|hey)?[,.!?\s]*(hello|are you there|is anyone there|anyone there|can you hear me)\W*$/i.test(text.replace(/\b(is )?any ?one there\b/i, 'anyone there'))) { row.reply = H.log.some((x) => x.who === 'me') ? "Yes, I'm here. Sorry about that." : "Yes, I'm here. This is Colonial Towing, how can I help you?"; row.alts = []; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // "hello? are you there?"
     else if (who === 'them' && H.party === 'driver' && TR_CARS.test(trFix(text)) && trWords(text).length <= 10 && !row.reply) { row.reply = 'Alright, I just added it.'; row.alts = [{ reply: 'Okay, got it. Please also upload the pictures.' }]; row.noHold = true; delete row.unclear; } // the driver tells you the vehicle
     else if (who === 'them' && TR_NOCUST.test(text)) { row.reply = "Okay, please take pictures of the car from all sides and wait ten minutes. I'll call the customer and the insurance now."; row.alts = []; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // the customer is not there
@@ -4650,7 +4669,7 @@ function trHelp(box, r) {
     if (who === 'them' && row.unclear && !row.reply && (trWords(text).length <= 5 || dangling)) { row.partial = true; delete row.unclear; } /* half a sentence – wait for the rest, keep the last good hint */
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
-    if (H.bot && who === 'them' && TR_STOPFN) { clearTimeout(TR_BOT.wait); clearTimeout(TR_BOT.back); TR_BOT.wait = setTimeout(botTurn, row.partial ? 2600 : 1100); }
+    if (H.bot && who === 'them' && TR_STOPFN) { TR_BOT.waited = 0; clearTimeout(TR_BOT.wait); clearTimeout(TR_BOT.back); TR_BOT.wait = setTimeout(botTurn, row.partial ? 2600 : 1100); }
   };
   /* 🤖 Bot dispatcher: says the answer out loud (the caller hears it on the phone speaker / the call), and logs it as the dispatcher's line */
   const botEta = (t) => (r.eta && r.eta !== '40 to 50 minutes' ? String(t || '').replace(/40 to 50 minutes/g, r.eta) : t);
@@ -4667,11 +4686,15 @@ function trHelp(box, r) {
   const botTurn = () => {
     if (!TR_STOPFN || !H.bot || TR_BOT.talking) return;
     const lastMe = H.log.map((x) => x.who === 'me').lastIndexOf(true), rows = H.log.slice(lastMe + 1).filter((x) => x.who === 'them' && !x.ack);
-    if (!rows.length) return;
+    if (!rows.length) { const l = H.log[H.log.length - 1]; if (l && l.who === 'them' && l.ack && /\b(thank|thanks|bye)\b/i.test(l.text)) botSay([H.party === 'driver' ? 'You are welcome. Drive safe, and call me if you need anything.' : H.log.some((x) => x.bot && /anything else/i.test(x.text)) ? 'Alright, thank you for calling Colonial Towing. Have a great day!' : "You're welcome. Is there anything else I can help you with?"]); return; } // "okay, thank you" – close the call nicely
     const good = [...rows].reverse().find((x) => x.reply && !x.partial) || [...rows].reverse().find((x) => x.reply), last = rows[rows.length - 1];
     const gaveEta = H.log.some((x) => x.who === 'me' && /\bminutes\b/i.test(x.text));
     if (!good && gaveEta && /^\W*(it'?s\s*)?\$?\d[\d.,\s$-]*(minutes?)?\W*$/i.test(last.text.replace(/\b(it'?s|is|that)\b/gi, ''))) return botSay([`Yes, ${r.eta || '40 to 50 minutes'}. I'm really sorry for the wait, the driver is on the way and will be there as soon as possible.`]); // "40?!" – surprised by the ETA
     if (good) return botAnswer(good);
+    const dangl = /\b(that|and|so|to|the|a|my|i|but|because|if|about|for|with|um|uh|like)\W*$/i.test(last.text);
+    if (dangl && (TR_BOT.waited || 0) < 1) { TR_BOT.waited = (TR_BOT.waited || 0) + 1; TR_BOT.wait = setTimeout(botTurn, 3500); return; } // still talking – give them time
+    TR_BOT.waited = 0;
+    if (dangl) return botSay(['Yes, go ahead, I am listening.']);
     if (trWords(rows.map((x) => x.text).join(' ')).length >= 2) botSay([TR_REPEAT[0]]); // not understood – ask again instead of going quiet
   };
   const botAnswer = (row) => {
@@ -4681,7 +4704,7 @@ function trHelp(box, r) {
     else if (row.hold && /\?\s*$/.test(row.hold)) out.push(row.hold); // a question first (make and model?) – wait for their answer
     else if (row.hold && /hold on|let me check/i.test(row.hold)) out.push(row.hold); // put on hold – the come-back below gives the answer
     else { if (row.hold) out.push(row.hold); if (row.reply && row.reply !== row.hold) out.push(botEta(row.reply)); }
-    for (let k = 0; k < out.length; k++) if (H.log.some((x) => x.bot && x.text === out[k])) { const alt = (row.alts || []).map((a) => botEta(a.reply)).find((t) => !H.log.some((x) => x.bot && x.text === t)); if (alt) out[k] = alt; } // never the same sentence twice
+    for (let k = 0; k < out.length; k++) if (H.log.some((x) => x.bot && trSim(x.text, out[k]) >= 0.6)) { const alt = (row.alts || []).map((a) => botEta(a.reply)).find((t) => !H.log.some((x) => x.bot && trSim(x.text, t) >= 0.6)); if (alt) out[k] = alt; } // never the same sentence twice
     botSay(out.filter(Boolean));
     // only "please hold on, let me check" → come back after a few seconds with the answer, like a dispatcher who checked the dashboard
     clearTimeout(TR_BOT.back);
