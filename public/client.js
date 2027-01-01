@@ -3585,7 +3585,16 @@ const TR_CONTR = { "what's": 'what is', "i'll": 'i will', "i'm": 'i am', "it's":
 const trWords = (t) => String(t || '').toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean).flatMap((w) => (TR_CONTR[w] || w.replace(/'s$/, '').replace(/'/g, '')).split(' '));
 const TR_STOP = new Set('a an the is are am i you he she it we they to of and or for in on at my your me be do did can will just so ok okay um uh yeah yes no please alright allright right well hey hi hello like actually really mean know sir maam ma\'am oh hmm basically gonna want need would could should there here that this what'.split(' '));
 /** Words speech often gets wrong on tow calls → what was meant. */
-const TR_FIX = [[/\b(jio ?a|g\.? ?o\.? ?a\.?|gee o a|geo a|gio a)\b/gi, 'GOA'], [/\bgone on a rival\b/gi, 'gone on arrival'], [/\b(american|a merican|mac and|mack and|make an|making|make n|make and the|make or|make of) (model|models|modal|mortal|motto)\b/gi, 'make and model'], [/\bmake and (mortal|modal|motel|motto)\b/gi, 'make and model'], [/\bflat[ -]bed\b/gi, "flatbed"], [/\b(make|maker|mate|make a|make in|make on|make an|make end|make your|make of the year|make of the|make the|make that|make and the|make and a|make and your) (model|modal|motel|mono|year)\b/gi, 'make and model'], [/\bmake of the year\b/gi, 'make and model'], [/\b(?:but they|but the|but what'?s the|what the|what is a|what'?s a) make and model\b/gi, "what's the make and model"], [/\bmake and model of (a|your|the) (vehicle|car)\b/gi, 'make and model of the $2'], [/\b(oh right|all right|alrights?|oh rights?)( man)?\b(?=,? what)/gi, 'Alright'], [/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
+const TR_FIX = [[/\b(please|pls|alright|okay|ok|sir|ma'?am|just|kindly),? (heard|hard|hole|hurt|hood|hot|old|herd) on\b/gi, '$1 hold on'],
+  [/\b(heard|hard|hole|herd) on,? (let me|i('| wi)ll|just)\b/gi, 'hold on, $2'],
+  [/\bcolonial (drawing|doing|toeing|tolling|toying|throwing|towin)\b/gi, 'Colonial Towing'],
+  [/\b(mega|meg a|make a|maker) model\b/gi, 'make and model'],
+  [/\b(jio ?a|geo a|gio a|g\.? ?o\.? ?a\.?)\b/gi, 'GOA'], [/\bgone on a rival\b/gi, 'gone on arrival'],
+  [/\b(pick ?up and drop|pickup and drop) publication\b/gi, 'pickup and drop-off location'], [/\bpublication\b/gi, 'pickup location'],
+  [/\b(third|tow|toe|told) (track|truck)\b/gi, 'tow truck'],
+  [/\b(exact|the|your|what'?s the) ITI\b/gi, '$1 ETA'], [/\bITI\b/g, 'ETA'],
+  [/\b(are you there|yeah|yes|alright|all right|okay|ok|thank you|sorry),? (man|mam|mem|madam)\b/gi, "$1 ma'am"], [/\bmam\b/gi, "ma'am"],
+  [/\b(american|a merican|mac and|mack and|make an|making|make n|make and the|make or|make of) (model|models|modal|mortal|motto)\b/gi, 'make and model'], [/\bmake and (mortal|modal|motel|motto)\b/gi, 'make and model'], [/\bflat[ -]bed\b/gi, "flatbed"], [/\b(make|maker|mate|make a|make in|make on|make an|make end|make your|make of the year|make of the|make the|make that|make and the|make and a|make and your) (model|modal|motel|mono|year)\b/gi, 'make and model'], [/\bmake of the year\b/gi, 'make and model'], [/\b(?:but they|but the|but what'?s the|what the|what is a|what'?s a) make and model\b/gi, "what's the make and model"], [/\bmake and model of (a|your|the) (vehicle|car)\b/gi, 'make and model of the $2'], [/\b(oh right|all right|alrights?|oh rights?)( man)?\b(?=,? what)/gi, 'Alright'], [/\btoe (truck|the car|it)\b/gi, 'tow $1'], [/\btoeing\b/gi, 'towing'], [/\bdash ?bored\b/gi, 'dashboard'], [/\b(e\.?t\.?a\.?|eat a|e t a)\b/gi, 'ETA'], [/\bjob i\.?d\.?\b/gi, 'job ID'],
   [/\bticket (i\.?d|eye d)\b/gi, 'ticket ID'], [/\bpick up\b/gi, 'pickup'], [/\bdrop off\b/gi, 'drop-off'], [/\bfree way\b/gi, 'freeway'], [/\bhigh way\b/gi, 'highway'], [/\bmotor club\b/gi, 'motor club'], [/\bcolonial toeing\b/gi, 'Colonial Towing'], [/\bon line\b/gi, 'online'], [/\bnot their\b/gi, 'not there'], [/\bu\b/g, 'you'], [/\bur\b/g, 'your'], [/\bpls\b/gi, 'please']];
 TR_FIX.push(
   [/\b(two|too|total|toe|tool|toll|towel|tole)\s+(service|services|driver|drivers|truck|trucks|company|guy|call|request|job)\b/gi, 'tow $2'],
@@ -3616,6 +3625,16 @@ const trVocabScore = (t) => trWords(trFix(t)).reduce((a, w) => a + (TR_VOCAB.has
 /** Rough "sounds like" key, so a misheard word ("tickit", "drivr") still matches. */
 const trSound = (w) => (w = w.length > 4 ? w.replace(/s$/, '') : w, w.length < 5 ? w : (w[0] + w.slice(1).replace(/[aeiouyhw]/g, '').replace(/ck|q/g, 'k').replace(/ph/g, 'f').replace(/z/g, 's').replace(/(.)\1+/g, '$1')).slice(0, 5));
 /** How close two sentences are (0–1): shared words (or sound-alike words) + shared word pairs. */
+/** Same meaning? Shared words are not enough: "not / don't" flips it, and a "how long" question is not a "where" question. 1 = fine, lower = different meaning. */
+const TR_NEG = /\b(not|no|never|don'?t|doesn'?t|didn'?t|won'?t|can'?t|cannot|isn'?t|aren'?t|wasn'?t|haven'?t|nobody|nothing)\b|n't\b/i;
+const TR_QT = [['time', /\b(how (much time|long|far)|when (will|is|does|can)|what time|eta|how many minutes|what'?s the (eta|time))\b/i], ['where', /\bwhere\b/i], ['who', /\bwho\b/i], ['why', /\bwhy\b/i], ['price', /\b(how much (is|will|does|do)|cost|price|charge|pay)\b/i], ['can', /^(can|could|may|should|is it (ok|okay|fine)) (i|we)\b|\bcan i\b|\bis it (ok|okay|fine) if i\b/i]];
+function trMeaning(heard, line) {
+  let f = 1; const h = trFix(heard).toLowerCase(), l = trFix(line).toLowerCase();
+  if (TR_NEG.test(h) !== TR_NEG.test(l) && trWords(h).length >= 4) f *= 0.4; // "I'm NOT going to leave the keys" ≠ "Can I leave the keys?"
+  const qh = TR_QT.filter(([, r]) => r.test(h)).map(([k]) => k), ql = TR_QT.filter(([, r]) => r.test(l)).map(([k]) => k);
+  if (qh.length && !qh.some((k) => ql.includes(k))) f *= 0.6; // asked "how long" – a line that answers something else is wrong
+  return f;
+}
 function trSim(a, b) {
   const A = trWords(trFix(a)), B = trWords(trFix(b)); if (!A.length || !B.length) return 0;
   const key = (w) => w.filter((x) => !TR_STOP.has(x)).map(trSound);
@@ -4351,13 +4370,13 @@ function trHelp(box, r) {
     const strength = hit.length >= 3 ? 1 : hit.length === 2 ? 0.85 : 0.45; // one word alone is not enough
     return frac * strength * 0.8;
   };
-  const score = (text, p) => Math.max(trSim(text, p.text), p.keys ? keyScore(text, p) : 0);
+  const score = (text, p) => Math.max(trSim(text, p.text), p.keys ? keyScore(text, p) : 0) * trMeaning(text, p.text);
   /** Save (or update) this call's written conversation as a dialogue: heard lines + the best answer where no dispatcher line was heard. */
   const autoSave = async () => {
     const lines = [];
     H.log.forEach((x, i) => {
       if (x.who === 'them' && x.unclear) return; // not understood – raw, leave it out
-      let txt = x.match && x.match.s >= 0.55 ? x.match.text : x.text; // confident → save the clean sentence
+      let txt = x.match && x.match.s >= 0.8 ? x.match.text : trFix(x.text); // only a very close match is swapped for the clean sentence – otherwise keep what was really said
       txt = txt.charAt(0).toUpperCase() + txt.slice(1);
       if (lines.some((l) => l.who === x.who && l.text === txt)) return; // already in this call
       lines.push({ who: x.who, text: txt, ...(x.who === 'me' && x.sugg && !x.learnOnly && x.voted !== 'down' ? { hint: x.sugg } : {}) }); // keep what the app suggested – the bot uses it too
@@ -4420,7 +4439,7 @@ function trHelp(box, r) {
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
       const asked = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && (x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || ''))));
-      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = /make and model/i.test(t0.reply) && t0.later && (asked || (H.party || t0.d.party) !== 'driver') ? t0.later.replace(/^(are you there(,? (sir|ma'?am))?( \/ ma'?am)?\?\s*)?(thank you for holding\.?\s*)?/i, '') || t0.later : t0.reply; /* the make & model question is shown as FIRST ASK, the real answer after it */ /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 3).filter((x) => x.s >= 0.25 && x.reply); if (!H.fixed) H.party = H.party || t0.d.party; }
+      if (t0 && t0.s >= 0.3 && t0.reply) { row.reply = /make and model/i.test(t0.reply) && t0.later && (asked || (H.party || t0.d.party) !== 'driver') ? t0.later.replace(/^(are you there(,? (sir|ma'?am))?( \/ ma'?am)?\?\s*)?(thank you for holding\.?\s*)?/i, '') || t0.later : t0.reply; /* the make & model question is shown as FIRST ASK, the real answer after it */ /* make and model asked already → go on */ row.match = t0; row.alts = bt.slice(1, 4).filter((x) => x.s >= 0.25 && x.reply && trMeaning(text, x.text) >= 0.9).slice(0, 2); /* no 'or:' answer for a different meaning */ if (!H.fixed) H.party = H.party || t0.d.party; }
       else if (row.rules?.find((x) => x.say)) { row.reply = row.rules.find((x) => x.say).say; row.byRule = true; } // a rule knows what to say
       else if (trWords(text).length >= 4) row.unclear = true; // a real sentence we can't understand → ask to repeat
       if (conf != null && conf < 0.55 && !row.reply) row.unclear = true;

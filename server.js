@@ -898,6 +898,29 @@ function migrate(state) {
       { who: 'me', text: "Thank you, I'll mark the ticket as GOA. Have a good day." }]);
     state.trainerGoa = true;
   }
+  // the customer will NOT leave the keys / the vehicle – they wait with it (was answered with "leave the keys on the dashboard")
+  if (state.trainer && !state.trainerStayWithCar) {
+    state.trainer.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party: 'client', title: "Customer won't leave the keys – stays with the car", situation: 'The customer does not want to leave the keys or the vehicle.', by: 'Starter', at: Date.now(), reviewed: true, lines: [
+      { who: 'them', text: "I'm not going to leave the keys. I'm not going to leave the vehicle." },
+      { who: 'me', text: "Alright, no problem. Please stay with the vehicle in a safe place. The driver will be there in 40 to 50 minutes, and he'll call you when he's close." },
+      { who: 'them', text: "Okay, I'll stay with the car and wait." },
+      { who: 'me', text: 'Thank you. The driver is on the way, and I will keep you updated.' }] });
+    state.trainerStayWithCar = true;
+  }
+  // misheard words in everything the trainer keeps ("please heard on" → "please hold on", "Colonial drawing" → "Colonial Towing" …)
+  if (state.trainer && !state.trainerTalkFix1) {
+    const T = state.trainer, f = (o, k) => { if (o && typeof o[k] === 'string') o[k] = fixTalk(o[k]); };
+    const all = (o) => { if (o && typeof o === 'object') for (const k of Object.keys(o)) if (k !== 'who' && k !== 'id' && typeof o[k] === 'string') o[k] = fixTalk(o[k]); }; // every text of a line
+    const arr = (x) => (Array.isArray(x) ? x : []);
+    try {
+      for (const d of arr(T.dialogues)) for (const l of arr(d?.lines)) all(l);
+      for (const g of arr(T.botLogs)) for (const l of arr(g?.lines)) all(l);
+      for (const x of arr(T.pending)) { f(x, 'q'); f(x, 'a'); f(x, 'said'); f(x, 'hint'); }
+      for (const xs of Object.values(T.said && typeof T.said === 'object' ? T.said : {})) for (const x of arr(xs)) f(x, 'text');
+      if (Array.isArray(T.accept?.want)) T.accept.want = T.accept.want.map((x) => (typeof x === 'string' ? fixTalk(x) : x));
+    } catch (e) { console.error('trainer word fix skipped:', e.message); }
+    state.trainerTalkFix1 = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
@@ -1221,11 +1244,24 @@ const findUser = (u) => { const n = String(u || '').toLowerCase().trim(); return
 /** English trainer (dispatch talk): owner, admin and the people the owner picks (Ali, Raheel). */
 const canTrain = (u) => !!u && (u.role === 'owner' || u.role === 'admin' || (db?.trainer?.users || ['aliakbar', 'raheel']).includes(u.username) || (db?.trainer?.newbies || []).includes(u.username)); // newbies: assigned to the 🎓 course by the owner / admin
 const TRAINER_PARTIES = ['driver', 'client', 'insurance'];
+const TALK_FIX = [
+  [/\b(please|pls|alright|okay|ok|sir|ma'?am|just|kindly),? (heard|hard|hole|hurt|hood|hot|old|herd) on\b/gi, '$1 hold on'],
+  [/\b(heard|hard|hole|herd) on,? (let me|i('| wi)ll|just)\b/gi, 'hold on, $2'],
+  [/\bcolonial (drawing|doing|toeing|tolling|toying|throwing|towin)\b/gi, 'Colonial Towing'],
+  [/\b(mega|meg a|make a|maker) model\b/gi, 'make and model'],
+  [/\b(jio ?a|geo a|gio a|g\.? ?o\.? ?a\.?)\b/gi, 'GOA'], [/\bgone on a rival\b/gi, 'gone on arrival'],
+  [/\b(pick ?up and drop|pickup and drop) publication\b/gi, 'pickup and drop-off location'], [/\bpublication\b/gi, 'pickup location'],
+  [/\b(third|tow|toe|told) (track|truck)\b/gi, 'tow truck'],
+  [/\b(exact|the|your|what'?s the) ITI\b/gi, '$1 ETA'], [/\bITI\b/g, 'ETA'],
+  [/\b(are you there|yeah|yes|alright|all right|okay|ok|thank you|sorry),? (man|mam|mem|madam)\b/gi, "$1 ma'am"], [/\bmam\b/gi, "ma'am"],
+];
+/** Words the speech engine mishears in dispatch talk → the right words ("please heard on" → "please hold on") */
+const fixTalk = (t) => TALK_FIX.reduce((x, [r, w]) => x.replace(r, w), String(t ?? ''));
 function cleanDialogue(b, old = {}) {
   const party = TRAINER_PARTIES.includes(b.party) ? b.party : old.party || 'driver';
   const title = String(b.title ?? old.title ?? '').trim().slice(0, 120); if (!title) bad('Give the dialogue a title');
   const oldHint = new Map((old.lines || []).filter((l) => l.hint).map((l) => [l.text, l.hint]));
-  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => { const text = String(l.text || '').trim().slice(0, 600), hint = String(l.hint || oldHint.get(text) || '').trim().slice(0, 600); return { who: l.who === 'me' ? 'me' : 'them', text, ...(hint && l.who === 'me' ? { hint } : {}) }; }).filter((l) => l.text).slice(0, 200); // hint: what the app suggested on the real call
+  const lines = (Array.isArray(b.lines) ? b.lines : old.lines || []).map((l) => { const text = fixTalk(String(l.text || '').trim()).slice(0, 600), hint = fixTalk(String(l.hint || oldHint.get(text) || '').trim()).slice(0, 600); return { who: l.who === 'me' ? 'me' : 'them', text, ...(hint && l.who === 'me' ? { hint } : {}) }; }).filter((l) => l.text).slice(0, 200); // hint: what the app suggested on the real call
   if (!lines.length) bad('Add at least one line');
   const diag = Array.isArray(b.diag) ? b.diag.slice(-200).map((x) => String(x).slice(0, 300)) : old.diag; /* the listening trail of a live call (for fixing the helper) */
   return { ...(diag ? { diag } : {}), party, title, situation: String(b.situation ?? old.situation ?? '').trim().slice(0, 300), lines, fromCall: b.fromCall !== undefined ? !!b.fromCall : !!old.fromCall, practiceOnly: b.practiceOnly !== undefined ? !!b.practiceOnly : !!old.practiceOnly, learned: !!old.learned, approved: !!old.approved, reviewed: !!old.reviewed };
@@ -3785,12 +3821,12 @@ async function api(req, res, url, body) {
         await saveDb(); return send(res, 200, { ok: true });
       }
       const list = T.said[me.username] = T.said[me.username] || [];
-      for (const t of (Array.isArray(body.lines) ? body.lines : []).slice(0, 60)) { const text = String(t || '').trim().slice(0, 400); if (text.split(/\s+/).length >= 3 && !list.some((x) => x.text.toLowerCase() === text.toLowerCase())) list.push({ text, at: now }); }
+      for (const t of (Array.isArray(body.lines) ? body.lines : []).slice(0, 60)) { const text = fixTalk(String(t || '').trim()).slice(0, 400); if (text.split(/\s+/).length >= 3 && !list.some((x) => x.text.toLowerCase() === text.toLowerCase())) list.push({ text, at: now }); }
       if (list.length > 300) list.splice(0, list.length - 300);
       await saveDb(); return send(res, 200, { ok: true, count: list.length });
     }
     if (p === '/api/trainer/botlog' && m === 'POST') { // every call with the bot is kept, so it can be checked and corrected later
-      const lines = (Array.isArray(body.lines) ? body.lines : []).slice(0, 120).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: String(l.text || '').slice(0, 400), ...(l.who === 'me' ? { score: Math.max(0, Math.min(100, Number(l.score) || 0)), best: String(l.best || '').slice(0, 400), tips: (Array.isArray(l.tips) ? l.tips : []).slice(0, 6).map((t) => String(t).slice(0, 200)), fixed: String(l.fixed || '').slice(0, 400) } : {}) })).filter((l) => l.text);
+      const lines = (Array.isArray(body.lines) ? body.lines : []).slice(0, 120).map((l) => ({ who: l.who === 'me' ? 'me' : 'them', text: fixTalk(l.text || '').slice(0, 400), ...(l.who === 'me' ? { score: Math.max(0, Math.min(100, Number(l.score) || 0)), best: String(l.best || '').slice(0, 400), tips: (Array.isArray(l.tips) ? l.tips : []).slice(0, 6).map((t) => String(t).slice(0, 200)), fixed: String(l.fixed || '').slice(0, 400) } : {}) })).filter((l) => l.text);
       if (!lines.length) bad('Empty call');
       T.botLogs = T.botLogs || [];
       const log = { id: crypto.randomBytes(6).toString('hex'), by: me.username, name: displayName(me.username), at: now, key: String(body.key || '').slice(0, 80), title: String(body.title || '').slice(0, 160), party: String(body.party || '').slice(0, 20), score: Math.max(0, Math.min(100, Number(body.score) || 0)), lines };
@@ -3843,7 +3879,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer/pending' && m === 'POST') { // question → answer pairs found in a live call, waiting for the owner / admin
       T.pending = T.pending || []; const key = (q, a) => (q + '|' + a).toLowerCase().replace(/[^a-z0-9|]+/g, ' ').trim(); const have = new Set(T.pending.map((x) => key(x.q, x.a))); let added = 0;
       for (const it of (Array.isArray(body.items) ? body.items : []).slice(0, 40)) {
-        const q = String(it.q || '').trim().slice(0, 400), a = String(it.a || '').trim().slice(0, 400); if (!q || !a || have.has(key(q, a))) continue; have.add(key(q, a));
+        const q = fixTalk(String(it.q || '').trim()).slice(0, 400), a = fixTalk(String(it.a || '').trim()).slice(0, 400); if (!q || !a || have.has(key(q, a))) continue; have.add(key(q, a));
         T.pending.push({ id: crypto.randomBytes(6).toString('hex'), status: 'new', party: TRAINER_PARTIES.includes(it.party) ? it.party : 'client', q, a, said: String(it.said || '').slice(0, 400), hint: String(it.hint || '').slice(0, 400), callId: String(it.callId || '').slice(0, 20), callTitle: String(it.callTitle || '').slice(0, 120), by: me.username, name: displayName(me.username), at: now }); added++;
       }
       T.pending = T.pending.slice(-500); await saveDb(); return send(res, 200, { added });
