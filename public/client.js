@@ -4872,7 +4872,7 @@ const trWReady = () => { try { return localStorage.getItem('trWhisperReady2_' + 
 const trWSetReady = () => { try { localStorage.setItem('trWhisperReady2_' + trWModel(), '1'); } catch { /* */ } };
 /** words Whisper should expect on a tow dispatch call */
 const TR_W_PROMPT = 'Colonial Towing. Tow truck, towing, pickup location, ETA, GOA, make and model, Ford Explorer, Toyota, Honda, Nissan, job ID, keys on the dashboard. Please hold on.';
-const TR_W_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/dist/transformers.min.js';
+const TR_W_LIB = location.origin + '/hear-engine.js'; // same site: needed for the extra processor threads
 let TR_W = null; // { worker, ready: Promise, jobs: Map }
 function trWhisper(onProgress) {
   if (TR_W && TR_W.model === trWModel()) { TR_W.onProgress = onProgress; return TR_W; }
@@ -4899,6 +4899,8 @@ self.onmessage = async (e) => { const m = e.data;
       for (let k = 0; k < 3 && !T; k++) { try { T = await import(m.lib); } catch (err) { libErr = String(err && err.message || err).slice(0, 100); await new Promise((r) => setTimeout(r, 2000)); } }
       if (!T) throw new Error('could not get the hearing engine from cdn.jsdelivr.net (' + libErr + ')');
       T.env.allowLocalModels = false;
+      const cores = self.navigator?.hardwareConcurrency || 2; // use the processor's cores (works when the page is cross-origin isolated)
+      try { if (self.crossOriginIsolated) T.env.backends.onnx.wasm.numThreads = Math.min(6, Math.max(1, cores - 1)); } catch { /* */ }
       const realPipe = T.pipeline; // a file that fails to download (a network blip): try again
       const pipeline = async (...a) => { let last; for (let k = 0; k < 3; k++) { try { return await realPipe(...a); } catch (err) { last = err; const msg = String(err && err.message || err);
         if (!/fetch|network|Failed|ERR_/i.test(msg)) throw err; self.postMessage({ type: 'note', text: 'download retry ' + (k + 1) + ': ' + msg.slice(0, 80) }); await new Promise((r) => setTimeout(r, 2500)); } } throw last; };
@@ -4918,6 +4920,7 @@ self.onmessage = async (e) => { const m = e.data;
       } else note = 'no graphics chip access in this Chrome';
       if (!asr) { asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback }); ms = await warm(); }
       try { const t1 = performance.now(); await transcribe(new Float32Array(16000 * 2), m.prompt); const t2 = performance.now(); await asr(new Float32Array(16000 * 2)); note += ' · with hints ' + Math.round(t2 - t1) + ' ms, without ' + Math.round(performance.now() - t2) + ' ms'; } catch { /* */ }
+      note += ' · ' + (self.crossOriginIsolated ? 'threads ' + (T.env.backends?.onnx?.wasm?.numThreads || '?') + ' of ' + cores + ' cores' : 'one core (page not isolated)');
       self.postMessage({ type: 'ready', device, ms, note });
     } else if (m.type === 'run') { const t0 = performance.now(); const text = await transcribe(m.audio, m.prompt);
       self.postMessage({ type: 'text', id: m.id, text, ms: Math.round(performance.now() - t0), split: self.split || '' }); self.split = ''; }

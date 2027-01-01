@@ -3767,12 +3767,30 @@ function sendStatic(req, res, name, buf) {
   const x = prepared(name, buf);
   const h = { 'Content-Type': MIME[path.extname(name)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', ETag: x.etag, Vary: 'Accept-Encoding',
     // pictures rarely change: keep a day; app files are re-checked every time (cheap thanks to the fingerprint)
-    'Cache-Control': /\.(png|ico|svg)$/.test(name) ? 'public, max-age=86400' : 'no-cache' };
+    'Cache-Control': /\.(png|ico|svg)$/.test(name) ? 'public, max-age=86400' : name === '/hear-engine.js' ? 'public, max-age=604800' : 'no-cache',
+    // "cross-origin isolated": lets the better hearing (Whisper) use every processor core. credentialless = pictures, radio and links from other sites still work
+    'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' };
   if (req.headers['if-none-match'] === x.etag) { res.writeHead(304, h); return res.end(); }
   const ae = String(req.headers['accept-encoding'] || '');
   if (x.br && /\bbr\b/.test(ae)) { res.writeHead(200, { ...h, 'Content-Encoding': 'br' }); return res.end(x.br); }
   if (x.gz && /\bgzip\b/.test(ae)) { res.writeHead(200, { ...h, 'Content-Encoding': 'gzip' }); return res.end(x.gz); }
   res.writeHead(200, h); return res.end(x.buf);
+}
+/** 🧠 the Whisper engine (open-source @huggingface/transformers 4.4.0, Apache-2.0), served from this site so it can use every
+ *  processor core (extra threads must come from the same site). Fetched once from the public npm CDN and checked against a fixed fingerprint. */
+const HEAR_ENGINE_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/dist/transformers.min.js';
+const HEAR_ENGINE_SHA256 = '18d9d80795bc14f6ff6e31809c83213a3b851d61b59a259ffa4e1de835729f56';
+let hearEngineBuf = null, hearEngineLoading = null;
+function hearEngine() {
+  if (hearEngineBuf) return Promise.resolve(hearEngineBuf);
+  return (hearEngineLoading = hearEngineLoading || (async () => {
+    try {
+      const r = await fetch(HEAR_ENGINE_URL); if (!r.ok) throw new HttpError(502, 'Could not get the hearing engine (' + r.status + ')');
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (crypto.createHash('sha256').update(buf).digest('hex') !== HEAR_ENGINE_SHA256) throw new HttpError(502, 'The hearing engine file is not the expected one');
+      return (hearEngineBuf = buf);
+    } finally { hearEngineLoading = null; }
+  })());
 }
 function serveStatic(req, res, pathname) {
   const name = pathname === '/' ? '/index.html' : pathname;
@@ -5663,7 +5681,8 @@ async function handle(req, res) {
       const changes = (req.method !== 'GET' || url.pathname === '/api/cron') && url.pathname !== '/api/owner/move-db';
       if (SERVERLESS) await withDb(!light && (req.method !== 'GET' || url.pathname === '/api/cron'), () => api(req, res, url, body), changes);
       else await api(req, res, url, body);
-    } else serveStatic(req, res, url.pathname);
+    } else if (url.pathname === '/hear-engine.js') sendStatic(req, res, '/hear-engine.js', await hearEngine());
+    else serveStatic(req, res, url.pathname);
   } catch (e) {
     if (!(e instanceof HttpError)) console.error(e);
     if (!res.headersSent) {
