@@ -50,14 +50,15 @@ const app = require('../server.js');
     assert.equal(nd.status, 200); assert.equal((await call('admin', 'DELETE', '/api/trainer/' + nd.d.id)).status, 200);
     assert.equal((await call('admin', 'POST', '/api/trainer/score', { score: 80, lines: 3 })).d.avg, 80); }
   // Punch in / out
-  // punch in only at the office (500 ft): no location / far away refused, near the office OK, Gull from anywhere
+  // punch in only at the office (50 meters): no location / far away refused, near the office OK, Gull from anywhere
   const office = { lat: 32.5675654, lng: 72.1512163 };
-  assert.deepEqual({ lat: app.db.settings.office.lat, lng: app.db.settings.office.lng, ft: app.db.settings.office.radiusFt }, { lat: office.lat, lng: office.lng, ft: 500 });
+  assert.deepEqual({ lat: app.db.settings.office.lat, lng: app.db.settings.office.lng, m: app.db.settings.office.radiusM }, { lat: office.lat, lng: office.lng, m: 50 });
   let pin = await call('usman', 'POST', '/api/user/punch-in'); assert.equal(pin.status, 400); assert.match(pin.d.error, /location/i);
-  pin = await call('usman', 'POST', '/api/user/punch-in', { lat: 32.5760, lng: 72.1512, accuracy: 10 }); assert.equal(pin.status, 400, 'about 3,100 ft away'); assert.match(pin.d.error, /ft from the office/);
+  pin = await call('usman', 'POST', '/api/user/punch-in', { lat: 32.5760, lng: 72.1512, accuracy: 10 }); assert.equal(pin.status, 400, 'about 950 m away'); assert.match(pin.d.error, /meters from the office/);
   assert.ok(Math.abs(app.distM(office.lat, office.lng, office.lat + 0.001, office.lng) - 111) < 1, 'distance maths');
-  assert.equal((await call('usman', 'POST', '/api/user/punch-in', { lat: office.lat + 0.0009, lng: office.lng, accuracy: 15 })).status, 200, '~330 ft away: inside 500 ft');
-  assert.equal(app.db.attendance[Object.keys(app.db.attendance).find((k) => k.startsWith("usman|"))].inLoc.m, 100);
+  assert.equal((await call('usman', 'POST', '/api/user/punch-in', { lat: office.lat + 0.0009, lng: office.lng, accuracy: 15 })).status, 400, '~100 m away: outside 50 m');
+  assert.equal((await call('usman', 'POST', '/api/user/punch-in', { lat: office.lat + 0.0003, lng: office.lng, accuracy: 15 })).status, 200, '~33 m away: inside 50 m');
+  assert.equal(app.db.attendance[Object.keys(app.db.attendance).find((k) => k.startsWith("usman|"))].inLoc.m, 33);
   assert.equal((await call('usman', 'POST', '/api/user/punch-in', office)).status, 400, 'no double punch in');
   let pout = await call('usman', 'POST', '/api/user/punch-out'); assert.equal(pout.status, 400, 'punch-out needs location too'); assert.match(pout.d.error, /punch out/);
   pout = await call('usman', 'POST', '/api/user/punch-out', { lat: 32.5760, lng: 72.1512, accuracy: 10 }); assert.equal(pout.status, 400, 'punch-out far from the office refused');

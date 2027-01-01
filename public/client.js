@@ -3371,7 +3371,7 @@ async function adminSettings(v) {
         <div><label>Lates allowed before the 1-hour cut</label><input type="number" min="0" name="lateLimit" value="${s.lateLimit}" inputmode="numeric"></div>
         <div class="full"><label>Office location (punch in only works near it)</label>
           <div class="row" style="gap:.4rem"><input name="offLat" inputmode="decimal" placeholder="Latitude" value="${s.office?.lat ?? ''}"><input name="offLng" inputmode="decimal" placeholder="Longitude" value="${s.office?.lng ?? ''}"></div>
-          <div class="row" style="gap:.4rem;margin-top:.3rem"><input name="offFt" type="number" min="50" inputmode="numeric" value="${s.office?.radiusFt ?? 500}" style="width:7rem"><span class="small">ft around it</span><button type="button" class="ghost sm" id="offHere">📍 Use where I am</button></div>
+          <div class="row" style="gap:.4rem;margin-top:.3rem"><input name="offM" type="number" min="10" inputmode="numeric" value="${s.office?.radiusM ?? Math.round((s.office?.radiusFt ?? 500) * 0.3048)}" style="width:7rem"><span class="small">meters around it</span><button type="button" class="ghost sm" id="offHere">📍 Use where I am</button></div>
           <label class="inline-check small" style="margin-top:.3rem"><input type="checkbox" name="offOff" ${s.office?.off ? 'checked' : ''}> Turn off the location check for everyone</label></div>
         <div class="full"><label>Grace minutes after shift start</label><input type="number" min="0" name="graceMinutes" value="${s.graceMinutes}" inputmode="numeric"></div>
         <div><label>Admin alert if not punched in after (min)</label><input type="number" min="1" max="600" name="alertAfterMinutes" value="${s.alertAfterMinutes ?? 30}" inputmode="numeric"></div>
@@ -3402,7 +3402,7 @@ async function adminSettings(v) {
     f.offLat.value = loc.lat.toFixed(7); f.offLng.value = loc.lng.toFixed(7); toast(`Location set (±${Math.round(loc.accuracy)} m). Press Save.`); };
   f.onsubmit = (e) => { e.preventDefault(); withBtn(f.querySelector('button:not([type=button])'), async () => {
     const d = formData(f);
-    const body = { office: d.offOff ? { off: true } : { lat: Number(d.offLat), lng: Number(d.offLng), radiusFt: Number(d.offFt) }, companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), adminPreShiftMinutes: Number(d.adminPreShiftMinutes ?? 10), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
+    const body = { office: d.offOff ? { off: true } : { lat: Number(d.offLat), lng: Number(d.offLng), radiusM: Number(d.offM) }, companyName: d.companyName, timezone: d.timezone, startDate: d.startDate, paidLeavesPerMonth: Number(d.paidLeavesPerMonth), lateLimit: Number(d.lateLimit), graceMinutes: Number(d.graceMinutes), alertAfterMinutes: Number(d.alertAfterMinutes || 30), workReminderMinutes: Number(d.workReminderMinutes ?? 60), adminPreShiftMinutes: Number(d.adminPreShiftMinutes ?? 10), hourlyReminder: d.hourlyReminder === '1', weeklyOff: [...f.querySelectorAll('[name=wo]:checked')].map((c) => Number(c.value)) };
     const r = await api('/api/admin/settings', { method: 'PUT', body });
     Object.assign(S.settings, r); toast('Settings saved'); renderShell();
   }); };

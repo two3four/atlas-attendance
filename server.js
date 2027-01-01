@@ -929,6 +929,10 @@ function migrate(state) {
     if (process.env.SKIP_COMPANY_DATA !== '1') { const g = state.users.find((u) => u.username === 'gull'); if (g) g.anyLocation = true; }
     state.officeGeo2026 = true;
   }
+  if (!state.office50m) { // owner: office punch area 50 meters (was 500 ft)
+    const o = state.settings && state.settings.office; if (o && !o.off) { o.radiusM = 50; delete o.radiusFt; }
+    state.office50m = true;
+  }
   // markups bonus: Rs 50 for every markup above the monthly target (instead of a fixed Rs 2,000)
   if (!state.bonus50) { state.markupsBonus = { mode: 'each', amount: 50 }; state.bonus50 = true; }
   // 24–25 Dec 2026 were official off days: holidays, and the leave marked on them no longer counts
@@ -1756,10 +1760,10 @@ function checkPunchLocation(u, body, what = 'in') {
   if (!o || o.lat == null || o.off || u.anyLocation || noRules(u)) return null;
   const lat = Number(body?.lat), lng = Number(body?.lng), acc = Math.max(0, Number(body?.accuracy) || 0);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Turn on location (GPS) and allow it for this app – you can only punch ' + what + ' at the office.');
-  const d = distM(lat, lng, o.lat, o.lng), radius = (Number(o.radiusFt) || 500) * 0.3048;
+  const d = distM(lat, lng, o.lat, o.lng), radius = Number(o.radiusM) || (Number(o.radiusFt) || 500) * 0.3048;
   if (d > radius + Math.min(acc, 50)) {
-    const ft = Math.round(d / 0.3048);
-    bad(`You are about ${ft >= 5280 ? (ft / 5280).toFixed(1) + ' miles' : ft.toLocaleString('en-US') + ' ft'} from the office. Punch ${what} only works within ${o.radiusFt || 500} ft of the office.${acc > 50 ? ' (Your GPS is not exact right now – step outside or wait a few seconds and try again.)' : ''}`);
+    const m = Math.round(d);
+    bad(`You are about ${m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m.toLocaleString('en-US') + ' meters'} from the office. Punch ${what} only works within ${Math.round(radius)} meters of the office.${acc > 50 ? ' (Your GPS is not exact right now – step outside or wait a few seconds and try again.)' : ''}`);
   }
   return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, acc: Math.round(acc), m: Math.round(d) };
 }
@@ -5448,9 +5452,9 @@ async function api(req, res, url, body) {
       if (body.startDate !== undefined) { if (!isDate(body.startDate)) bad('Bad start date'); s.startDate = body.startDate; }
       if (body.hourlyReminder !== undefined) s.hourlyReminder = !!body.hourlyReminder;
       if (body.office !== undefined) {
-        const o = body.office || {}; const lat = Number(o.lat), lng = Number(o.lng), ft = Number(o.radiusFt);
+        const o = body.office || {}; const lat = Number(o.lat), lng = Number(o.lng), m = Number(o.radiusM);
         if (o.off) s.office = { ...(s.office || {}), off: true };
-        else { if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Bad office location'); if (!(ft >= 50 && ft <= 50000)) bad('Distance must be 50 – 50,000 ft'); s.office = { lat, lng, radiusFt: Math.round(ft) }; }
+        else { if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) bad('Bad office location'); if (!(m >= 10 && m <= 15000)) bad('Distance must be 10 – 15,000 meters'); s.office = { lat, lng, radiusM: Math.round(m) }; }
       }
       for (const k of ['graceMinutes', 'paidLeavesPerMonth', 'lateLimit', 'alertAfterMinutes', 'workReminderMinutes', 'adminPreShiftMinutes']) {
         if (body[k] !== undefined) { const v = Number(body[k]); if (!Number.isInteger(v) || v < 0 || v > 600) bad(`Bad ${k}`); s[k] = v; }
