@@ -4629,11 +4629,16 @@ function trHelp(box, r) {
     const beginWhisper = async () => {
       const ctx = TR_WCTX && TR_WCTX.state !== 'closed' ? TR_WCTX : new AudioContext({ sampleRate: 16000 }); TR_WCTX = null; try { await ctx.resume(); } catch { /* */ }
       const note = (h) => { const lv = box.querySelector('#trLive'); if (lv) lv.innerHTML = h; };
-      const W = trWhisper((pct, mb) => note(`<div class="notice small">🧠 Getting the better hearing ready (first time only): <b>${pct}%</b> of ${mb} MB…</div>`));
+      const prog = (pct, mb) => note(`<div class="notice small">🧠 Getting the better hearing ready: <b>${pct}%</b> of ${mb} MB…</div>`);
+      let W = trWhisper(prog); let slowRuns = 0;
       const streams = [], cutters = []; let stopped = false, lastSys = { t: '', at: 0 };
       H.diag = [`whisper · ${H.laptop ? 'laptop call' : 'phone on speaker'} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''}`];
       const dg = (x) => { H.diag.push(new Date().toISOString().slice(11, 19) + ' ' + x); if (H.diag.length > 200) H.diag.shift(); };
-      const stopAll = () => { stopped = true; cutters.forEach((c) => c.stop()); streams.forEach((st) => st.getTracks().forEach((t) => t.stop())); ctx.close().catch(() => {}); };
+      let meterT = null;
+      const stopAll = () => { if (stopped) return; stopped = true; clearInterval(meterT); cutters.forEach((c) => c.stop()); streams.forEach((st) => st.getTracks().forEach((t) => t.stop())); ctx.close().catch(() => {});
+        dg(`stopped · heard ${H.log.length} lines · model ${W.model} · load ${W.loadMs != null ? (W.loadMs / 1000).toFixed(1) + 's' : 'not ready'}`);
+        api('/api/trainer/diag', { method: 'POST', body: { diag: H.diag } }).catch(() => {}); // always keep the listening record, even when nothing was heard
+        const mt = document.getElementById('trMeter'); if (mt) mt.remove(); };
       try {
         const mic = await navigator.mediaDevices.getUserMedia({ audio: H.laptop ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
         streams.push(mic);
@@ -4653,15 +4658,27 @@ function trHelp(box, r) {
           if (who === 'mic' && sp.peak < 0.03) { dg(`mic ${sp.secs.toFixed(1)}s dropped – too quiet (${sp.peak.toFixed(3)})`); return; }
           const held = who === 'mic' && (H.laptop || !!H_HOLD()), src = H.laptop ? who : null; pending++; note('<div class="small muted">✍️ writing…</div>');
           chain.p = chain.p.then(() => W.ready).then(() => W.run(audio)).then((raw) => {
-            pending--; if (stopped) return; const t = trNoHindi(trWClean(raw, sp.secs)); dg(`${who} ${sp.secs.toFixed(1)}s peak ${sp.peak.toFixed(3)} → "${raw}"`);
+            pending--; dg(`${who} ${sp.secs.toFixed(1)}s peak ${sp.peak.toFixed(3)} · ${W.lastMs} ms (${W.model}) → "${raw}"`);
+            if (W.model === 'best' && W.lastMs > 6000 && ++slowRuns >= 2) { // this laptop is too slow for Best: switch to Fast
+              try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow – switching to Fast');
+              toast('🧠 Best hearing is too slow on this laptop – switched to Fast', true); W = trWhisper(prog);
+            }
+            if (stopped) return; const t = trNoHindi(trWClean(raw, sp.secs));
             if (!pending) note(''); if (!t) return;
             if (who === 'sys') lastSys = { t, at: Date.now() }; else if (H.laptop && lastSys.t && Date.now() - lastSys.at < 8000 && trSim(t, lastSys.t) >= 0.6) return; // the mic heard the caller from the speakers
             handle(t, null, { from: sp.from, to: sp.to, held, src });
-          }).catch((e) => { pending--; dg('error ' + e.message); toast('Better hearing problem: ' + e.message, true); });
+          }).catch((e) => { pending--; dg('error ' + e.message); if (e.message !== 'switched') toast('Better hearing problem: ' + e.message, true); });
         };
         cutters.push(trCutter(ctx, mic, seg('mic'), { silMs: 1100, maxMs: 20000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
         if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { min: 0.008, silMs: 1300, maxMs: 22000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
         TR_STOPFN = stopAll; paint();
+        const bars = (v) => { const n = Math.min(8, Math.round(Math.sqrt(v / 0.25) * 8)); return '▮'.repeat(n) + '<span style="opacity:.25">' + '▮'.repeat(8 - n) + '</span>'; };
+        meterT = setInterval(() => { // live: is sound coming in, and how many lines are waiting to be written
+          let mt = document.getElementById('trMeter'); const lis = document.getElementById('trLis'); if (!lis) return;
+          if (!mt) { mt = document.createElement('div'); mt.id = 'trMeter'; mt.className = 'small muted'; mt.style.cssText = 'margin-top:.35rem;font-family:monospace'; lis.parentElement.after(mt); }
+          const c0 = cutters[0], c1 = cutters[1];
+          mt.innerHTML = `${c1 ? `🔊 Laptop sound ${bars(c1.level)}${c1.speaking ? ' 🗣' : ''} · ` : ''}🎙 Mic ${bars(c0.level)}${c0.speaking ? ' 🗣' : ''} · ${W.loadMs == null ? '⏳ loading' : pending ? `✍️ ${pending} waiting` : '✅ ready'} · ${W.model === 'best' ? '🎯 Best' : '⚡ Fast'}${W.lastMs ? ` · ${(W.lastMs / 1000).toFixed(1)}s a line` : ''}`;
+        }, 300);
         W.ready.then(() => { trWSetReady(); if (!stopped) note(''); }, (e) => { dg('load error ' + e.message); toast('Could not load the better hearing (' + e.message + ') – untick it to use the normal listening', true); });
       } catch (e) { stopAll(); toast(e?.name === 'NotAllowedError' ? 'Sharing or the microphone was not allowed' : 'Could not start: ' + (e?.message || e), true); paint(); }
     };
@@ -4758,7 +4775,7 @@ const TR_W_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/d
 let TR_W = null; // { worker, ready: Promise, jobs: Map }
 function trWhisper(onProgress) {
   if (TR_W && TR_W.model === trWModel()) { TR_W.onProgress = onProgress; return TR_W; }
-  if (TR_W?.worker) TR_W.worker.terminate(); TR_W = null;
+  if (TR_W?.worker) { TR_W.jobs.forEach(([, no]) => no(new Error('switched'))); TR_W.worker.terminate(); } TR_W = null;
   const src = `let asr = null;
 self.onmessage = async (e) => { const m = e.data;
   try {
@@ -4766,20 +4783,21 @@ self.onmessage = async (e) => { const m = e.data;
       const T = await import(m.lib); T.env.allowLocalModels = false;
       asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback: (p) => { if (p.status === 'progress') self.postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total }); } });
       self.postMessage({ type: 'ready' });
-    } else if (m.type === 'run') { const out = await asr(m.audio); self.postMessage({ type: 'text', id: m.id, text: String(out && out.text || '').trim() }); }
+    } else if (m.type === 'run') { const t0 = performance.now(); const out = await asr(m.audio); self.postMessage({ type: 'text', id: m.id, text: String(out && out.text || '').trim(), ms: Math.round(performance.now() - t0) }); }
   } catch (err) { self.postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }); }
 };`;
   const W = { jobs: new Map(), files: {}, onProgress, model: trWModel() };
-  if (window.__trWhisperStub) { W.ready = Promise.resolve(); W.run = (audio) => Promise.resolve(window.__trWhisperStub(audio)); return (TR_W = W); } // tests
+  if (window.__trWhisperStub) { W.ready = Promise.resolve(); W.loadMs = 0; W.run = (audio) => Promise.resolve(window.__trWhisperStub(audio)); return (TR_W = W); } // tests
   W.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
   let id = 0;
   W.ready = new Promise((ok, no) => {
     W.worker.onmessage = (e) => { const m = e.data;
       if (m.type === 'progress') { W.files[m.file] = [m.loaded || 0, m.total || 0]; const v = Object.values(W.files), a = v.reduce((x, y) => x + y[0], 0), b = v.reduce((x, y) => x + y[1], 0); W.onProgress?.(b ? Math.round((a / b) * 100) : 0, Math.round(b / 1048576)); }
       else if (m.type === 'ready') ok();
-      else if (m.type === 'text') { W.jobs.get(m.id)?.[0](m.text); W.jobs.delete(m.id); }
+      else if (m.type === 'text') { W.lastMs = m.ms; W.jobs.get(m.id)?.[0](m.text); W.jobs.delete(m.id); }
       else if (m.type === 'error') { if (m.id != null && W.jobs.has(m.id)) { W.jobs.get(m.id)[1](new Error(m.message)); W.jobs.delete(m.id); } else { no(new Error(m.message)); TR_W = null; } } };
   });
+  W.loadStart = Date.now(); W.ready.then(() => { W.loadMs = Date.now() - W.loadStart; }, () => {});
   W.worker.postMessage({ type: 'load', lib: TR_W_LIB, model: TR_W_MODELS[W.model][0] });
   W.run = (audio) => new Promise((ok, no) => { const k = ++id; W.jobs.set(k, [ok, no]); W.worker.postMessage({ type: 'run', id: k, audio }, [audio.buffer]); });
   return (TR_W = W);
