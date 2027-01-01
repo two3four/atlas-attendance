@@ -3739,7 +3739,7 @@ async function trAudioPieces(file) {
   for (let f = 0; f <= rms.length; f++) {
     const on = f < rms.length && rms[f] > thr;
     if (on) { if (st < 0) st = Math.max(0, f - 3); quiet = 0; } else if (st >= 0) quiet++;
-    if (st >= 0 && (quiet >= 7 || f === rms.length || f - st >= 250)) { const e = Math.min(rms.length, f + 2); if (e - st >= 4) pieces.push([st * F, e * F]); st = -1; quiet = 0; }
+    if (st >= 0 && ((quiet >= 7 && f - st >= 120) || quiet >= 15 || f === rms.length || f - st >= 270)) { /* long pieces (12–27 s): more context, fewer passes */ const e = Math.min(rms.length, f + 2); if (e - st >= 4) pieces.push([st * F, e * F]); st = -1; quiet = 0; }
   }
   return { secs: buf.duration, pieces: pieces.map(([a, b]) => ({ from: a / 16000, to: b / 16000, audio: x.slice(a, b) })) };
 }
@@ -3756,7 +3756,7 @@ async function trAudioListen(a, fileOrBlob, onNote) {
     out.push({ from: Math.round(pieces[i].from * 10) / 10, to: Math.round(pieces[i].to * 10) / 10, text, ms: Math.round(performance.now() - t1) });
   }
   const text = out.map((p) => p.text).filter(Boolean).join(' ');
-  await api(`/api/trainer/audio/${a}`, { method: 'PUT', body: { text, pieces: out, model: W.model, device: W.device || '', ms: Math.round(performance.now() - t0), secs } });
+  await api(`/api/trainer/audio/${a}`, { method: 'PUT', body: { text, pieces: out, model: W.model, device: (W.device || '') + (W.note ? ' · ' + W.note : ''), ms: Math.round(performance.now() - t0), secs } });
   return text;
 }
 function trAudio(box, r) {
@@ -3774,7 +3774,7 @@ function trAudio(box, r) {
     ${list.map((a) => { const sc = a.text && a.truth ? trWordMatch(a.truth, a.text) : null; return `<div class="card" style="padding:.7rem;margin:.5rem 0">
       <div class="row between"><b>🎙 ${esc(a.name)}</b><span class="small muted">${fmtTime(a.at)} · ${esc(a.by)} · ${(a.size / 1048576).toFixed(1)} MB</span></div>
       ${a.got < a.parts ? '<div class="small" style="color:var(--bad)">Upload did not finish</div>' : `<audio controls preload="none" src="/api/trainer/audio/${a.id}" style="width:100%;margin-top:.35rem"></audio>`}
-      ${a.heard ? `<div class="small muted" style="margin-top:.3rem">Heard with ${a.heard.model === 'best' ? '🎯 Best' : '⚡ Fast'} (${a.heard.device === 'webgpu' ? 'graphics chip' : 'processor'}) · ${mmss(a.heard.secs || 0)} of audio written in ${(a.heard.ms / 1000).toFixed(0)} s${sc != null ? ` · <b style="color:${sc >= 85 ? 'var(--ok)' : sc >= 65 ? 'var(--warn)' : 'var(--bad)'}">${sc}% of the real words right</b>` : ''}</div>
+      ${a.heard ? `<div class="small muted" style="margin-top:.3rem">Heard with ${a.heard.model === 'best' ? '🎯 Best' : '⚡ Fast'} (${String(a.heard.device || '').startsWith('webgpu') ? 'graphics chip' : 'processor'}) · ${mmss(a.heard.secs || 0)} of audio written in ${(a.heard.ms / 1000).toFixed(0)} s${sc != null ? ` · <b style="color:${sc >= 85 ? 'var(--ok)' : sc >= 65 ? 'var(--warn)' : 'var(--bad)'}">${sc}% of the real words right</b>` : ''}</div>
         <div style="margin-top:.35rem">${(a.pieces || []).filter((p) => p.text).map((p) => `<div class="small"><span class="muted">${mmss(p.from)}</span> ${esc(p.text)}</div>`).join('') || '<i class="small muted">nothing heard</i>'}</div>` : '<div class="small muted" style="margin-top:.3rem">Not listened yet</div>'}
       ${a.truth ? `<details style="margin-top:.35rem"><summary class="small">What was really said</summary><div class="small">${esc(a.truth)}</div></details>` : ''}
       <div class="row" style="gap:.4rem;margin-top:.45rem">${a.got >= a.parts ? `<button type="button" class="sm secondary" data-aure="${a.id}">🔁 Listen again</button>` : ''}<button type="button" class="sm ghost" data-autruth="${a.id}">✏️ Real words</button><button type="button" class="sm ghost" style="color:var(--bad)" data-audel="${a.id}">Delete</button></div>
@@ -4855,6 +4855,8 @@ const TR_W_MODELS = { best: ['Xenova/whisper-small.en', 250], fast: ['Xenova/whi
 const trWModel = () => { try { return localStorage.getItem('trWModel') === 'fast' ? 'fast' : 'best'; } catch { return 'best'; } };
 const trWReady = () => { try { return localStorage.getItem('trWhisperReady2_' + trWModel()) === '1'; } catch { return false; } };
 const trWSetReady = () => { try { localStorage.setItem('trWhisperReady2_' + trWModel(), '1'); } catch { /* */ } };
+/** words Whisper should expect on a tow dispatch call */
+const TR_W_PROMPT = 'Colonial Towing dispatch call with a customer, driver or insurance. Tow truck, towing, pickup and drop-off location, ETA, GOA, make and model, Ford Explorer, Toyota Camry, Honda Accord, Nissan Altima, Chevy, job ID, ticket number, leave the keys on the dashboard. Please hold on, let me check. I\'m on site now, I\'m waiting for the tow truck. Give me a call back.';
 const TR_W_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/dist/transformers.min.js';
 let TR_W = null; // { worker, ready: Promise, jobs: Map }
 function trWhisper(onProgress) {
@@ -4870,13 +4872,29 @@ self.onmessage = async (e) => { const m = e.data;
       let device = 'wasm', ms = 0, note = '';
       if (self.navigator && self.navigator.gpu) { // the graphics chip: usually many times faster
         try { const ad = await self.navigator.gpu.requestAdapter(); if (!ad) throw new Error('no graphics adapter');
-          asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' }, progress_callback });
-          ms = await warm(); device = 'webgpu';
-        } catch (err) { note = 'graphics chip not used: ' + String(err && err.message || err).slice(0, 120); asr = null; }
+          const tries = [...(ad.features.has('shader-f16') ? [{ encoder_model: 'fp16', decoder_model_merged: 'fp16' }] : []), { encoder_model: 'fp32', decoder_model_merged: 'q4' }, { encoder_model: 'fp32', decoder_model_merged: 'q8' }];
+          for (const dt of tries) {
+            try { asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'webgpu', dtype: dt, progress_callback }); ms = await warm(); device = 'webgpu'; note = 'files ' + dt.encoder_model + '/' + dt.decoder_model_merged; break; }
+            catch (err) { note += ' [' + dt.encoder_model + '/' + dt.decoder_model_merged + ': ' + String(err && err.message || err).slice(0, 60) + ']'; asr = null; }
+          }
+          if (!asr) throw new Error('no files worked');
+        } catch (err) { note = 'graphics chip not used: ' + String(err && err.message || err).slice(0, 160) + ' ' + note; asr = null; }
       } else note = 'no graphics chip access in this Chrome';
       if (!asr) { asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback }); ms = await warm(); }
       self.postMessage({ type: 'ready', device, ms, note });
-    } else if (m.type === 'run') { const t0 = performance.now(); const out = await asr(m.audio); self.postMessage({ type: 'text', id: m.id, text: String(out && out.text || '').trim(), ms: Math.round(performance.now() - t0) }); }
+    } else if (m.type === 'run') { const t0 = performance.now(); let text = null;
+      if (m.prompt && !self.noPrompt) { // dispatch words as a hint (Whisper's "previous text"), so it expects tow / make and model / ETA…
+        try { const tk = asr.tokenizer, sp = tk.convert_tokens_to_ids(['<|startofprev|>', '<|startoftranscript|>', '<|notimestamps|>']);
+          if (sp.some((x) => x == null)) throw new Error('no prompt tokens');
+          const ids = [sp[0], ...tk.encode(' ' + m.prompt.trim(), { add_special_tokens: false }).slice(-180), sp[1], sp[2]];
+          const feats = (await asr.processor(m.audio)).input_features;
+          const out = await asr.model.generate({ inputs: feats, decoder_input_ids: ids, max_new_tokens: 200 });
+          const seq = (out.tolist ? out.tolist() : out)[0].map(Number), at = seq.lastIndexOf(sp[2]);
+          text = tk.decode(seq.slice(at >= 0 ? at + 1 : ids.length), { skip_special_tokens: true }).trim();
+        } catch (err) { self.noPrompt = true; self.postMessage({ type: 'note', text: 'hint not used: ' + String(err && err.message || err).slice(0, 100) }); text = null; }
+      }
+      if (text == null) { const out = await asr(m.audio); text = String(out && out.text || '').trim(); }
+      self.postMessage({ type: 'text', id: m.id, text, ms: Math.round(performance.now() - t0) }); }
   } catch (err) { self.postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }); }
 };`;
   const W = { jobs: new Map(), files: {}, onProgress, model: trWModel() };
@@ -4887,12 +4905,13 @@ self.onmessage = async (e) => { const m = e.data;
     W.worker.onmessage = (e) => { const m = e.data;
       if (m.type === 'progress') { W.files[m.file] = [m.loaded || 0, m.total || 0]; const v = Object.values(W.files), a = v.reduce((x, y) => x + y[0], 0), b = v.reduce((x, y) => x + y[1], 0); W.onProgress?.(b ? Math.round((a / b) * 100) : 0, Math.round(b / 1048576)); }
       else if (m.type === 'ready') { W.device = m.device; W.warmMs = m.ms; W.note = m.note; ok(); }
+      else if (m.type === 'note') { W.note = (W.note ? W.note + ' · ' : '') + m.text; }
       else if (m.type === 'text') { W.lastMs = m.ms; W.jobs.get(m.id)?.[0](m.text); W.jobs.delete(m.id); }
       else if (m.type === 'error') { if (m.id != null && W.jobs.has(m.id)) { W.jobs.get(m.id)[1](new Error(m.message)); W.jobs.delete(m.id); } else { no(new Error(m.message)); TR_W = null; } } };
   });
   W.loadStart = Date.now(); W.ready.then(() => { W.loadMs = Date.now() - W.loadStart; }, () => {});
   W.worker.postMessage({ type: 'load', lib: TR_W_LIB, model: TR_W_MODELS[W.model][0] });
-  W.run = (audio) => new Promise((ok, no) => { const k = ++id; W.jobs.set(k, [ok, no]); W.worker.postMessage({ type: 'run', id: k, audio }, [audio.buffer]); });
+  W.run = (audio) => new Promise((ok, no) => { const k = ++id; W.jobs.set(k, [ok, no]); W.worker.postMessage({ type: 'run', id: k, audio, prompt: TR_W_PROMPT }, [audio.buffer]); });
   return (TR_W = W);
 }
 /** Whisper makes things up on noise ("Thank you.", "you", "[BLANK_AUDIO]") – drop those */

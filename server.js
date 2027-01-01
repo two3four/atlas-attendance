@@ -3992,7 +3992,7 @@ async function api(req, res, url, body) {
         if (body.truth !== undefined) a.truth = txt(body.truth, 5000);
         if (body.text !== undefined) {
           a.text = txt(body.text, 20000); a.pieces = (Array.isArray(body.pieces) ? body.pieces : []).slice(0, 400).map((x) => ({ from: Number(x.from) || 0, to: Number(x.to) || 0, text: txt(x.text, 1000), ms: Number(x.ms) || 0 }));
-          a.heard = { at: now, by: me.name, model: txt(body.model, 20), device: txt(body.device, 20), ms: Number(body.ms) || 0, secs: Number(body.secs) || 0 };
+          a.heard = { at: now, by: me.name, model: txt(body.model, 20), device: txt(body.device, 300), ms: Number(body.ms) || 0, secs: Number(body.secs) || 0 };
           (a.runs = a.runs || []).push({ ...a.heard, text: a.text.slice(0, 3000) }); a.runs = a.runs.slice(-5);
         }
         await saveDb(); return send(res, 200, { ok: true });
