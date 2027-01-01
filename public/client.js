@@ -4375,7 +4375,7 @@ function trHelp(box, r) {
   const autoSave = async () => {
     const lines = [];
     H.log.forEach((x, i) => {
-      if (x.who === 'them' && x.unclear) return; // not understood – raw, leave it out
+      if (x.who === 'them' && x.unclear && trWords(x.text).length < 3) return; // a couple of unclear words – leave out; a real sentence is kept as heard (the call is checked before it's used)
       let txt = x.match && x.match.s >= 0.8 ? x.match.text : trFix(x.text); // only a very close match is swapped for the clean sentence – otherwise keep what was really said
       txt = txt.charAt(0).toUpperCase() + txt.slice(1);
       if (lines.some((l) => l.who === x.who && l.text === txt)) return; // already in this call
