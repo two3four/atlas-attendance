@@ -4759,8 +4759,8 @@ function trHelp(box, r) {
             handle(t, null, { from: sp.from, to: sp.to, held, src });
           }).catch((e) => { pending--; dg('error ' + e.message); if (e.message !== 'switched') toast('Better hearing problem: ' + e.message, true); });
         };
-        cutters.push(trCutter(ctx, mic, seg('mic'), { gate: H.laptop ? () => !H_HOLD() : null, silMs: 900, softMs: 5000, softSil: 250, maxMs: 12000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
-        if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { min: 0.008, silMs: 900, softMs: 5000, softSil: 250, maxMs: 11000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
+        cutters.push(trCutter(ctx, mic, seg('mic'), { gate: H.laptop ? () => !H_HOLD() : null, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
+        if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { min: 0.008, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
         TR_STOPFN = stopAll; paint();
         const bars = (v) => { const n = Math.min(8, Math.round(Math.sqrt(v / 0.25) * 8)); return '▮'.repeat(n) + '<span style="opacity:.25">' + '▮'.repeat(8 - n) + '</span>'; };
         meterT = setInterval(() => { // live: is sound coming in, and how many lines are waiting to be written
@@ -4871,13 +4871,27 @@ const trWModel = () => 'fast'; // one choice only (⚡ Fast worked best on the o
 const trWReady = () => { try { return localStorage.getItem('trWhisperReady2_' + trWModel()) === '1'; } catch { return false; } };
 const trWSetReady = () => { try { localStorage.setItem('trWhisperReady2_' + trWModel(), '1'); } catch { /* */ } };
 /** words Whisper should expect on a tow dispatch call */
-const TR_W_PROMPT = 'Colonial Towing dispatch call with a customer, driver or insurance. Tow truck, towing, pickup and drop-off location, ETA, GOA, make and model, Ford Explorer, Toyota Camry, Honda Accord, Nissan Altima, Chevy, job ID, ticket number, leave the keys on the dashboard. Please hold on, let me check. I\'m on site now, I\'m waiting for the tow truck. Give me a call back.';
+const TR_W_PROMPT = 'Colonial Towing. Tow truck, towing, pickup location, ETA, GOA, make and model, Ford Explorer, Toyota, Honda, Nissan, job ID, keys on the dashboard. Please hold on.';
 const TR_W_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/dist/transformers.min.js';
 let TR_W = null; // { worker, ready: Promise, jobs: Map }
 function trWhisper(onProgress) {
   if (TR_W && TR_W.model === trWModel()) { TR_W.onProgress = onProgress; return TR_W; }
   if (TR_W?.worker) { TR_W.jobs.forEach(([, no]) => no(new Error('switched'))); TR_W.worker.terminate(); } TR_W = null;
   const src = `let asr = null;
+async function transcribe(audio, prompt) { let text = null;
+  if (prompt && !self.noPrompt) { // dispatch words as a hint (Whisper's "previous text")
+    try { const tk = asr.tokenizer, sp = tk.convert_tokens_to_ids(['<|startofprev|>', '<|startoftranscript|>', '<|notimestamps|>']);
+      if (sp.some((x) => x == null)) throw new Error('no prompt tokens');
+      const ids = [sp[0], ...tk.encode(' ' + prompt.trim(), { add_special_tokens: false }).slice(-180), sp[1], sp[2]];
+      const tA = performance.now(); const feats = (await asr.processor(audio)).input_features; const tB = performance.now();
+      const out = await asr.model.generate({ inputs: feats, decoder_input_ids: ids, max_new_tokens: 120 }); self.split = Math.round(tB - tA) + '+' + Math.round(performance.now() - tB);
+      const seq = (out.tolist ? out.tolist() : out)[0].map(Number), at = seq.lastIndexOf(sp[2]);
+      text = tk.decode(seq.slice(at >= 0 ? at + 1 : ids.length), { skip_special_tokens: true }).trim();
+    } catch (err) { self.noPrompt = true; self.postMessage({ type: 'note', text: 'hint not used: ' + String(err && err.message || err).slice(0, 100) }); text = null; }
+  }
+  if (text == null) { const out = await asr(audio); text = String(out && out.text || '').trim(); }
+  return text;
+}
 self.onmessage = async (e) => { const m = e.data;
   try {
     if (m.type === 'load') {
@@ -4903,19 +4917,9 @@ self.onmessage = async (e) => { const m = e.data;
         } catch (err) { note = 'graphics chip not used: ' + String(err && err.message || err).slice(0, 160) + ' ' + note; asr = null; }
       } else note = 'no graphics chip access in this Chrome';
       if (!asr) { asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback }); ms = await warm(); }
+      try { const t1 = performance.now(); await transcribe(new Float32Array(16000 * 2), m.prompt); const t2 = performance.now(); await asr(new Float32Array(16000 * 2)); note += ' · with hints ' + Math.round(t2 - t1) + ' ms, without ' + Math.round(performance.now() - t2) + ' ms'; } catch { /* */ }
       self.postMessage({ type: 'ready', device, ms, note });
-    } else if (m.type === 'run') { const t0 = performance.now(); let text = null;
-      if (m.prompt && !self.noPrompt) { // dispatch words as a hint (Whisper's "previous text"), so it expects tow / make and model / ETA…
-        try { const tk = asr.tokenizer, sp = tk.convert_tokens_to_ids(['<|startofprev|>', '<|startoftranscript|>', '<|notimestamps|>']);
-          if (sp.some((x) => x == null)) throw new Error('no prompt tokens');
-          const ids = [sp[0], ...tk.encode(' ' + m.prompt.trim(), { add_special_tokens: false }).slice(-180), sp[1], sp[2]];
-          const tA = performance.now(); const feats = (await asr.processor(m.audio)).input_features; const tB = performance.now();
-          const out = await asr.model.generate({ inputs: feats, decoder_input_ids: ids, max_new_tokens: 200 }); self.split = Math.round(tB - tA) + '+' + Math.round(performance.now() - tB);
-          const seq = (out.tolist ? out.tolist() : out)[0].map(Number), at = seq.lastIndexOf(sp[2]);
-          text = tk.decode(seq.slice(at >= 0 ? at + 1 : ids.length), { skip_special_tokens: true }).trim();
-        } catch (err) { self.noPrompt = true; self.postMessage({ type: 'note', text: 'hint not used: ' + String(err && err.message || err).slice(0, 100) }); text = null; }
-      }
-      if (text == null) { const out = await asr(m.audio); text = String(out && out.text || '').trim(); }
+    } else if (m.type === 'run') { const t0 = performance.now(); const text = await transcribe(m.audio, m.prompt);
       self.postMessage({ type: 'text', id: m.id, text, ms: Math.round(performance.now() - t0), split: self.split || '' }); self.split = ''; }
   } catch (err) { self.postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }); }
 };`;
@@ -4932,13 +4936,15 @@ self.onmessage = async (e) => { const m = e.data;
       else if (m.type === 'error') { if (m.id != null && W.jobs.has(m.id)) { W.jobs.get(m.id)[1](new Error(m.message)); W.jobs.delete(m.id); } else { no(new Error(m.message)); TR_W = null; } } };
   });
   W.loadStart = Date.now(); W.ready.then(() => { W.loadMs = Date.now() - W.loadStart; }, () => {});
-  W.worker.postMessage({ type: 'load', lib: TR_W_LIB, model: TR_W_MODELS[W.model][0] });
+  W.worker.postMessage({ type: 'load', lib: TR_W_LIB, model: TR_W_MODELS[W.model][0], prompt: TR_W_PROMPT });
   W.run = (audio) => new Promise((ok, no) => { const k = ++id; W.jobs.set(k, [ok, no]); W.worker.postMessage({ type: 'run', id: k, audio, prompt: TR_W_PROMPT }, [audio.buffer]); });
   return (TR_W = W);
 }
 /** Whisper makes things up on noise ("Thank you.", "you", "[BLANK_AUDIO]") – drop those */
 const trWClean = (t, secs) => { t = String(t || '').replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!/[a-z0-9]/i.test(t)) return ''; if (secs < 1.5 && /^(you|thank you|thanks|bye|okay|so|um|uh)[.!?]*$/i.test(t)) return ''; if (/thanks for watching|subscribe|see you next time|see you in the next|like and share/i.test(t)) return ''; return t; };
+  if (!/[a-z0-9]/i.test(t)) return ''; if (secs < 1.5 && /^(you|thank you|thanks|bye|okay|so|um|uh)[.!?]*$/i.test(t)) return ''; if (/thanks for watching|subscribe|see you next time|see you in the next|like and share/i.test(t)) return '';
+  if (/\b(fuck|shit|bitch|damn you)\w*/i.test(t) && t.split(/\s+/).length <= 8) return ''; // noise Whisper turned into rude words
+  return t; };
 /** Cut a sound stream into sentences by pauses; each sentence (16 kHz) goes to onSeg */
 function trCutter(ctx, stream, onSeg, opt = {}) {
   const sil = opt.silMs || 850, maxMs = opt.maxMs || 14000, minMs = 450, rate = ctx.sampleRate;
