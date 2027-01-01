@@ -3631,7 +3631,7 @@ const TR_QT = [['time', /\b(how (much time|long|far)|when (will|is|does|can)|wha
 function trMeaning(heard, line) {
   let f = 1; const h = trFix(heard).toLowerCase(), l = trFix(line).toLowerCase();
   if (TR_NEG.test(h) !== TR_NEG.test(l) && trWords(h).length >= 4) f *= 0.4; // "I'm NOT going to leave the keys" ≠ "Can I leave the keys?"
-  const qh = TR_QT.filter(([, r]) => r.test(h)).map(([k]) => k), ql = TR_QT.filter(([, r]) => r.test(l)).map(([k]) => k);
+  const qh = TR_QT.filter(([k, r]) => ['time', 'price', 'who', 'why'].includes(k) && r.test(h)).map(([k]) => k), ql = TR_QT.filter(([, r]) => r.test(l)).map(([k]) => k);
   if (qh.length && !qh.some((k) => ql.includes(k))) f *= 0.6; // asked "how long" – a line that answers something else is wrong
   return f;
 }
@@ -4464,6 +4464,9 @@ function trHelp(box, r) {
     if (row.addr) { /* address change – handled above */ }
     else if (confirms && H.party !== 'driver') { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.rules = []; row.noHold = true; row.alts = []; delete row.unclear; } // they confirm what you said – close nicely
     else if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; row.off = true; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
+    else if (who === 'them' && H.party !== 'driver' && /\b(leave|put|keep|drop)\b[^.?!]{0,40}\bkeys?\b|\bkeys?\b[^.?!]{0,25}\b(where|leave)\b/i.test(text)) { // the customer asks where to leave the key
+      row.reply = TR_NEG.test(text) ? "Alright, no problem. Please stay with the vehicle in a safe place. The driver will be there in 40 to 50 minutes, and he'll call you when he's close." : 'You can leave the keys on the dashboard or on the wheel and keep one door unlocked. The driver will tow the car and send pictures.';
+      row.rules = []; row.alts = []; row.noHold = true; delete row.unclear; }
     else if (who === 'them' && TR_NOCAR.test(text) && !/car is here|car is there/i.test(text)) { row.reply = 'Yeah, no problem. Please hold on, let me check with the client.'; row.alts = [{ reply: "Can you please send me a picture of the location? I'll call the client now to confirm where the car is." }]; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; row.nocar = true; } // the car is not at the pickup
     else if (who === 'them' && H.party !== 'client' && /\b(dropped|delivered|dropped off|drop(ped)? (it|the car|the vehicle) (off|at)|just drop|car is (at|in) the (shop|dealer|yard))\b/i.test(text) && !/\b(where|which|can i|should i)\b/i.test(text)) { row.reply = "Perfect, thank you. Please upload the drop-off pictures, and I'll close the ticket."; row.alts = []; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // the driver delivered the car
     else if (who === 'them' && H.party !== 'client' && /\b(winch|dolly|dollies|stuck|in the mud|in a ditch|go-?jacks|skates|wheel lift|flat tires?|no keys?|locked)\b/i.test(text) && !/\?\s*$/.test(text)) { row.reply = "Alright, I've added it to the ticket. Please also upload the pictures."; row.alts = [{ reply: 'Okay, please take the pictures first, and I will add it to the ticket right away.' }]; row.noHold = true; row.rules = []; delete row.unclear; row.match = null; } // extra service / equipment
@@ -4655,6 +4658,11 @@ function trByVoice(m) {
 }
 /** Listening for calls: one sentence at a time. Phones (Android Chrome) send every partial word as "final",
  *  so we never trust that – a sentence is finished only after a short pause; growing text replaces itself. */
+/** Calls are in English, but with an accent or a faint line Chrome's engine sometimes fills gaps with Urdu / Hindi words
+ *  ("phone mein awaaz", "aapka", "bhai kaisa"). Prefer the English guess and drop those words. */
+const TR_HI = new Set('mein mujhe mujhko aap aapka aapki aapko aapke hai hain hamen hamein humein hum hamara bhai kaisa kaise kaisi kya kyun kyon nahi nahin theek thik dobara yah yeh woh wo karo karna karein raha rahi rahe hoga hogi tha thi awaaz awaz vivah raees rakhna yaad yad kannada chalisa hanuman kisi ji acha accha achha haan bolo abhi phir lekin aur mera meri mere tera teri apna apni wala wali kuch bahut zara jaldi gaadi gari kahan kidhar idhar udhar jana jao aao chalo'.split(' '));
+const trHiCount = (t) => String(t).toLowerCase().split(/[^a-z']+/).filter((w) => TR_HI.has(w)).length;
+const trNoHindi = (t) => String(t).split(/\s+/).filter((w) => !TR_HI.has(w.toLowerCase().replace(/[^a-z']/g, ''))).join(' ').replace(/\s+/g, ' ').trim();
 function trListenConf(onText, onEnd) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
   let stopped = false, cur = '', conf = null, timer = null, lastSent = '', lastAt = 0, rec = null, began = 0, heldNow = false, skip = '';
@@ -4674,8 +4682,9 @@ function trListenConf(onText, onEnd) {
       let t = '';
       for (let i = 0; i < e.results.length; i++) {
         let alt = e.results[i][0]; // of the engine's guesses, take the one that fits dispatch talk best
-        for (let k = 1; k < e.results[i].length; k++) if (trVocabScore(e.results[i][k].transcript) > trVocabScore(alt.transcript)) alt = e.results[i][k];
-        const x = alt.transcript.trim(), lx = x.toLowerCase(), lt = t.toLowerCase(); if (!x) continue;
+        const fit = (a) => trVocabScore(a.transcript) - 3 * trHiCount(a.transcript); // dispatch words up, Urdu / Hindi words down
+        for (let k = 1; k < e.results[i].length; k++) if (fit(e.results[i][k]) > fit(alt)) alt = e.results[i][k];
+        const x = trNoHindi(alt.transcript.trim()), lx = x.toLowerCase(), lt = t.toLowerCase(); if (!x) continue;
         if (!t || lx.startsWith(lt)) t = x; // phones repeat the whole sentence so far
         else if (!lt.includes(lx)) t = t + ' ' + x; // laptops send pieces
         const c = e.results[i][0].confidence; if (typeof c === 'number' && c > 0) conf = c;
