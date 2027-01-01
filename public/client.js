@@ -4677,7 +4677,7 @@ function trHelp(box, r) {
       box.innerHTML = `<div class="card">
       <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Last call: ' + TR_PARTY[H.party] : ''}</span></div>
       ${TR_MOBILE ? '' : `<label class="small inline-check" style="margin-top:.5rem;display:flex;gap:.4rem;align-items:flex-start"><input type="checkbox" id="trWh" ${H.whisper ? 'checked' : ''}> <span>🧠 <b>Better hearing</b> – free Whisper (like ChatGPT voice), runs on this laptop.</span></label>
-      <div class="small" style="margin:.2rem 0 0 1.6rem" id="trWdl"><label class="inline-check"><input type="radio" name="trWm" value="best" ${trWModel() === 'best' ? 'checked' : ''}> 🎯 Best (about 250 MB, a little slower)</label> &nbsp; <label class="inline-check"><input type="radio" name="trWm" value="fast" ${trWModel() === 'fast' ? 'checked' : ''}> ⚡ Fast (about 80 MB)</label> &nbsp; <label class="inline-check"><input type="radio" name="trWm" value="quick" ${trWModel() === 'quick' ? 'checked' : ''}> 🚀 Quickest (about 40 MB, less exact)</label><br>
+      <div class="small" style="margin:.2rem 0 0 1.6rem" id="trWdl">
         ${trWReady() ? '✅ Downloaded on this laptop' : `<button type="button" class="sm secondary" id="trWdlBtn">⬇️ Download better hearing (about ${TR_W_MODELS[trWModel()][1]} MB, one time)</button>`}</div>
       ${H.whisper ? `<div class="small" style="margin:.2rem 0 0 1.6rem"><label class="inline-check"><input type="radio" name="trWhere" value="phone" ${H.laptop ? '' : 'checked'}> 📱 Phone on speaker next to the laptop (hold 🧑 when you talk)</label><br>
         <label class="inline-check"><input type="radio" name="trWhere" value="laptop" ${H.laptop ? 'checked' : ''}> 💻 Vonage / WhatsApp on this laptop – Chrome asks what to share: <b>Entire screen</b> + tick <b>Share system audio</b> (hold 🧑 when you talk)</label></div>` : ''}`}
@@ -4788,7 +4788,6 @@ function trHelp(box, r) {
       W.ready.then(() => { trWSetReady(); const o = document.getElementById('trWdl'); if (o) o.innerHTML = '✅ Downloaded on this laptop – ready'; toast('Better hearing is ready'); },
         (e) => { const o = document.getElementById('trWdl') || out; if (o) o.innerHTML = `❌ Download failed (${esc(e.message)}) – check the internet and try again <button type="button" class="sm secondary" onclick="location.reload()">Retry</button>`;
           api('/api/trainer/diag', { method: 'POST', body: { diag: [`whisper download failed · ${trWModel()} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''} · online ${navigator.onLine}`, String(e.message).slice(0, 280), String(W.note || '').slice(0, 280)] } }).catch(() => {}); }); };
-    box.querySelectorAll('[name="trWm"]').forEach((el) => el.onchange = () => { try { localStorage.setItem('trWModel', el.value); } catch { /* */ } paint(); });
     const wh = box.querySelector('#trWh'); if (wh) wh.onchange = () => { H.whisper = wh.checked; try { localStorage.setItem('trWhisper', wh.checked ? '1' : ''); } catch { /* */ } paint(); };
     box.querySelectorAll('[name="trWhere"]').forEach((el) => el.onchange = () => { H.laptop = el.value === 'laptop' && el.checked; try { localStorage.setItem('trLaptop2', H.laptop ? '1' : ''); } catch { /* */ } });
     const me = box.querySelector('#trMe');
@@ -4868,7 +4867,7 @@ const trHiCount = (t) => String(t).toLowerCase().split(/[^a-z']+/).filter((w) =>
 const trNoHindi = (t) => String(t).split(/\s+/).filter((w) => !TR_HI.has(w.toLowerCase().replace(/[^a-z']/g, ''))).join(' ').replace(/\s+/g, ' ').trim();
 /* ===== 🧠 Better hearing: free Whisper speech-to-text running inside Chrome on this laptop (like ChatGPT / Claude voice) ===== */
 const TR_W_MODELS = { best: ['Xenova/whisper-small.en', 250], fast: ['Xenova/whisper-base.en', 80], quick: ['Xenova/whisper-tiny.en', 40] };
-const trWModel = () => { try { const m = localStorage.getItem('trWModel'); return TR_W_MODELS[m] ? m : 'best'; } catch { return 'best'; } };
+const trWModel = () => 'fast'; // one choice only (⚡ Fast worked best on the office laptops)
 const trWReady = () => { try { return localStorage.getItem('trWhisperReady2_' + trWModel()) === '1'; } catch { return false; } };
 const trWSetReady = () => { try { localStorage.setItem('trWhisperReady2_' + trWModel(), '1'); } catch { /* */ } };
 /** words Whisper should expect on a tow dispatch call */
