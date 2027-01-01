@@ -4786,7 +4786,8 @@ function trHelp(box, r) {
     const dl = box.querySelector('#trWdlBtn'); if (dl) dl.onclick = () => { const out = box.querySelector('#trWdl'); dl.disabled = true; dl.textContent = '⬇️ Starting…';
       const W = trWhisper((pct, mb) => { const o = document.getElementById('trWdl'); if (o) o.innerHTML = `⬇️ Downloading: <b>${pct}%</b> of ${mb} MB – keep this page open`; });
       W.ready.then(() => { trWSetReady(); const o = document.getElementById('trWdl'); if (o) o.innerHTML = '✅ Downloaded on this laptop – ready'; toast('Better hearing is ready'); },
-        (e) => { const o = document.getElementById('trWdl') || out; if (o) o.innerHTML = `❌ Download failed (${esc(e.message)}) – check the internet and try again <button type="button" class="sm secondary" onclick="location.reload()">Retry</button>`; }); };
+        (e) => { const o = document.getElementById('trWdl') || out; if (o) o.innerHTML = `❌ Download failed (${esc(e.message)}) – check the internet and try again <button type="button" class="sm secondary" onclick="location.reload()">Retry</button>`;
+          api('/api/trainer/diag', { method: 'POST', body: { diag: [`whisper download failed · ${trWModel()} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''} · online ${navigator.onLine}`, String(e.message).slice(0, 280), String(W.note || '').slice(0, 280)] } }).catch(() => {}); }); };
     box.querySelectorAll('[name="trWm"]').forEach((el) => el.onchange = () => { try { localStorage.setItem('trWModel', el.value); } catch { /* */ } paint(); });
     const wh = box.querySelector('#trWh'); if (wh) wh.onchange = () => { H.whisper = wh.checked; try { localStorage.setItem('trWhisper', wh.checked ? '1' : ''); } catch { /* */ } paint(); };
     box.querySelectorAll('[name="trWhere"]').forEach((el) => el.onchange = () => { H.laptop = el.value === 'laptop' && el.checked; try { localStorage.setItem('trLaptop2', H.laptop ? '1' : ''); } catch { /* */ } });
@@ -4881,7 +4882,14 @@ function trWhisper(onProgress) {
 self.onmessage = async (e) => { const m = e.data;
   try {
     if (m.type === 'load') {
-      const T = await import(m.lib); T.env.allowLocalModels = false;
+      let T = null, libErr = '';
+      for (let k = 0; k < 3 && !T; k++) { try { T = await import(m.lib); } catch (err) { libErr = String(err && err.message || err).slice(0, 100); await new Promise((r) => setTimeout(r, 2000)); } }
+      if (!T) throw new Error('could not get the hearing engine from cdn.jsdelivr.net (' + libErr + ')');
+      T.env.allowLocalModels = false;
+      const realPipe = T.pipeline; // a file that fails to download (a network blip): try again
+      const pipeline = async (...a) => { let last; for (let k = 0; k < 3; k++) { try { return await realPipe(...a); } catch (err) { last = err; const msg = String(err && err.message || err);
+        if (!/fetch|network|Failed|ERR_/i.test(msg)) throw err; self.postMessage({ type: 'note', text: 'download retry ' + (k + 1) + ': ' + msg.slice(0, 80) }); await new Promise((r) => setTimeout(r, 2500)); } } throw last; };
+      T = { ...T, pipeline };
       const progress_callback = (p) => { if (p.status === 'progress') self.postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total }); };
       const warm = async () => { const t0 = performance.now(); await asr(new Float32Array(16000 * 2)); return Math.round(performance.now() - t0); };
       let device = 'wasm', ms = 0, note = '';
