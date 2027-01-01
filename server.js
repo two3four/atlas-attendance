@@ -1254,7 +1254,7 @@ const TALK_FIX = [
   [/\b(heard|hard|hole|herd) on,? (let me|i('| wi)ll|just)\b/gi, 'hold on, $2'],
   [/\bcolonial (drawing|doing|toeing|tolling|toying|throwing|towin)\b/gi, 'Colonial Towing'],
   [/\b(?:for the )+(?:for |four |ford )?(?:the )?explorer\b/gi, 'for the Ford Explorer'], [/\b(?:four|fort|for) explorer\b/gi, 'Ford Explorer'],
-  [/\bautomobile (bulldog|bullet|boulder|bolivard|boulevards?)\b/gi, 'Automobile Boulevard'], [/\b(take|bake|cake|fake) and model\b/gi, 'make and model'], [/\b(?:the )?toyota driver\b/gi, 'the tow driver'], [/\bthrowing machine\b/gi, 'towing machine'],
+  [/\bautomobile (bulldog|bullet|boulder|bolivard|boulevards?)\b/gi, 'Automobile Boulevard'], [/\b(take|bake|cake|fake) and model\b/gi, 'make and model'], [/\b(winching|winches) and (dawry|dowry|dorry|dory|dolly)\b/gi, '$1 and dollies'], [/\bdeep (jaraoke|jerokee|cherokey|charokee|karaoke)\b/gi, 'Jeep Cherokee'], [/\b(rorside|roarside|road side) assistan(t|ce)\b/gi, 'roadside assistance'], [/\b(?:the )?toyota driver\b/gi, 'the tow driver'], [/\bthrowing machine\b/gi, 'towing machine'],
   [/\b(mega|meg a|make a|maker) model\b/gi, 'make and model'],
   [/\b(jio ?a|geo a|gio a|g\.? ?o\.? ?a\.?)\b/gi, 'GOA'], [/\bgone on a rival\b/gi, 'gone on arrival'],
   [/\b(pick ?up and drop|pickup and drop) publication\b/gi, 'pickup and drop-off location'], [/\bpublication\b/gi, 'pickup location'],
@@ -4027,7 +4027,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer/pending' && m === 'POST') { // question → answer pairs found in a live call, waiting for the owner / admin
       T.pending = T.pending || []; const key = (q, a) => (q + '|' + a).toLowerCase().replace(/[^a-z0-9|]+/g, ' ').trim(); const have = new Set(T.pending.map((x) => key(x.q, x.a))); let added = 0;
       for (const it of (Array.isArray(body.items) ? body.items : []).slice(0, 40)) {
-        const q = fixTalk(String(it.q || '').trim()).slice(0, 400), a = fixTalk(String(it.a || '').trim()).slice(0, 400); if (!q || !a || have.has(key(q, a))) continue; have.add(key(q, a));
+        const q = fixTalk(String(it.q || '').trim()).slice(0, 400), a = fixTalk(String(it.a || '').trim()).slice(0, 400); if (!q || (!a && !it.open) || have.has(key(q, a))) continue; have.add(key(q, a));
         T.pending.push({ id: crypto.randomBytes(6).toString('hex'), status: 'new', party: TRAINER_PARTIES.includes(it.party) ? it.party : 'client', q, a, said: String(it.said || '').slice(0, 400), hint: String(it.hint || '').slice(0, 400), callId: String(it.callId || '').slice(0, 20), callTitle: String(it.callTitle || '').slice(0, 120), by: me.username, name: displayName(me.username), at: now }); added++;
       }
       T.pending = T.pending.slice(-500); await saveDb(); return send(res, 200, { added });
