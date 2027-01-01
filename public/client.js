@@ -914,7 +914,7 @@ async function userToday(v) {
   }
   let button;
   if (d.canPunchOut) button = `<button class="punch-btn out" id="punchOut">Punch Out</button>`;
-  else if (d.canPunchIn) button = `<button class="punch-btn in" id="punchIn">Punch In</button>`;
+  else if (d.canPunchIn) button = `<button class="punch-btn in" id="punchIn">${d.breakOut ? 'Punch In again' : 'Punch In'}</button>`;
   else button = `<div class="notice ok" style="text-align:center;margin:0">✅ Shift complete for today. See you tomorrow!</div>`;
 
   v.innerHTML = `
@@ -927,6 +927,7 @@ async function userToday(v) {
       <div class="small muted" style="margin-top:.35rem">${d.isOffDay && !d.holiday ? 'Off day in your schedule' : `Shift: <b>${shiftText({ start: d.shiftStart, end: d.shiftEnd })}</b>`}</div>
       <div class="countdown" id="countdown"></div>
       ${warn ? `<div style="margin-top:.8rem;text-align:left">${warn}</div>` : ''}
+      <div id="brkBox">${breakBanner(d)}</div>
       ${button}
       <div class="timeline">
         <div><div class="small muted">Punch in</div><div class="v">${fmtTime(rec.in || d.open?.in)}</div></div>
@@ -978,6 +979,7 @@ async function userToday(v) {
     if (openIn && document.getElementById('worked')) document.getElementById('worked').textContent = dur(Math.round((n - openIn) / 60000));
   };
   tick(); S.clockTimer = setInterval(tick, 1000);
+  breakWatchStart(d);
   const rf = document.getElementById('repForm');
   if (rf) {
     rf.onsubmit = (e) => { e.preventDefault(); withBtn(rf.querySelector('button:not([type=button])'), async () => {
@@ -988,7 +990,7 @@ async function userToday(v) {
     rf.querySelectorAll('[data-cancelrep]').forEach((b) => b.onclick = () => withBtn(b, async () => { await api('/api/user/reports/' + b.dataset.cancelrep, { method: 'DELETE' }); toast('Report cancelled'); renderView(); }));
   }
   const pin = document.getElementById('punchIn');
-  if (pin) pin.onclick = () => withBtn(pin, async () => { const loc = await getLocation(); await api('/api/user/punch-in', { method: 'POST', body: loc || {} }); toast('Punched in. Have a great day!'); renderView(); });
+  if (pin) pin.onclick = () => withBtn(pin, async () => { const loc = await getLocation(); const r = await api('/api/user/punch-in', { method: 'POST', body: loc || {} }); toast(r.again ? 'Welcome back – punched in again. The time away is a break.' : 'Punched in. Have a great day!'); renderView(); });
   const pout = document.getElementById('punchOut');
   if (pout) pout.onclick = () => {
     openModal(`<h2>Punch out now?</h2><p class="muted">Your shift ends at ${t12(d.shiftEnd)}.</p>
@@ -1067,6 +1069,32 @@ function getLocation() {
       () => resolve(null), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
   });
 }
+/* ---------- ☕ automatic breaks (away from the office while punched in) ---------- */
+const BRK_WHY = { away: 'left the office', noreply: 'no location check', long: 'away – punched in again' };
+function breakBanner(d) {
+  if (d.breakOut && d.canPunchIn) return `<div class="notice bad" style="margin-top:.8rem;text-align:left">⏹ Your break was over ${d.breakMaxMin / 60} hour, so you were punched out at <b>${fmtTime(d.breakOut.from)}</b> (when the break started). Back at the office? Press <b>Punch In again</b>.</div>`;
+  if (!d.breakWatch) return '';
+  if (d.onBreak) { const left = Math.max(0, Math.round((d.onBreak + d.breakMaxMin * 60000 - now()) / 60000));
+    return `<div class="notice warn" style="margin-top:.8rem;text-align:left">☕ <b>On break</b> since ${fmtTime(d.onBreak)} – you are away from the office. Come back within <b>${left} min</b>, or you will be punched out at ${fmtTime(d.onBreak)}.</div>`; }
+  return `<div class="notice ok" style="margin-top:.8rem;text-align:left;padding:.45rem .7rem">✅ <b>On work</b> · keep the app open – if you leave the office, a break starts automatically</div>`;
+}
+function breakLog(list) {
+  return (list || []).map((x) => `<div class="t">☕ Break ${fmtTime(x.from)} → ${x.to ? fmtTime(x.to) : '<i>now</i>'}${x.to ? ` (${dur(Math.max(0, Math.round((x.to - x.from) / 60000)))})` : ''} · ${esc(BRK_WHY[x.why] || x.why)}${x.autoOut ? ' · <b>auto punched out at the break start</b>' : ''}${x.again ? ' · punched in again' : ''}</div>`).join('');
+}
+function breakWatchStart(d) {
+  clearInterval(S.brkTimer); S.brkTimer = null;
+  if (!d.breakWatch || !navigator.geolocation) return;
+  let busy = false;
+  const check = () => { if (busy || document.hidden || !S.me || S.me.role !== 'user') return; busy = true;
+    navigator.geolocation.getCurrentPosition(async (p) => {
+      try { const r = await api('/api/user/where', { method: 'POST', body: { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy } });
+        if (r.changed) { toast(r.state === 'break' ? '☕ You left the office – break started' : r.state === 'work' ? '✅ Welcome back – on work again' : 'Your break was over 1 hour – you were punched out'); renderView(); }
+      } catch { /* offline */ } busy = false; },
+    async () => { try { await api('/api/user/where', { method: 'POST', body: {} }); } catch { /* */ } busy = false; }, // no GPS: at least tell the server the app is open
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }); };
+  check(); S.brkTimer = setInterval(check, 120000);
+  if (!S.brkVis) { S.brkVis = true; document.addEventListener('visibilitychange', () => { if (!document.hidden && S.brkTimer) check(); }); }
+}
 function dayRows(days, { admin = false } = {}) {
   const shown = days.filter((d) => d.status !== 'upcoming').reverse();
   if (!shown.length) return '<p class="muted">No days recorded in this month yet.</p>';
@@ -1074,8 +1102,9 @@ function dayRows(days, { admin = false } = {}) {
     <div class="day">
       <div style="min-width:0">
         <div class="d">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="small muted">· ${esc(d.holiday)}</span>` : ''}</div>
-        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${d.extraMinutes ? ` · <span class="muted">+${dur(d.extraMinutes)} outside shift, not counted</span>` : ''}${d.halfReason ? ` · <span class="bad-t">half day: worked less than half the shift</span>` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}${admin && d.inLoc ? ` · <span class="muted">📍 ${Math.round(d.inLoc.m / 0.3048)} ft from office</span>` : ''}</div>
+        <div class="t">${d.in ? `${fmtTime(d.in)} → ${d.out ? fmtTime(d.out) : '<i>no punch out</i>'}` : ''}${d.workedMinutes ? ` · ${dur(d.workedMinutes)}` : ''}${d.breakMinutes ? ` · ☕ ${dur(d.breakMinutes)} break` : ''}${d.lateMinutes ? ` · late ${d.lateMinutes}m` : ''}${d.earlyMinutes ? ` · left ${d.earlyMinutes}m early` : ''}${d.extraMinutes ? ` · <span class="muted">+${dur(d.extraMinutes)} outside shift, not counted</span>` : ''}${d.halfReason ? ` · <span class="bad-t">half day: worked less than half the shift</span>` : ''}${admin && d.minuteCut ? ` · <span class="bad-t">${d.shortMinutes}m short −${money(d.minuteCut)}</span>` : ''}${admin && d.inLoc ? ` · <span class="muted">📍 ${Math.round(d.inLoc.m / 0.3048)} ft from office</span>` : ''}</div>
         ${d.leave ? `<div class="t">Leave ${esc(d.leave.status)}: ${esc(d.leave.reason)}</div>` : ''}
+        ${breakLog(d.breaks)}
         ${d.note ? `<div class="t">📝 ${esc(d.note)}</div>` : ''}
         ${(d.work || []).filter((w) => w.done !== null || w.target || w.hours).map((w) => `<div class="t">🎯 ${esc(w.name)}: <b>${w.done === null ? '—' : num(w.done)}</b> / ${num(w.target)}${w.hours ? ` · ${fmtHM(w.hours)} h` : ''}</div>`).join('')}
       </div>

@@ -1768,6 +1768,69 @@ function checkPunchLocation(u, body, what = 'in') {
   return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, acc: Math.round(acc), m: Math.round(d) };
 }
 /** Forgot to punch out: 10 min after the shift ends, punch out at the shift's end time (working days only). */
+/* ---------- ☕ automatic breaks: punched in but away from the office ----------
+ * Only staff with attendance rules who must punch at the office (not Gull / anyLocation, not noAttendance).
+ * Away (2 readings outside, 90 s apart) → break starts. Back inside → break ends ("on work").
+ * Break over 1 hour → punched out at the time the break started. They can punch in again when back.
+ * App closed: no location for 30 min → a notification asks them to open the app; no answer in 15 min → break from the ask. */
+const BREAK_MAX_MS = 3600000, LOC_ASK_MS = 30 * 60000, LOC_REPLY_MS = 15 * 60000;
+const breakWatched = (u) => { const o = db.settings.office; return !!(o && o.lat != null && !o.off && u && u.role === 'user' && u.active !== false && !u.anyLocation && !noRules(u)); };
+const openBreak = (rec) => { const x = (rec?.breaks || [])[(rec?.breaks || []).length - 1]; return x && !x.to ? x : null; };
+/** break time inside [a, b] (ms) – not counted as work */
+function breakMs(rec, a, b) { // overlapping breaks count once
+  const iv = (rec?.breaks || []).map((x) => [Math.max(a, x.from), Math.min(b, x.to ?? b)]).filter(([f, e]) => e > f).sort((x, y) => x[0] - y[0]);
+  let t = 0, cf = null, ce = null;
+  for (const [f, e] of iv) { if (ce == null || f > ce) { if (ce != null) t += ce - cf; cf = f; ce = e; } else ce = Math.max(ce, e); }
+  return ce == null ? t : t + ce - cf;
+}
+function startBreak(rec, at, why) { if (openBreak(rec)) return false; (rec.breaks = rec.breaks || []).push({ from: at, to: null, why }); if (rec.breaks.length > 60) rec.breaks.shift(); delete rec.awayAt; return true; }
+function endBreak(rec, at) { const x = openBreak(rec); if (!x) return false; x.to = Math.max(x.from, at); return true; }
+/** break longer than 1 hour → punch out at the break's start */
+function breakTimeout(u, open, now) {
+  const x = openBreak(open.rec); if (!x || now - x.from < BREAK_MAX_MS) return false;
+  open.rec.out = Math.max(open.rec.in, x.from); x.to = now; x.autoOut = true; open.rec.breakOut = { from: x.from, at: now };
+  try { autoShiftHours(u, open.date); } catch { /* */ }
+  return true;
+}
+/** a location reading from the app while punched in */
+function breakLocation(u, body, now) {
+  const open = openRecord(u, now); if (!open || !breakWatched(u)) return { state: 'off' };
+  const rec = open.rec;
+  if (breakTimeout(u, open, now)) return { state: 'out', out: rec.out, date: open.date, changed: true };
+  rec.seenAt = now; delete rec.askAt;
+  const lat = Number(body?.lat), lng = Number(body?.lng), acc = Math.max(0, Number(body?.accuracy) || 0), o = db.settings.office;
+  const st = () => { const b = openBreak(rec); return b ? { state: 'break', since: b.from } : { state: 'work' }; };
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || acc > 150) return { ...st(), weak: true }; // no GPS / too rough: change nothing
+  const d = distM(lat, lng, o.lat, o.lng), radius = Number(o.radiusM) || (Number(o.radiusFt) || 500) * 0.3048, inside = d <= radius + Math.min(acc, 50);
+  rec.lastLoc = { at: now, m: Math.round(d), acc: Math.round(acc) };
+  let changed = false;
+  if (inside) { delete rec.awayAt; changed = endBreak(rec, now); }
+  else if (!openBreak(rec)) { if (!rec.awayAt) rec.awayAt = now; else if (now - rec.awayAt >= 90000) changed = startBreak(rec, rec.awayAt, 'away'); }
+  return { ...st(), m: Math.round(d), changed };
+}
+/** every 5 minutes (timer): long breaks → punched out; closed app → ask for a location check */
+async function breakWatch(now) {
+  let sent = 0;
+  for (const u of db.users) {
+    if (!breakWatched(u)) continue;
+    const open = openRecord(u, now); if (!open) continue;
+    const rec = open.rec;
+    if (breakTimeout(u, open, now)) {
+      sent += await pushOnce(`brkout|${u.username}|${rec.in}|${rec.out}`, [u.username], { title: 'You were punched out', body: `Your break was over 1 hour, so you were punched out at ${fmtClock(rec.out)} (when the break started). Open the app to punch in again when you are back.`, tag: 'break', url: '/' }, now).catch(() => 0);
+      const admins = db.users.filter((x) => (x.role === 'admin' || x.role === 'owner') && x.active !== false).map((x) => x.username);
+      sent += await pushOnce(`brkoutA|${u.username}|${rec.in}|${rec.out}`, admins, { title: `${u.name}: auto punched out`, body: `Away from the office over 1 hour – punched out at ${fmtClock(rec.out)}.`, tag: 'break-' + u.username, url: '/' }, now).catch(() => 0);
+      continue;
+    }
+    if (openBreak(rec)) continue;
+    const seen = Math.max(rec.seenAt || 0, rec.in);
+    if (rec.askAt && rec.askAt > seen && now - rec.askAt >= LOC_REPLY_MS) { startBreak(rec, rec.askAt, 'noreply'); delete rec.askAt; continue; }
+    if (!rec.askAt && now - seen >= LOC_ASK_MS) {
+      rec.askAt = now;
+      sent += await pushOnce(`locask|${u.username}|${now}`, [u.username], { title: '📍 Are you at the office?', body: 'Open the app for a quick location check. No check in 15 minutes = break starts.', tag: 'loccheck', url: '/' }, now).catch(() => 0);
+    }
+  }
+  return sent;
+}
 function autoPunchOut(now = Date.now()) {
   let n = 0;
   for (const u of db.users) {
@@ -1888,10 +1951,12 @@ function computeMonth(u, month, now = Date.now()) {
     if (rec?.in && rec?.out) {
       const span = countedSpan(u, date, rec);
       if (u.anyTime && span.out - span.in > 12 * 3600000) { day.extraMinutes = Math.round((span.out - span.in - 12 * 3600000) / 60000); span.out = span.in + 12 * 3600000; } // one shift is never more than 12 hours
-      day.workedMinutes = Math.max(0, Math.round((span.out - span.in) / 60000) - (u.breakMinutes && span.out - span.in > u.breakMinutes * 120000 ? u.breakMinutes : 0)); // dinner break not counted
+      const away = Math.round(breakMs(rec, span.in, span.out) / 60000); if (away) day.breakMinutes = away; // ☕ away from the office: not counted
+      day.workedMinutes = Math.max(0, Math.round((span.out - span.in) / 60000) - away - (u.breakMinutes && span.out - span.in > u.breakMinutes * 120000 ? u.breakMinutes : 0)); // dinner break not counted
       if (span.extra) day.extraMinutes = span.extra; // time outside the shift – not counted
       t.workedMinutes += day.workedMinutes;
     }
+    if (rec?.breaks?.length) day.breaks = rec.breaks.map((x) => ({ from: x.from, to: x.to, why: x.why, autoOut: !!x.autoOut, again: !!x.again }));
     if (rec?.in) {
       const { start } = shiftBounds(u, date);
       const diff = Math.floor((rec.in - start) / 60000);
@@ -1955,7 +2020,8 @@ function computeMonth(u, month, now = Date.now()) {
       const { start, end } = shiftBounds(u, date);
       const early = Math.max(0, Math.floor((end - rec.out) / 60000));
       day.earlyMinutes = early > s.graceMinutes ? early : 0;
-      const short = day.lateMinutes + day.earlyMinutes;
+      const brkIn = Math.round(breakMs(rec, Math.max(rec.in, start), Math.min(rec.out, end)) / 60000);
+      const short = day.lateMinutes + day.earlyMinutes + brkIn;
       if (short > 0) {
         const shiftMin = Math.max(1, (end - start) / 60000);
         day.shortMinutes = short;
@@ -2415,10 +2481,11 @@ async function runNotifications(now = Date.now()) {
   const s = db.settings;
   try { autoFillHours(now); } catch (e) { console.error('auto hours:', e.message); }
   try { autoPunchOut(now); } catch (e) { console.error('auto punch-out:', e.message); }
+  let brkSent = 0; try { brkSent = await breakWatch(now); } catch (e) { console.error('break watch:', e.message); }
   if (db.lastBackupDay !== todayStr(now)) {
     try { await dailyBackup(now); db.lastBackupDay = todayStr(now); await spaceGuard(now); } catch (e) { console.error('backup / space guard:', e.message); }
   }
-  let sent = await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
+  let sent = brkSent + await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
   sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
   sent += await salaryPartReminders(now).catch((e) => { console.error('salary reminders:', e.message); return 0; });
   sent += await planNotifications(now).catch((e) => { console.error('plan notifications:', e.message); return 0; });
@@ -2651,7 +2718,7 @@ function autoShiftHours(u, date) {
   const k = workKey(u.username, pr.id, date);
   if (db.hours[k] != null && !db.hoursAuto?.[k]) return null; // typed by the admin: leave it
   const sp = countedSpan(u, date, rec);
-  const brk = u.breakMinutes && sp.out - sp.in > u.breakMinutes * 120000 ? u.breakMinutes * 60000 : 0; // dinner break not counted
+  const brk = (u.breakMinutes && sp.out - sp.in > u.breakMinutes * 120000 ? u.breakMinutes * 60000 : 0) + breakMs(rec, sp.in, sp.out); // dinner break and ☕ away time not counted
   const h = Math.min(24, Math.round(((sp.out - sp.in - brk) / 3600000) * 4) / 4); // to the quarter hour
   db.hours[k] = h;
   if (!db.hoursAuto) db.hoursAuto = {};
@@ -4451,7 +4518,9 @@ async function api(req, res, url, body) {
         serverTime: now, shiftDate: sd, shiftStart: daySched(me, sd).start, shiftEnd: daySched(me, sd).end,
         record: rec, open: open ? { date: open.date, in: open.rec.in, shiftEndTs: shiftBounds(me, open.date).end, shiftEnd: daySched(me, open.date).end } : null,
         isOffDay: isOffDay(me, sd), holiday: holidayName(sd), leave, work: workForDay(me, sd, true),
-        canPunchIn: !rec?.in && !open, canPunchOut: !!open,
+        canPunchIn: (!rec?.in || !!(rec?.out && rec?.breakOut)) && !open, canPunchOut: !!open,
+        breakWatch: breakWatched(me) && !!open, onBreak: open ? (openBreak(open.rec)?.from || null) : null, breakOut: rec?.breakOut || null,
+        breakMaxMin: BREAK_MAX_MS / 60000, breaksToday: (rec?.breaks || []).map((x) => ({ from: x.from, to: x.to, why: x.why, autoOut: !!x.autoOut, again: !!x.again })),
         lateThreshold: shiftBounds(me, sd).start + db.settings.graceMinutes * 60000,
         shiftStartTs: shiftBounds(me, sd).start, shiftEndTs: shiftBounds(me, sd).end, next: nextShift(me, now),
       });
@@ -4460,16 +4529,32 @@ async function api(req, res, url, body) {
       if (openRecord(me, now)) bad('You are already punched in.');
       const sd = shiftDateFor(me, now);
       const k = recKey(me.username, sd);
+      const again = db.attendance[k]; // punched out by a long break: punch in again – the time away is a break (not counted)
+      if (again?.in && again.out && again.breakOut && now - again.out < 20 * 3600000 && now < shiftBounds(me, sd).end + 4 * 3600000) {
+        const loc = checkPunchLocation(me, body);
+        const lb = (again.breaks || []).slice().reverse().find((x) => x.autoOut && x.from === again.out);
+        if (lb) { lb.to = now; lb.again = true; } else (again.breaks = again.breaks || []).push({ from: again.out, to: now, why: 'long', again: true });
+        (again.againLog = again.againLog || []).push({ out: again.out, in: now }); again.out = null; delete again.breakOut; delete again.askAt; again.seenAt = now; if (loc) again.againLoc = loc;
+        await saveDb();
+        return send(res, 200, { ok: true, date: sd, in: again.in, again: true });
+      }
       if (db.attendance[k]?.in) bad('You already punched in for this shift.');
       const loc = checkPunchLocation(me, body);
-      db.attendance[k] = { ...(db.attendance[k] || {}), in: now, out: null, ...(loc ? { inLoc: loc } : {}) };
+      db.attendance[k] = { ...(db.attendance[k] || {}), in: now, out: null, seenAt: now, ...(loc ? { inLoc: loc } : {}) };
       await saveDb();
       return send(res, 200, { ok: true, date: sd, in: now });
+    }
+    if (p === '/api/user/where' && m === 'POST') { // ☕ location check while punched in
+      const r = breakLocation(me, body, now);
+      if (r.changed || r.state !== 'off') await saveDb();
+      return send(res, 200, r);
     }
     if (p === '/api/user/punch-out' && m === 'POST') {
       const open = openRecord(me, now);
       if (!open) bad('You are not punched in.');
       const outLoc = checkPunchLocation(me, body, 'out'); // punch-out also only at the office
+      if (breakTimeout(me, open, now)) { await saveDb(); bad(`Your break was over 1 hour, so you were already punched out at ${fmtClock(open.rec.out)}.`); }
+      endBreak(open.rec, now); delete open.rec.awayAt; delete open.rec.askAt;
       open.rec.out = now; if (outLoc) open.rec.outLoc = outLoc;
       const auto = autoShiftHours(me, open.date);
       await saveDb();
@@ -5536,7 +5621,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { roiPush, projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { breakWatch, breakLocation, roiPush, projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

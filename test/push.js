@@ -40,6 +40,7 @@ const b64u = (b) => Buffer.from(b).toString('base64url');
     await subscribe(u);
   }
   const db = app.db; const tz = db.settings.timezone; db.settings.startDate = '2026-12-01';
+  db.settings.office = { ...db.settings.office, off: true }; // location breaks have their own test (breaks.js)
   const T = (d, t) => app.zonedToUtc(d, t, tz);
   for (const n of ['usman', 'gull', 'hamza', 'siddtest']) db.users.find((x) => x.username === n).schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: '22:00', end: '02:00' }));
   db.users.find((x) => x.username === 'hamza').active = false; db.users.find((x) => x.username === 'siddtest').active = false;
