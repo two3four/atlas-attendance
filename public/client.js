@@ -4592,7 +4592,7 @@ function trHelp(box, r) {
         TR_STOPFN = () => { lis?.(); snd.stop(); };
         return paint();
       }
-      const raw = await trRawMic();
+      const raw = null; // a phone on speaker: Chrome's normal mic listening hears it best (the raw laptop mic as a sound line heard only the dispatcher)
       H.diag = [`phone mode · ${raw ? 'raw laptop mic' : 'normal mic'} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''}`];
       const diag = (x) => { H.diag.push(new Date().toISOString().slice(11, 19) + ' ' + x); if (H.diag.length > 200) H.diag.shift(); };
       const stopL = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; raw?.stop(); paint(); } }, raw ? { diag, track: raw.track, cont: true, plainOk: true } : { diag });
