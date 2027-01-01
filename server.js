@@ -1254,7 +1254,7 @@ const TALK_FIX = [
   [/\b(heard|hard|hole|herd) on,? (let me|i('| wi)ll|just)\b/gi, 'hold on, $2'],
   [/\bcolonial (drawing|doing|toeing|tolling|toying|throwing|towin)\b/gi, 'Colonial Towing'],
   [/\b(?:for the )+(?:for |four |ford )?(?:the )?explorer\b/gi, 'for the Ford Explorer'], [/\b(?:four|fort|for) explorer\b/gi, 'Ford Explorer'],
-  [/\bautomobile (bulldog|bullet|boulder|bolivard|boulevards?)\b/gi, 'Automobile Boulevard'], [/\bthrowing machine\b/gi, 'towing machine'],
+  [/\bautomobile (bulldog|bullet|boulder|bolivard|boulevards?)\b/gi, 'Automobile Boulevard'], [/\b(take|bake|cake|fake) and model\b/gi, 'make and model'], [/\b(?:the )?toyota driver\b/gi, 'the tow driver'], [/\bthrowing machine\b/gi, 'towing machine'],
   [/\b(mega|meg a|make a|maker) model\b/gi, 'make and model'],
   [/\b(jio ?a|geo a|gio a|g\.? ?o\.? ?a\.?)\b/gi, 'GOA'], [/\bgone on a rival\b/gi, 'gone on arrival'],
   [/\b(pick ?up and drop|pickup and drop) publication\b/gi, 'pickup and drop-off location'], [/\bpublication\b/gi, 'pickup location'],
