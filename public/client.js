@@ -4337,7 +4337,7 @@ function trHelp(box, r) {
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
-  if (H.laptop === undefined) { try { H.laptop = localStorage.getItem('trLaptop') === '1'; } catch { H.laptop = false; } }
+  if (H.laptop === undefined) { try { H.laptop = localStorage.getItem('trLaptop') === '1' && !/Android|iPhone|iPad/i.test(navigator.userAgent); } catch { H.laptop = false; } }
   /* Understanding from a few words: rare words ("number", "keys", "hurry", "online") count a lot, common ones ("driver") little;
      words we have never seen in any dialogue are treated as mishearing and ignored. */
   const kk = (t) => [...new Set(trWords(trFix(t)).filter((w) => !TR_STOP.has(w) && w.length > 1).map(trSound))];
@@ -4535,7 +4535,9 @@ function trHelp(box, r) {
     } else {
       box.innerHTML = `<div class="card">
       <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Last call: ' + TR_PARTY[H.party] : ''}</span></div>
-      <label class="small inline-check" style="margin-top:.5rem;display:flex;gap:.4rem;align-items:flex-start"><input type="checkbox" id="trLaptop" ${H.laptop ? 'checked' : ''}> <span>💻 <b>The call is on this laptop</b> (dialer app) – the laptop sound is the caller, the mic is me. Use a headset.</span></label>
+      ${/Android|iPhone|iPad/i.test(navigator.userAgent) ? '' : `<div class="small" style="margin-top:.5rem"><b>Where is the call?</b>
+        <label class="inline-check" style="display:flex;gap:.4rem;align-items:flex-start;margin-top:.2rem"><input type="radio" name="trWhere" value="phone" ${H.laptop ? '' : 'checked'}> <span>📱 <b>On a phone on speaker</b> next to the laptop – put the phone close to the laptop, volume up, hold 🧑 when you talk</span></label>
+        <label class="inline-check" style="display:flex;gap:.4rem;align-items:flex-start;margin-top:.2rem"><input type="radio" name="trWhere" value="laptop" id="trLaptop" ${H.laptop ? 'checked' : ''}> <span>💻 <b>In a dialer app on this laptop</b> – the laptop sound is the caller, the mic is you (use a headset)</span></label></div>`}
       ${H.laptop ? `<div class="small" style="margin:.3rem 0 0 1.6rem">Caller sound from: <select id="trSysDev" style="max-width:100%"><option value="">Screen share (Chrome asks – tick “Share system audio”)</option></select>
         <div class="muted" style="margin-top:.2rem">No screen share: on Windows turn on <b>Stereo Mix</b> (Sound settings → Recording), or install the free <b>VB-Cable</b>, then pick it here.</div></div>` : ''}
       <div class="row" style="gap:.5rem;margin-top:.5rem"><button id="trLis">▶ Start listening</button>
@@ -4586,12 +4588,14 @@ function trHelp(box, r) {
         TR_STOPFN = () => { lis?.(); snd.stop(); };
         return paint();
       }
-      TR_STOPFN = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
+      const raw = await trRawMic();
+      const stopL = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; raw?.stop(); paint(); } }, raw ? { track: raw.track, cont: true, plainOk: true } : {});
+      TR_STOPFN = stopL ? () => { stopL(); raw?.stop(); } : null;
       paint();
     };
     btn.onclick = () => {
       if (TR_STOPFN) { trStop(); paint(); return; }
-      if (H.laptop && !TR_ACTX) { try { TR_ACTX = new AudioContext(); } catch { /* */ } } // on the press itself
+      if (!TR_ACTX) { try { TR_ACTX = new AudioContext(); } catch { /* */ } } // on the press itself
       if (H.party && H.log.length) return begin(); // same call, listening again
       openModal(`<h2>📞 Who is this call from?</h2><div class="tr-who">${Object.entries(TR_PARTY).map(([k, l]) => `<button type="button" class="tr-who-btn" data-who="${k}">${l}</button>`).join('')}</div>
         <button type="button" class="ghost" id="cx" style="margin-top:.6rem">Cancel</button>`, (m) => {
@@ -4599,7 +4603,7 @@ function trHelp(box, r) {
         m.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { closeModal(); H.log = []; H.addrStep = null; H.savedId = null; H.savedLen = 0; H.party = b.dataset.who; H.fixed = true; begin(); });
       });
     };
-    const lap = box.querySelector('#trLaptop'); if (lap) lap.onchange = () => { H.laptop = lap.checked; try { localStorage.setItem('trLaptop', lap.checked ? '1' : ''); } catch { /* */ } paint(); };
+    box.querySelectorAll('[name="trWhere"]').forEach((el) => el.onchange = () => { H.laptop = el.value === 'laptop' && el.checked; try { localStorage.setItem('trLaptop', H.laptop ? '1' : ''); } catch { /* */ } paint(); });
     const sd = box.querySelector('#trSysDev'); if (sd) { const cur = (() => { try { return localStorage.getItem('trSysDev') || ''; } catch { return ''; } })();
       trSoundInputs().then((l) => { if (!sd.isConnected) return; const star = (d) => /stereo mix|cable output|vb-audio|loopback|what u hear|wave out/i.test(d.label);
         sd.innerHTML += l.map((d) => `<option value="${esc(d.deviceId)}" ${d.deviceId === cur ? 'selected' : ''}>${star(d) ? '⭐ ' : ''}${esc(d.label || 'Sound input')}</option>`).join('');
@@ -4670,7 +4674,7 @@ function trByVoice(m) {
 function trListenConf(onText, onEnd, opts = {}) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
   const src = opts.src || null; // 'sys' = the laptop's sound (the caller in the dialer app), 'mic' = the dispatcher
-  const sys = src === 'sys' || src === 'mix'; let from = 0, finals = 0; // laptop sound: one long session (no restart gaps that lose words), the engine's best guess, a longer pause ends the sentence
+  const clean = src === 'sys' || src === 'mix', sys = clean || !!opts.cont; let from = 0, finals = 0; // clean = laptop sound (take the engine's best guess) // laptop sound: one long session (no restart gaps that lose words), the engine's best guess, a longer pause ends the sentence
   let stopped = false, cur = '', conf = null, timer = null, lastSent = '', lastAt = 0, rec = null, began = 0, heldNow = false, skip = '';
   /** the button changed: finish what was said so far (it belongs to the person before), then go on */
   if (!src) TR_CUT = (held) => { if (cur.trim()) { skip = cur.trim().toLowerCase(); flush(); } heldNow = held; began = 0; };
@@ -4683,13 +4687,13 @@ function trListenConf(onText, onEnd, opts = {}) {
   };
   const start = () => {
     if (stopped) return;
-    const r = new TR_REC(); rec = r; r.lang = 'en-US'; r.interimResults = true; r.continuous = sys; r.maxAlternatives = sys ? 1 : 4; from = 0; finals = 0;
+    const r = new TR_REC(); rec = r; r.lang = 'en-US'; r.interimResults = true; r.continuous = sys; r.maxAlternatives = clean ? 1 : 4; from = 0; finals = 0;
     r.onresult = (e) => {
       let t = '';
       if (sys) { finals = 0; for (let i = 0; i < e.results.length; i++) if (e.results[i].isFinal) finals = i + 1; }
       for (let i = sys ? from : 0; i < e.results.length; i++) {
         let alt = e.results[i][0]; // of the engine's guesses, take the one that fits dispatch talk best (the mic only – the laptop sound is clean)
-        if (!sys) for (let k = 1; k < e.results[i].length; k++) if (trVocabScore(e.results[i][k].transcript) > trVocabScore(alt.transcript)) alt = e.results[i][k];
+        if (!clean) for (let k = 1; k < e.results[i].length; k++) if (trVocabScore(e.results[i][k].transcript) > trVocabScore(alt.transcript)) alt = e.results[i][k];
         const x = alt.transcript.trim(), lx = x.toLowerCase(), lt = t.toLowerCase(); if (!x) continue;
         if (!t || lx.startsWith(lt)) t = x; // phones repeat the whole sentence so far
         else if (!lt.includes(lx)) t = t + ' ' + x; // laptops send pieces
@@ -4699,13 +4703,13 @@ function trListenConf(onText, onEnd, opts = {}) {
       if (skip) { const ls = t.toLowerCase(); if (ls.startsWith(skip)) { t = t.slice(skip.length).trim(); if (!t) return; } else skip = ''; } // drop the part already given to the other person
       if (!began) { began = Date.now(); heldNow = !!H_HOLD(); }
       cur = t; onText(t, false, conf, { src });
-      clearTimeout(timer); timer = setTimeout(flush, sys ? 1300 : 700); // a short pause = end of the sentence (callers pause inside sentences – wait longer)
+      clearTimeout(timer); timer = setTimeout(flush, clean ? 1300 : opts.cont ? 1000 : 700); // a short pause = end of the sentence (callers pause inside sentences – wait longer)
     };
     r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); }
       else if (opts.track && e.error !== 'no-speech' && e.error !== 'aborted') opts.onIssue?.(e.error); };
     // restart at once – no gap. Chrome closes the sound line it was given when a session ends, so each session gets a fresh copy
     r.onend = () => { flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) setTimeout(start, 30); };
-    try { if (opts.track) r.start(opts.track.clone()); else r.start(); } catch (e) { if (opts.track && e.name === 'TypeError') { stopped = true; toast('This Chrome can\'t listen to the laptop sound – update Chrome', true); onEnd?.(); } }
+    try { if (opts.track) r.start(opts.track.clone()); else r.start(); } catch (e) { if (opts.track && e.name === 'TypeError' && opts.plainOk) { opts.track = null; try { r.start(); } catch { /* */ } } else if (opts.track && e.name === 'TypeError') { stopped = true; toast('This Chrome can\'t listen to the laptop sound – update Chrome', true); onEnd?.(); } }
   };
   start(); if (!src) TR_VOICE.start();
   const stopFn = () => { stopped = true; flush(); try { rec?.stop(); } catch { /* */ } if (!src) TR_VOICE.stop(); };
@@ -4749,6 +4753,18 @@ async function trLaptopSound() {
   const mixed = out.stream.getAudioTracks()[0];
   const stop = () => { clearInterval(tick); sysStream.getTracks().forEach((t) => t.stop()); micStream?.getTracks().forEach((t) => t.stop()); mixed.stop(); ctx.close().catch(() => {}); };
   return { track: mixed, sysTrack, who: whoIn, hooks: H, stop };
+}
+/** A phone on speaker next to the laptop: the laptop mic WITHOUT noise filtering (it removes the phone's voice as "noise"), made louder. */
+async function trRawMic() {
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent) || !navigator.mediaDevices?.getUserMedia) return null; // on the phone itself the normal mic is right
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    const ctx = TR_ACTX && TR_ACTX.state !== 'closed' ? TR_ACTX : new AudioContext(); TR_ACTX = null; try { await ctx.resume(); } catch { /* */ }
+    const src = ctx.createMediaStreamSource(st), g = ctx.createGain(), c = ctx.createDynamicsCompressor(), out = ctx.createMediaStreamDestination();
+    g.gain.value = 3; c.threshold.value = -35; c.ratio.value = 8; src.connect(g); g.connect(c); c.connect(out);
+    const keep = setInterval(() => { if (ctx.state === 'suspended') ctx.resume().catch(() => {}); }, 1000);
+    return { track: out.stream.getAudioTracks()[0], stop: () => { clearInterval(keep); st.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); } };
+  } catch { return null; }
 }
 let TR_ACTX = null; // made on the button press itself, so Chrome lets it play (one made later can start muted)
 /** Sound inputs on this laptop for "caller sound" (Stereo Mix, CABLE Output …) – labels show once the mic is allowed */
