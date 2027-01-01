@@ -3718,6 +3718,88 @@ function trListen(onText, { continuous = false, onEnd, whole = false } = {}) {
   try { r.start(); } catch { /* already */ }
   return () => { stopped = true; try { r.stop(); } catch { /* */ } onEnd?.(); };
 }
+/* ----- 🎙 Audio test: upload a call recording – the better hearing (Whisper) writes what it hears; compare with what was really said ----- */
+const trWordsN = (t) => String(t || '').toLowerCase().replace(/[’']/g, '').split(/[^a-z0-9]+/).filter(Boolean);
+/** share of the real words that were heard, in order (0–100) */
+function trWordMatch(truth, heard) {
+  const a = trWordsN(truth), b = trWordsN(heard); if (!a.length) return null;
+  let prev = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) { const cur = [0]; for (let j = 1; j <= b.length; j++) cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]); prev = cur; }
+  return Math.round((prev[b.length] / a.length) * 100);
+}
+/** decode a file → 16 kHz mono, then cut it into pieces at pauses (at most 25 s each) */
+async function trAudioPieces(file) {
+  const raw = await file.arrayBuffer(); const ac = new AudioContext(); let buf;
+  try { buf = await ac.decodeAudioData(raw); } finally { ac.close().catch(() => {}); }
+  const n = Math.ceil(buf.duration * 16000), off = new OfflineAudioContext(1, n, 16000), src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+  const x = (await off.startRendering()).getChannelData(0);
+  const F = 1600, rms = []; for (let i = 0; i < x.length; i += F) { let q = 0; const e = Math.min(x.length, i + F); for (let k = i; k < e; k++) q += x[k] * x[k]; rms.push(Math.sqrt(q / (e - i))); }
+  const sorted = rms.slice().sort((p, q) => p - q), floor = sorted[Math.floor(sorted.length * 0.15)] || 0, thr = Math.max(0.006, floor * 2.5);
+  const pieces = []; let st = -1, quiet = 0;
+  for (let f = 0; f <= rms.length; f++) {
+    const on = f < rms.length && rms[f] > thr;
+    if (on) { if (st < 0) st = Math.max(0, f - 3); quiet = 0; } else if (st >= 0) quiet++;
+    if (st >= 0 && (quiet >= 7 || f === rms.length || f - st >= 250)) { const e = Math.min(rms.length, f + 2); if (e - st >= 4) pieces.push([st * F, e * F]); st = -1; quiet = 0; }
+  }
+  return { secs: buf.duration, pieces: pieces.map(([a, b]) => ({ from: a / 16000, to: b / 16000, audio: x.slice(a, b) })) };
+}
+const trB64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+async function trAudioListen(a, fileOrBlob, onNote) {
+  onNote('🎧 Reading the audio…');
+  const { secs, pieces } = await trAudioPieces(fileOrBlob);
+  if (!pieces.length) throw new Error('No talking found in this file');
+  const W = trWhisper((pct, mb) => onNote(`🧠 Getting the better hearing ready: <b>${pct}%</b> of ${mb} MB…`));
+  await W.ready; const out = []; const t0 = performance.now();
+  for (let i = 0; i < pieces.length; i++) {
+    onNote(`✍️ Writing piece <b>${i + 1}</b> of ${pieces.length}… ${out.length ? `<br><span class="muted">${esc(out.map((p) => p.text).join(' ').slice(-200))}</span>` : ''}`);
+    const t1 = performance.now(); const text = trWClean(await W.run(pieces[i].audio), pieces[i].to - pieces[i].from);
+    out.push({ from: Math.round(pieces[i].from * 10) / 10, to: Math.round(pieces[i].to * 10) / 10, text, ms: Math.round(performance.now() - t1) });
+  }
+  const text = out.map((p) => p.text).filter(Boolean).join(' ');
+  await api(`/api/trainer/audio/${a}`, { method: 'PUT', body: { text, pieces: out, model: W.model, device: W.device || '', ms: Math.round(performance.now() - t0), secs } });
+  return text;
+}
+function trAudio(box, r) {
+  const list = r.audios || [];
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  box.innerHTML = `<div class="notice small">Upload a recording of a call (WhatsApp voice note, Vonage recording, phone recording – mp3, m4a, wav, ogg, opus). The <b>🧠 better hearing</b> (${trWModel() === 'best' ? '🎯 Best' : '⚡ Fast'}) writes what it hears, on this laptop. Add what was really said to see how many words it got right. The file and the result are kept so they can be checked later.</div>
+    <form id="auF" class="report-box" style="margin-top:.6rem">
+      <b>🎙 New audio test</b>
+      <input type="file" name="f" accept="audio/*,video/*,.opus,.ogg,.m4a,.mp3,.wav,.aac,.amr,.webm" style="margin-top:.4rem">
+      <textarea name="truth" rows="3" maxlength="5000" placeholder="Optional: what the person really said (to compare)" style="margin-top:.4rem"></textarea>
+      <button class="block" style="margin-top:.5rem">⬆️ Upload and listen</button>
+      <div id="auNote" class="small" style="margin-top:.4rem"></div>
+    </form>
+    ${list.length ? `<h3 style="margin:1rem 0 .3rem">Tested audio</h3>` : ''}
+    ${list.map((a) => { const sc = a.text && a.truth ? trWordMatch(a.truth, a.text) : null; return `<div class="card" style="padding:.7rem;margin:.5rem 0">
+      <div class="row between"><b>🎙 ${esc(a.name)}</b><span class="small muted">${fmtTime(a.at)} · ${esc(a.by)} · ${(a.size / 1048576).toFixed(1)} MB</span></div>
+      ${a.got < a.parts ? '<div class="small" style="color:var(--bad)">Upload did not finish</div>' : `<audio controls preload="none" src="/api/trainer/audio/${a.id}" style="width:100%;margin-top:.35rem"></audio>`}
+      ${a.heard ? `<div class="small muted" style="margin-top:.3rem">Heard with ${a.heard.model === 'best' ? '🎯 Best' : '⚡ Fast'} (${a.heard.device === 'webgpu' ? 'graphics chip' : 'processor'}) · ${mmss(a.heard.secs || 0)} of audio written in ${(a.heard.ms / 1000).toFixed(0)} s${sc != null ? ` · <b style="color:${sc >= 85 ? 'var(--ok)' : sc >= 65 ? 'var(--warn)' : 'var(--bad)'}">${sc}% of the real words right</b>` : ''}</div>
+        <div style="margin-top:.35rem">${(a.pieces || []).filter((p) => p.text).map((p) => `<div class="small"><span class="muted">${mmss(p.from)}</span> ${esc(p.text)}</div>`).join('') || '<i class="small muted">nothing heard</i>'}</div>` : '<div class="small muted" style="margin-top:.3rem">Not listened yet</div>'}
+      ${a.truth ? `<details style="margin-top:.35rem"><summary class="small">What was really said</summary><div class="small">${esc(a.truth)}</div></details>` : ''}
+      <div class="row" style="gap:.4rem;margin-top:.45rem">${a.got >= a.parts ? `<button type="button" class="sm secondary" data-aure="${a.id}">🔁 Listen again</button>` : ''}<button type="button" class="sm ghost" data-autruth="${a.id}">✏️ Real words</button><button type="button" class="sm ghost" style="color:var(--bad)" data-audel="${a.id}">Delete</button></div>
+      <div class="small" id="auN_${a.id}"></div>
+    </div>`; }).join('')}`;
+  const f = box.querySelector('#auF'), note = (h) => { box.querySelector('#auNote').innerHTML = h; };
+  f.onsubmit = (e) => { e.preventDefault(); const file = f.f.files[0]; if (!file) return toast('Choose an audio file first', true);
+    if (file.size > 25 * 1048576) return toast('The file must be under 25 MB', true);
+    withBtn(f.querySelector('button'), async () => {
+      const CH = 1900000, parts = Math.max(1, Math.ceil(file.size / CH));
+      const { id } = await api('/api/trainer/audio', { method: 'POST', body: { name: file.name, type: file.type || 'audio/mpeg', size: file.size, parts, truth: f.truth.value } });
+      for (let n = 0; n < parts; n++) { note(`⬆️ Uploading ${Math.round((n / parts) * 100)}%…`); await api(`/api/trainer/audio/${id}/part`, { method: 'POST', body: { n, data: await trB64(file.slice(n * CH, (n + 1) * CH)) } }); }
+      try { await trAudioListen(id, file, note); toast('Done – see what it heard below'); }
+      catch (err) { toast('Could not listen: ' + err.message, true); }
+      trainerView(document.getElementById('view'));
+    }); };
+  box.querySelectorAll('[data-aure]').forEach((b) => b.onclick = () => withBtn(b, async () => { const id = b.dataset.aure, n = (h) => { box.querySelector('#auN_' + id).innerHTML = h; };
+    try { n('⬇️ Getting the file…'); const blob = await (await fetch('/api/trainer/audio/' + id, { credentials: 'same-origin' })).blob(); await trAudioListen(id, blob, n); toast('Done'); } catch (err) { toast('Could not listen: ' + err.message, true); }
+    trainerView(document.getElementById('view')); }));
+  box.querySelectorAll('[data-autruth]').forEach((b) => b.onclick = () => { const a = list.find((x) => x.id === b.dataset.autruth);
+    openModal(`<h2>What was really said</h2><textarea id="auT" rows="6" maxlength="5000">${esc(a.truth || '')}</textarea><div class="row" style="margin-top:.5rem"><button class="secondary" id="no" style="flex:1">Cancel</button><button id="yes" style="flex:1">Save</button></div>`, (m) => {
+      m.querySelector('#no').onclick = closeModal;
+      m.querySelector('#yes').onclick = (e) => withBtn(e.target, async () => { await api('/api/trainer/audio/' + a.id, { method: 'PUT', body: { truth: m.querySelector('#auT').value } }); closeModal(); trainerView(document.getElementById('view')); }); }); });
+  box.querySelectorAll('[data-audel]').forEach((b) => b.onclick = () => withBtn(b, async () => { if (!confirm('Delete this audio and its result?')) return; await api('/api/trainer/audio/' + b.dataset.audel, { method: 'DELETE' }); trainerView(document.getElementById('view')); }));
+}
 async function trainerView(v) {
   S.trTab = S.trTab || 'help';
   const r = await api('/api/trainer'); S.trData = r;
@@ -3725,7 +3807,7 @@ async function trainerView(v) {
   const boss = S.me.role === 'owner' || S.me.role === 'admin';
   if (S.trTab === 'newbie' && !(boss || r.isNewbie)) S.trTab = 'help';
   if (!S.trTabSet && r.isNewbie) { S.trTab = 'newbie'; S.trTabSet = true; } // a newbie starts in the course
-  const tabs = [...(boss || r.isNewbie ? [['newbie', '🎓 Newbie course']] : []), ['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['coach', '🧑‍🏫 Coach'], ['library', '📚 Teach / dialogues']];
+  const tabs = [...(boss || r.isNewbie ? [['newbie', '🎓 Newbie course']] : []), ['help', '🎧 Live call helper'], ['practice', '🎯 Practice'], ['coach', '🧑‍🏫 Coach'], ['library', '📚 Teach / dialogues'], ...(boss ? [['audio', '🎙 Audio test']] : [])];
   v.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">🗣 English trainer</h2>${r.me ? `<span class="small muted">You: ${r.me.sessions} practice${r.me.sessions === 1 ? '' : 's'} · avg ${r.me.avg}%</span>` : ''}</div>
     <p class="small muted" style="margin:.3rem 0 .6rem">Tow dispatch English with drivers, customers and insurance / motor clubs – learns from your own dialogues and rules. Works best in Chrome (mic + voice are free, built into the browser).</p>
     <div class="chips">${tabs.map(([k, l]) => `<button type="button" class="chip-btn ${S.trTab === k ? 'on' : ''}" data-trt="${k}">${l}${k === 'library' && r.pending?.length ? ` <span class="tr-badge">${r.pending.length}</span>` : ''}</button>`).join('')}</div>
@@ -3733,6 +3815,7 @@ async function trainerView(v) {
   v.querySelectorAll('[data-trt]').forEach((b) => b.onclick = () => { S.trTab = b.dataset.trt; trStop(); trainerView(v); });
   const box = v.querySelector('#trBody');
   if (S.trTab === 'library') return trLibrary(box, r);
+  if (S.trTab === 'audio' && boss) return trAudio(box, r);
   if (S.trTab === 'help') return trHelp(box, r);
   if (S.trTab === 'coach') return trCoach(box, r);
   if (S.trTab === 'newbie') return trNewbie(box, r);

@@ -1071,6 +1071,7 @@ function createTables(pool) {
       .then(() => pool.query('CREATE TABLE IF NOT EXISTS notif_log (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tag TEXT, url TEXT, at BIGINT NOT NULL, devices INT NOT NULL DEFAULT 0, posted_at BIGINT, posted_by TEXT)'))
       .then(() => pool.query('CREATE INDEX IF NOT EXISTS notif_log_user_at ON notif_log (username, at)'))
       .then(() => pool.query('CREATE TABLE IF NOT EXISTS avatars (username TEXT PRIMARY KEY, data BYTEA NOT NULL, type TEXT NOT NULL, at BIGINT NOT NULL)'))
+      .then(() => pool.query('CREATE TABLE IF NOT EXISTS trainer_audio (id TEXT NOT NULL, part INT NOT NULL, data BYTEA NOT NULL, PRIMARY KEY (id, part))'))
 ;
 }
 /* ---------- move everything to a new database (e.g. Neon -> Supabase) ----------
@@ -1078,7 +1079,7 @@ function createTables(pool) {
    and the app keeps using the old one until DATABASE_URL is changed. Changes are paused while copying. */
 const MOVE_TABLES = [
   ['state_backups', 'day', 3], ['chat_messages', 'id', 25], ['chat_receipts', 'username, group_id, kind, at', 1000],
-  ['presence', 'username', 1000], ['notif_log', 'id', 500], ['avatars', 'username', 10], ['app_state', 'id', 1],
+  ['presence', 'username', 1000], ['notif_log', 'id', 500], ['avatars', 'username', 10], ['trainer_audio', 'id, part', 3], ['app_state', 'id', 1],
 ];
 // the new database link (also accepts the common typo NEW_DATABSE_URL)
 const NEW_DB_URL = () => (process.env.NEW_DATABASE_URL || process.env.NEW_DATABSE_URL || '').trim();
@@ -2915,6 +2916,22 @@ const avatarStore = {
     try { const x = JSON.parse(fs.readFileSync(AVATAR_FILE, 'utf8'))[un]; return x ? { data: Buffer.from(x.data, 'base64'), type: x.type } : null; } catch { return null; }
   },
 };
+/* ---------- 🎙 audio files for testing the live call helper's hearing (own table, in parts of up to 2 MB) ---------- */
+const AUDIO_DIR = path.join(DATA_DIR, 'trainer-audio');
+const audioStore = {
+  async putPart(id, n, buf) {
+    if (DATABASE_URL) { await chatQuery('INSERT INTO trainer_audio (id, part, data) VALUES ($1,$2,$3) ON CONFLICT (id, part) DO UPDATE SET data = $3', [id, n, buf]); return; }
+    fs.mkdirSync(AUDIO_DIR, { recursive: true }); fs.writeFileSync(path.join(AUDIO_DIR, `${id}.${n}`), buf);
+  },
+  async get(id) {
+    if (DATABASE_URL) { const r = await chatQuery('SELECT data FROM trainer_audio WHERE id = $1 ORDER BY part', [id]); return r.rows.length ? Buffer.concat(r.rows.map((x) => x.data)) : null; }
+    const parts = []; for (let n = 0; ; n++) { const f = path.join(AUDIO_DIR, `${id}.${n}`); if (!fs.existsSync(f)) break; parts.push(fs.readFileSync(f)); } return parts.length ? Buffer.concat(parts) : null;
+  },
+  async del(id) {
+    if (DATABASE_URL) { await chatQuery('DELETE FROM trainer_audio WHERE id = $1', [id]); return; }
+    try { for (const f of fs.readdirSync(AUDIO_DIR)) if (f.startsWith(id + '.')) fs.unlinkSync(path.join(AUDIO_DIR, f)); } catch { /* */ }
+  },
+};
 /** Phone number -> digits for a WhatsApp link (Pakistani 03xx… becomes 923xx…). */
 function waDigits(phone) {
   const raw = String(phone || '').trim(); let d = raw.replace(/\D/g, '');
@@ -3872,7 +3889,7 @@ async function api(req, res, url, body) {
     if (p === '/api/trainer' && m === 'GET') {
       const people = me.role === 'owner' ? Object.entries(T.scores || {}).map(([un, x]) => ({ username: un, name: displayName(un), ...x })) : null;
       const said = me.role === 'owner' ? Object.entries(T.said || {}).flatMap(([un, xs]) => xs.map((x) => ({ ...x, username: un, name: displayName(un) }))) : (T.said?.[me.username] || []).map((x) => ({ ...x, username: me.username }));
-      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', rapidSecs: T.rapidSecs || 90, ...(me.role === 'owner' ? { diags: T.diags || [] } : {}), eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, accept: T.accept || {}, pending: me.role === 'owner' || me.role === 'admin' ? (T.pending || []).filter((x) => x.status === 'new') : null, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
+      return send(res, 200, { dialogues: T.dialogues, rules: T.rules || [], greeting: T.greeting || '', hold: T.hold || '', rapidSecs: T.rapidSecs || 90, ...(me.role === 'owner' ? { diags: T.diags || [] } : {}), ...(me.role === 'owner' || me.role === 'admin' ? { audios: (T.audios || []).slice().reverse() } : {}), eta: T.eta || '40 to 50 minutes', me: T.scores?.[me.username] || null, people, users: me.role === 'owner' ? T.users : undefined, said, drills: T.drills?.[me.username] || {}, botStats: T.botStats?.[me.username] || {}, alts: T.alts || {}, prefer: T.prefer || {}, accept: T.accept || {}, pending: me.role === 'owner' || me.role === 'admin' ? (T.pending || []).filter((x) => x.status === 'new') : null, course: T.course?.[me.username] || { steps: {}, dlg: [] }, isNewbie: (T.newbies || []).includes(me.username), coursePeople: me.role === 'owner' || me.role === 'admin' ? (T.newbies || []).map((un) => ({ username: un, name: displayName(un), steps: T.course?.[un]?.steps || {}, dlg: T.course?.[un]?.dlg || [], hist: T.course?.[un]?.hist || {}, restarts: T.course?.[un]?.restarts || 0, practice: T.scores?.[un] || null })) : null,
         staff: me.role === 'owner' || me.role === 'admin' ? db.users.filter((u) => u.role !== 'owner' && u.role !== 'admin' && u.active !== false).map((u) => ({ username: u.username, name: displayName(u.username) })) : null, botLearn: (T.botLogs || []).slice(0, 150).map((L) => ({ id: 'bot-' + L.id, party: L.party, title: '🤖 ' + L.title, lines: L.lines.reduce((out, l, i, all) => { // only caller line → good or corrected answer pairs
   if (l.who !== 'me') return out; const good = l.corrected || (l.score >= 80 && !(l.tips || []).length && String(l.text).split(' ').length >= 3 ? l.text : ''); const q = all[i - 1];
   if (good && q && q.who === 'them') out.push({ who: 'them', text: q.text }, { who: 'me', text: good }); return out; }, []) })).filter((d) => d.lines.length), botLogs: (T.botLogs || []).filter((x) => me.role === 'owner' || me.role === 'admin' || x.by === me.username).slice(0, 60) });
@@ -3942,6 +3959,46 @@ async function api(req, res, url, body) {
         }
       }
       await saveDb(); return send(res, 200, { prefer: T.prefer || {} });
+    }
+    /* ----- 🎙 audio test: upload a call recording, the browser writes what it hears, the result is kept ----- */
+    const au = p.match(/^\/api\/trainer\/audio(?:\/([a-f0-9]{12}))?(\/part)?$/);
+    if (au) {
+      if (me.role !== 'owner' && me.role !== 'admin') throw new HttpError(403, 'Only the owner or admin can test audio files');
+      T.audios = T.audios || [];
+      const a = au[1] ? T.audios.find((x) => x.id === au[1]) : null;
+      if (au[1] && !a) throw new HttpError(404, 'Audio not found');
+      if (!au[1] && m === 'POST') {
+        const size = Number(body.size) || 0, parts = Number(body.parts) || 0, type = String(body.type || '');
+        if (!/^(audio|video)\/[\w.+-]{1,40}$/.test(type)) bad('Choose an audio file (mp3, m4a, wav, ogg, opus…)');
+        if (!(size > 0 && size <= 25 * 1048576) || !(parts >= 1 && parts <= 14)) bad('The file must be under 25 MB');
+        const x = { id: crypto.randomBytes(6).toString('hex'), name: String(body.name || 'audio').slice(0, 120), type, size, parts, got: 0, at: now, by: me.name, truth: String(body.truth || '').slice(0, 5000), text: '', pieces: [] };
+        T.audios.push(x);
+        while (T.audios.length > 30) { const old = T.audios.shift(); await audioStore.del(old.id).catch(() => {}); }
+        await saveDb(); return send(res, 200, { id: x.id });
+      }
+      if (au[2] && m === 'POST') {
+        const n = Number(body.n); if (!(Number.isInteger(n) && n >= 0 && n < a.parts)) bad('Bad part');
+        const buf = Buffer.from(String(body.data || ''), 'base64'); if (!buf.length || buf.length > 2.2 * 1048576) bad('Bad part');
+        await audioStore.putPart(a.id, n, buf); a.got = Math.max(a.got || 0, n + 1);
+        await saveDb(); return send(res, 200, { ok: true });
+      }
+      if (a && m === 'GET') {
+        const buf = await audioStore.get(a.id); if (!buf) throw new HttpError(404, 'The file is missing');
+        res.writeHead(200, { 'Content-Type': a.type, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(buf);
+      }
+      if (a && m === 'PUT') { // what the browser heard
+        const txt = (v, n) => String(v ?? '').slice(0, n);
+        if (body.truth !== undefined) a.truth = txt(body.truth, 5000);
+        if (body.text !== undefined) {
+          a.text = txt(body.text, 20000); a.pieces = (Array.isArray(body.pieces) ? body.pieces : []).slice(0, 400).map((x) => ({ from: Number(x.from) || 0, to: Number(x.to) || 0, text: txt(x.text, 1000), ms: Number(x.ms) || 0 }));
+          a.heard = { at: now, by: me.name, model: txt(body.model, 20), device: txt(body.device, 20), ms: Number(body.ms) || 0, secs: Number(body.secs) || 0 };
+          (a.runs = a.runs || []).push({ ...a.heard, text: a.text.slice(0, 3000) }); a.runs = a.runs.slice(-5);
+        }
+        await saveDb(); return send(res, 200, { ok: true });
+      }
+      if (a && m === 'DELETE') { T.audios = T.audios.filter((x) => x.id !== a.id); await audioStore.del(a.id).catch(() => {}); await saveDb(); return send(res, 200, { ok: true }); }
+      throw new HttpError(405, 'Not allowed');
     }
     if (p === '/api/trainer/diag' && m === 'POST') { // the listening trail of a live call that had nothing to save (for fixing the helper; last 10 kept)
       T.diags = T.diags || []; T.diags.push({ by: me.name, at: now, diag: (Array.isArray(body.diag) ? body.diag : []).slice(-200).map((x) => String(x).slice(0, 300)) }); T.diags = T.diags.slice(-10);
