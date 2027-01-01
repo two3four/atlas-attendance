@@ -4656,11 +4656,12 @@ function trByVoice(m) {
 function trListenConf(onText, onEnd, opts = {}) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
   const src = opts.src || null; // 'sys' = the laptop's sound (the caller in the dialer app), 'mic' = the dispatcher
+  const sys = src === 'sys'; let from = 0, finals = 0; // laptop sound: one long session (no restart gaps that lose words), the engine's best guess, a longer pause ends the sentence
   let stopped = false, cur = '', conf = null, timer = null, lastSent = '', lastAt = 0, rec = null, began = 0, heldNow = false, skip = '';
   /** the button changed: finish what was said so far (it belongs to the person before), then go on */
   if (!src) TR_CUT = (held) => { if (cur.trim()) { skip = cur.trim().toLowerCase(); flush(); } heldNow = held; began = 0; };
   const flush = () => {
-    clearTimeout(timer); timer = null; const t = cur.trim(); cur = '';
+    clearTimeout(timer); timer = null; const t = cur.trim(); cur = ''; if (sys) from = finals;
     if (!t) return;
     const lt = t.toLowerCase();
     if ((lt === lastSent || lastSent.startsWith(lt)) && Date.now() - lastAt < 6000) return; // same / shorter repeat
@@ -4668,12 +4669,13 @@ function trListenConf(onText, onEnd, opts = {}) {
   };
   const start = () => {
     if (stopped) return;
-    const r = new TR_REC(); rec = r; r.lang = 'en-US'; r.interimResults = true; r.continuous = false; r.maxAlternatives = 4;
+    const r = new TR_REC(); rec = r; r.lang = 'en-US'; r.interimResults = true; r.continuous = sys; r.maxAlternatives = sys ? 1 : 4; from = 0; finals = 0;
     r.onresult = (e) => {
       let t = '';
-      for (let i = 0; i < e.results.length; i++) {
-        let alt = e.results[i][0]; // of the engine's guesses, take the one that fits dispatch talk best
-        for (let k = 1; k < e.results[i].length; k++) if (trVocabScore(e.results[i][k].transcript) > trVocabScore(alt.transcript)) alt = e.results[i][k];
+      if (sys) { finals = 0; for (let i = 0; i < e.results.length; i++) if (e.results[i].isFinal) finals = i + 1; }
+      for (let i = sys ? from : 0; i < e.results.length; i++) {
+        let alt = e.results[i][0]; // of the engine's guesses, take the one that fits dispatch talk best (the mic only – the laptop sound is clean)
+        if (!sys) for (let k = 1; k < e.results[i].length; k++) if (trVocabScore(e.results[i][k].transcript) > trVocabScore(alt.transcript)) alt = e.results[i][k];
         const x = alt.transcript.trim(), lx = x.toLowerCase(), lt = t.toLowerCase(); if (!x) continue;
         if (!t || lx.startsWith(lt)) t = x; // phones repeat the whole sentence so far
         else if (!lt.includes(lx)) t = t + ' ' + x; // laptops send pieces
@@ -4683,7 +4685,7 @@ function trListenConf(onText, onEnd, opts = {}) {
       if (skip) { const ls = t.toLowerCase(); if (ls.startsWith(skip)) { t = t.slice(skip.length).trim(); if (!t) return; } else skip = ''; } // drop the part already given to the other person
       if (!began) { began = Date.now(); heldNow = !!H_HOLD(); }
       cur = t; onText(t, false, conf, { src });
-      clearTimeout(timer); timer = setTimeout(flush, 700); // a short pause = end of the sentence
+      clearTimeout(timer); timer = setTimeout(flush, sys ? 1300 : 700); // a short pause = end of the sentence (callers pause inside sentences – wait longer)
     };
     r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); } };
     r.onend = () => { flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) start(); }; // restart at once – no gap
@@ -4699,7 +4701,12 @@ async function trLaptopSound() {
   catch { toast('Sharing was cancelled – the helper needs the laptop sound to hear the caller', true); return null; }
   const a = st.getAudioTracks()[0];
   if (!a) { st.getTracks().forEach((t) => t.stop()); toast('No sound was shared. Choose “Entire screen” and tick “Share system audio” (for a web dialer: choose its tab and tick “Share tab audio”).', true); return null; }
-  return { track: a, stop: () => st.getTracks().forEach((t) => t.stop()) };
+  try { // make a quiet caller louder and even (phone calls are often faint)
+    const ctx = new AudioContext(), inp = ctx.createMediaStreamSource(new MediaStream([a])), g = ctx.createGain(), c = ctx.createDynamicsCompressor(), out = ctx.createMediaStreamDestination();
+    g.gain.value = 2.5; c.threshold.value = -30; c.knee.value = 20; c.ratio.value = 6; inp.connect(g); g.connect(c); c.connect(out);
+    const t2 = out.stream.getAudioTracks()[0]; a.addEventListener('ended', () => { t2.stop(); t2.dispatchEvent(new Event('ended')); ctx.close(); });
+    return { track: t2, stop: () => { st.getTracks().forEach((t) => t.stop()); t2.stop(); ctx.close(); } };
+  } catch { return { track: a, stop: () => st.getTracks().forEach((t) => t.stop()) }; }
 }
 /* ----- Dialogues library: add / edit / delete (owner, admin, Ali, Raheel) ----- */
 function trParse(text, party) {
