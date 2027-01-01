@@ -901,3 +901,5 @@ body.tr-focus-on { overflow: hidden; }
 .tr-rq-who { text-align: center; margin-top: 1.5rem; font-weight: 600; color: var(--brand); } .tr-rq-q { text-align: center; font-size: 1.35rem; margin: .6rem 1rem; line-height: 1.4; }
 .tr-rq-time { text-align: center; font-size: 2rem; margin: .6rem 0; } .tr-rapid .tr-fb { margin: .45rem 0; }
 .tr-rq-time.low b { color: #c0392b; }
+
+.tr-mbar{font-family:monospace;letter-spacing:-1px;color:#0f6b5c}.tr-mwarn{color:#b3261e}

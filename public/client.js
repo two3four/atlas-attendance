@@ -4526,6 +4526,7 @@ function trHelp(box, r) {
         <div class="tr-f-top">
           <div class="row between" style="flex-wrap:nowrap;gap:.5rem"><b>🎧 ${H.party ? esc(TR_PARTY[H.party]) : 'Live call'}</b><button id="trLis" class="danger sm">⏹ Stop</button></div>
           ${hintBox}
+          ${H.laptop ? '<div id="trMeter" class="small muted" style="margin-top:.3rem">🔊 Caller sound … · 🎙 Mic …</div>' : ''}
           <div id="trLive" style="margin-top:.4rem;min-height:1.2em"></div>
         </div>
         <div class="tr-f-mid tr-log">${logHtml || `<p class="small muted" style="text-align:center;margin-top:1.5rem">The conversation will appear here.<br>Hold the button below whenever <b>you</b> talk.</p>`}</div>
@@ -4569,13 +4570,17 @@ function trHelp(box, r) {
       TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
       if (H.laptop) { // 💻 the call is in a dialer app on this laptop: laptop sound + mic in one listener; sound levels tell who is talking
         const snd = await trLaptopSound(); if (!snd) return paint();
+        let heardSys = 0, lastMeter = 0;
+        snd.hooks.onLevel = (sv, mv) => { if (sv > 0.012) heardSys = Date.now(); const t = Date.now(); if (t - lastMeter < 150) return; lastMeter = t;
+          const el = box.querySelector('#trMeter'); if (!el) return; const bar = (v) => '▮'.repeat(Math.min(8, Math.round(v * 60))).padEnd(8, '▯');
+          el.innerHTML = `🔊 Caller sound <span class="tr-mbar">${bar(sv)}</span> · 🎙 Mic <span class="tr-mbar">${bar(mv)}</span>${heardSys ? '' : ' <span class="tr-mwarn">– no caller sound yet</span>'}`; };
         const got = (t, fin, conf, span) => {
           if (!fin) { preview(t, snd.who(Date.now() - 2500, Date.now()) === 'me' ? 'mic' : 'sys'); return; }
           const who = snd.who((span?.from ?? Date.now() - 4000) - 300, (span?.to ?? Date.now()) + 400);
           const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; }
           if (t) handle(t, conf, { ...span, src: who === 'me' ? 'mic' : 'sys', held: who === 'me' }); };
         const ended = () => { if (TR_STOPFN) { trStop(); paint(); } };
-        const lis = trListenConf(got, ended, { track: snd.track, src: 'mix' });
+        let warned = 0; const lis = trListenConf(got, ended, { track: snd.track, src: 'mix', onIssue: (err) => { if (Date.now() - warned > 20000) { warned = Date.now(); toast('Speech listening problem: ' + err + ' – check the internet, or press Stop and Start again', true); } } });
         snd.hooks.onSwitch = () => lis?.cut?.(); // caller ↔ dispatcher: close the line at once
         snd.sysTrack.addEventListener('ended', ended); // "Stop sharing" ends the call listening too
         TR_STOPFN = () => { lis?.(); snd.stop(); };
@@ -4586,6 +4591,7 @@ function trHelp(box, r) {
     };
     btn.onclick = () => {
       if (TR_STOPFN) { trStop(); paint(); return; }
+      if (H.laptop && !TR_ACTX) { try { TR_ACTX = new AudioContext(); } catch { /* */ } } // on the press itself
       if (H.party && H.log.length) return begin(); // same call, listening again
       openModal(`<h2>📞 Who is this call from?</h2><div class="tr-who">${Object.entries(TR_PARTY).map(([k, l]) => `<button type="button" class="tr-who-btn" data-who="${k}">${l}</button>`).join('')}</div>
         <button type="button" class="ghost" id="cx" style="margin-top:.6rem">Cancel</button>`, (m) => {
@@ -4695,9 +4701,11 @@ function trListenConf(onText, onEnd, opts = {}) {
       cur = t; onText(t, false, conf, { src });
       clearTimeout(timer); timer = setTimeout(flush, sys ? 1300 : 700); // a short pause = end of the sentence (callers pause inside sentences – wait longer)
     };
-    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); } };
-    r.onend = () => { flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) start(); }; // restart at once – no gap
-    try { if (opts.track) r.start(opts.track); else r.start(); } catch (e) { if (opts.track && e.name === 'TypeError') { stopped = true; toast('This Chrome can\'t listen to the laptop sound – update Chrome', true); onEnd?.(); } }
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); }
+      else if (opts.track && e.error !== 'no-speech' && e.error !== 'aborted') opts.onIssue?.(e.error); };
+    // restart at once – no gap. Chrome closes the sound line it was given when a session ends, so each session gets a fresh copy
+    r.onend = () => { flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) setTimeout(start, 30); };
+    try { if (opts.track) r.start(opts.track.clone()); else r.start(); } catch (e) { if (opts.track && e.name === 'TypeError') { stopped = true; toast('This Chrome can\'t listen to the laptop sound – update Chrome', true); onEnd?.(); } }
   };
   start(); if (!src) TR_VOICE.start();
   const stopFn = () => { stopped = true; flush(); try { rec?.stop(); } catch { /* */ } if (!src) TR_VOICE.stop(); };
@@ -4719,16 +4727,18 @@ async function trLaptopSound() {
   }
   let micStream = null; try { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch { toast('Allow the microphone for this app', true); }
   const sysTrack = sysStream.getAudioTracks()[0];
-  const ctx = new AudioContext(), out = ctx.createMediaStreamDestination();
+  const ctx = TR_ACTX && TR_ACTX.state !== 'closed' ? TR_ACTX : new AudioContext(); TR_ACTX = null; try { await ctx.resume(); } catch { /* */ }
+  const out = ctx.createMediaStreamDestination();
   const meter = (stream, gain) => { const src = ctx.createMediaStreamSource(stream), g = ctx.createGain(), an = ctx.createAnalyser(); g.gain.value = gain; an.fftSize = 1024; src.connect(g); g.connect(an); g.connect(out); return an; };
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -30; comp.ratio.value = 6; // even out quiet callers
   const sysSrc = ctx.createMediaStreamSource(new MediaStream([sysTrack])), sg = ctx.createGain(), sAn = ctx.createAnalyser(); sg.gain.value = 2.5; sAn.fftSize = 1024;
   sysSrc.connect(sg); sg.connect(comp); comp.connect(sAn); comp.connect(out);
   const mAn = micStream ? meter(micStream, 1) : null;
   const buf = new Float32Array(1024), rms = (an) => { if (!an) return 0; an.getFloatTimeDomainData(buf); let x = 0; for (let i = 0; i < buf.length; i++) x += buf[i] * buf[i]; return Math.sqrt(x / buf.length); };
-  const frames = []; let floor = 0.01, cur = null, cand = null, candAt = 0; const H = { onSwitch: null };
+  const frames = []; let floor = 0.01, cur = null, cand = null, candAt = 0; const H = { onSwitch: null, onLevel: null };
   const tick = setInterval(() => {
-    const t = Date.now(), sv = rms(sAn), mv = rms(mAn);
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const t = Date.now(), sv = rms(sAn), mv = rms(mAn); H.onLevel?.(sv, mv);
     floor = Math.min(Math.max(0.003, floor * 0.995 + mv * 0.005), 0.05); // the mic's background noise, slowly learned
     const sysOn = sv > 0.012, micOn = mv > floor * 2.5 + 0.01;
     const who = sysOn ? 'them' : micOn ? 'me' : null; // laptop sound = caller (even if the speakers leak into the mic); mic alone = dispatcher
@@ -4740,6 +4750,7 @@ async function trLaptopSound() {
   const stop = () => { clearInterval(tick); sysStream.getTracks().forEach((t) => t.stop()); micStream?.getTracks().forEach((t) => t.stop()); mixed.stop(); ctx.close().catch(() => {}); };
   return { track: mixed, sysTrack, who: whoIn, hooks: H, stop };
 }
+let TR_ACTX = null; // made on the button press itself, so Chrome lets it play (one made later can start muted)
 /** Sound inputs on this laptop for "caller sound" (Stereo Mix, CABLE Output …) – labels show once the mic is allowed */
 async function trSoundInputs() { try { const l = await navigator.mediaDevices.enumerateDevices(); return l.filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch { return []; } }
 /* ----- Dialogues library: add / edit / delete (owner, admin, Ali, Raheel) ----- */
