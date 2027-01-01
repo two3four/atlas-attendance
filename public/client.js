@@ -3709,6 +3709,7 @@ async function trainerView(v) {
   if (S.trTab === 'newbie') return trNewbie(box, r);
   return trPractice(box, r);
 }
+let TR_WCTX = null; const TR_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent);
 let TR_STOPFN = null, TR_ONSTOP = null, TR_CUT = () => {}; const H_HOLD = () => !!S.trH?.meHold;
 const trUnfocus = () => document.body.classList.remove('tr-focus-on'); const trStop = () => { trUnfocus(); if (TR_STOPFN) { const f = TR_STOPFN; TR_STOPFN = null; f(); const g = TR_ONSTOP; TR_ONSTOP = null; g?.(); } try { speechSynthesis.cancel(); } catch { /* */ } };
 /* ----- 🧑‍🏫 Coach: common dispatcher English mistakes (free, rule-based) ----- */
@@ -4356,6 +4357,7 @@ function trHelp(box, r) {
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
+  if (H.whisper === undefined) { try { H.whisper = localStorage.getItem('trWhisper') === '1'; H.laptop = localStorage.getItem('trLaptop2') === '1'; } catch { H.whisper = false; H.laptop = false; } }
   /* Understanding from a few words: rare words ("number", "keys", "hurry", "online") count a lot, common ones ("driver") little;
      words we have never seen in any dialogue are treated as mishearing and ignored. */
   const kk = (t) => [...new Set(trWords(trFix(t)).filter((w) => !TR_STOP.has(w) && w.length > 1).map(trSound))];
@@ -4389,7 +4391,7 @@ function trHelp(box, r) {
     if (lines.length < 2 || !lines.some((l) => l.who === 'them') || H.savedLen === lines.length) return; // nothing useful to keep
     const when = new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
     const party = H.party || 'driver';
-    const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true };
+    const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true, ...(H.diag?.length ? { diag: H.diag.slice(-200) } : {}) };
     const mine0 = H.log.filter((x) => x.who === 'me').map((x) => x.text); // what the dispatcher really said
     if (mine0.length) api('/api/trainer/said', { method: 'POST', body: { lines: mine0 } }).catch(() => {});
     try { const d = await api(H.savedId ? '/api/trainer/' + H.savedId : '/api/trainer', { method: H.savedId ? 'PUT' : 'POST', body }); H.savedId = d.id; H.savedLen = lines.length;
@@ -4422,7 +4424,8 @@ function trHelp(box, r) {
     const voice = trByVoice(snd);
     let sure = false;
     // simple rule: button held = dispatcher, not held = the caller
-    if (pressed) { who = 'me'; sure = true; }
+    if (span?.src === 'sys') { who = 'them'; sure = true; } // 🧠 laptop call: the laptop sound is the caller
+    else if (pressed) { who = 'me'; sure = true; }
     else if (/\b(make|model)\b.*\b(vehicle|car)\b|colonial towing|how (can|may) i help you|confirm (your|the) (correct )?(pickup |exact )?location|\bi (just |have )?(check|checked) with the driver|are you there,? (sir|ma'?am)|thank you for holding|^(you'?re|your|are|you are) welcome\b|^yes,? (how|colonial)|how may (i )?help/i.test(text)) { who = 'me'; sure = true; } // only the dispatcher says these
     void told; void voice;
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
@@ -4549,11 +4552,15 @@ function trHelp(box, r) {
           <div id="trLive" style="margin-top:.4rem;min-height:1.2em"></div>
         </div>
         <div class="tr-f-mid tr-log">${logHtml || `<p class="small muted" style="text-align:center;margin-top:1.5rem">The conversation will appear here.<br>Hold the button below whenever <b>you</b> talk.</p>`}</div>
-        <div class="tr-f-bot">${typeRow}${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">Holding = you (dispatcher) · not holding = ${esc(name)} · tap a line above to fix who said it</div></div>
+        <div class="tr-f-bot">${typeRow}${H.whisper && H.laptop && !TR_MOBILE ? `<div class="small muted" style="text-align:center;margin-top:.35rem">🧠 Laptop sound = ${esc(name)} · your mic = you · no button needed · tap a line above to fix who said it</div>` : `${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">Holding = you (dispatcher) · not holding = ${esc(name)} · tap a line above to fix who said it</div>`}</div>
       </div></div>`;
     } else {
       box.innerHTML = `<div class="card">
       <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Last call: ' + TR_PARTY[H.party] : ''}</span></div>
+      ${TR_MOBILE ? '' : `<label class="small inline-check" style="margin-top:.5rem;display:flex;gap:.4rem;align-items:flex-start"><input type="checkbox" id="trWh" ${H.whisper ? 'checked' : ''}> <span>🧠 <b>Better hearing</b> – free Whisper (like ChatGPT voice), runs on this laptop.</span></label>
+      <div class="small" style="margin:.2rem 0 0 1.6rem" id="trWdl">${(() => { try { return localStorage.getItem('trWhisperReady') === '1'; } catch { return false; } })() ? '✅ Downloaded on this laptop' : '<button type="button" class="sm secondary" id="trWdlBtn">⬇️ Download better hearing (about 80 MB, one time)</button>'}</div>
+      ${H.whisper ? `<div class="small" style="margin:.2rem 0 0 1.6rem"><label class="inline-check"><input type="radio" name="trWhere" value="phone" ${H.laptop ? '' : 'checked'}> 📱 Phone on speaker next to the laptop (hold 🧑 when you talk)</label><br>
+        <label class="inline-check"><input type="radio" name="trWhere" value="laptop" ${H.laptop ? 'checked' : ''}> 💻 Vonage / WhatsApp on this laptop – Chrome asks what to share: <b>Entire screen</b> + tick <b>Share system audio</b> (no button needed)</label></div>` : ''}`}
       <div class="row" style="gap:.5rem;margin-top:.5rem"><button id="trLis">▶ Start listening</button>
         ${H.log.length ? `<button class="secondary" id="trSave">✏️ Fix & save call</button><button class="ghost" id="trClear">New call</button>` : ''}</div>
       ${H.log.length ? `<div class="small muted" style="margin-top:.3rem">📝 Saved to Dialogues and Practice${H.savedId ? ' ✓' : ' when you press Stop'}.</div>` : `<p class="small muted" style="margin:.4rem 0 0">Call on <b>speaker</b> → <b>Start listening</b> → choose who is calling. A full-screen focus view opens: hint on top, conversation in the middle, the 🧑 button at the bottom (hold it whenever <b>you</b> talk).</p>`}
@@ -4582,13 +4589,49 @@ function trHelp(box, r) {
       const meNow = H.meHold;
       lv.innerHTML = `<div class="tr-livetext ${meNow ? 'me' : ''}">${meNow ? '🧑 You' : '🎙'} ${trNums(esc(fixed))}<span class="tr-dot">…</span></div>${meNow ? '' : hint}`;
     };
-    const begin = () => {
+    const begin = async () => {
       TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
+      H.diag = null; if (H.whisper && !TR_MOBILE) return beginWhisper();
       TR_STOPFN = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
       paint();
     };
+    /** 🧠 Whisper: sentences cut by pauses, written on this laptop. Laptop call: laptop sound = caller, mic = you (written separately). */
+    const beginWhisper = async () => {
+      const ctx = TR_WCTX && TR_WCTX.state !== 'closed' ? TR_WCTX : new AudioContext({ sampleRate: 16000 }); TR_WCTX = null; try { await ctx.resume(); } catch { /* */ }
+      const note = (h) => { const lv = box.querySelector('#trLive'); if (lv) lv.innerHTML = h; };
+      const W = trWhisper((pct, mb) => note(`<div class="notice small">🧠 Getting the better hearing ready (first time only): <b>${pct}%</b> of ${mb} MB…</div>`));
+      const streams = [], cutters = []; let stopped = false, lastSys = { t: '', at: 0 };
+      H.diag = [`whisper · ${H.laptop ? 'laptop call' : 'phone on speaker'} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''}`];
+      const dg = (x) => { H.diag.push(new Date().toISOString().slice(11, 19) + ' ' + x); if (H.diag.length > 200) H.diag.shift(); };
+      const stopAll = () => { stopped = true; cutters.forEach((c) => c.stop()); streams.forEach((st) => st.getTracks().forEach((t) => t.stop())); ctx.close().catch(() => {}); };
+      try {
+        const mic = await navigator.mediaDevices.getUserMedia({ audio: H.laptop ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+        streams.push(mic);
+        let sys = null;
+        if (H.laptop) {
+          const d = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false }, systemAudio: 'include', windowAudio: 'system', selfBrowserSurface: 'exclude' });
+          streams.push(d); if (!d.getAudioTracks()[0]) { stopAll(); toast('No sound was shared. Choose “Entire screen” and tick “Share system audio”.', true); return paint(); }
+          sys = new MediaStream([d.getAudioTracks()[0]]); d.getAudioTracks()[0].addEventListener('ended', () => { if (TR_STOPFN) { trStop(); paint(); } });
+        }
+        let pending = 0; const chain = { p: Promise.resolve() };
+        const seg = (who) => (audio, sp) => {
+          const held = who === 'mic' && (H.laptop || !!H_HOLD()), src = H.laptop ? who : null; pending++; note('<div class="small muted">✍️ writing…</div>');
+          chain.p = chain.p.then(() => W.ready).then(() => W.run(audio)).then((raw) => {
+            pending--; if (stopped) return; const t = trNoHindi(trWClean(raw, sp.secs)); dg(`${who} ${sp.secs.toFixed(1)}s peak ${sp.peak.toFixed(3)} → "${raw}"`);
+            if (!pending) note(''); if (!t) return;
+            if (who === 'sys') lastSys = { t, at: Date.now() }; else if (H.laptop && lastSys.t && Date.now() - lastSys.at < 8000 && trSim(t, lastSys.t) >= 0.6) return; // the mic heard the caller from the speakers
+            handle(t, null, { from: sp.from, to: sp.to, held, src });
+          }).catch((e) => { pending--; dg('error ' + e.message); toast('Better hearing problem: ' + e.message, true); });
+        };
+        cutters.push(trCutter(ctx, mic, seg('mic'), { onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
+        if (sys) cutters.push(trCutter(ctx, sys, seg('sys'), { min: 0.008, onStart: () => note('<div class="small muted">🎙 …</div>') }));
+        TR_STOPFN = stopAll; paint();
+        W.ready.then(() => { try { localStorage.setItem('trWhisperReady', '1'); } catch { /* */ } if (!stopped) note(''); }, (e) => { dg('load error ' + e.message); toast('Could not load the better hearing (' + e.message + ') – untick it to use the normal listening', true); });
+      } catch (e) { stopAll(); toast(e?.name === 'NotAllowedError' ? 'Sharing or the microphone was not allowed' : 'Could not start: ' + (e?.message || e), true); paint(); }
+    };
     btn.onclick = () => {
       if (TR_STOPFN) { trStop(); paint(); return; }
+      if (H.whisper && !TR_MOBILE && !TR_WCTX) { try { TR_WCTX = new AudioContext({ sampleRate: 16000 }); } catch { /* */ } } // on the press itself, so Chrome lets it run
       if (H.party && H.log.length) return begin(); // same call, listening again
       openModal(`<h2>📞 Who is this call from?</h2><div class="tr-who">${Object.entries(TR_PARTY).map(([k, l]) => `<button type="button" class="tr-who-btn" data-who="${k}">${l}</button>`).join('')}</div>
         <button type="button" class="ghost" id="cx" style="margin-top:.6rem">Cancel</button>`, (m) => {
@@ -4596,6 +4639,12 @@ function trHelp(box, r) {
         m.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { closeModal(); H.log = []; H.addrStep = null; H.savedId = null; H.savedLen = 0; H.party = b.dataset.who; H.fixed = true; begin(); });
       });
     };
+    const dl = box.querySelector('#trWdlBtn'); if (dl) dl.onclick = () => { const out = box.querySelector('#trWdl'); dl.disabled = true; dl.textContent = '⬇️ Starting…';
+      const W = trWhisper((pct, mb) => { const o = document.getElementById('trWdl'); if (o) o.innerHTML = `⬇️ Downloading: <b>${pct}%</b> of ${mb} MB – keep this page open`; });
+      W.ready.then(() => { try { localStorage.setItem('trWhisperReady', '1'); } catch { /* */ } const o = document.getElementById('trWdl'); if (o) o.innerHTML = '✅ Downloaded on this laptop – ready'; toast('Better hearing is ready'); },
+        (e) => { const o = document.getElementById('trWdl') || out; if (o) o.innerHTML = `❌ Download failed (${esc(e.message)}) – check the internet and try again <button type="button" class="sm secondary" onclick="location.reload()">Retry</button>`; }); };
+    const wh = box.querySelector('#trWh'); if (wh) wh.onchange = () => { H.whisper = wh.checked; try { localStorage.setItem('trWhisper', wh.checked ? '1' : ''); } catch { /* */ } paint(); };
+    box.querySelectorAll('[name="trWhere"]').forEach((el) => el.onchange = () => { H.laptop = el.value === 'laptop' && el.checked; try { localStorage.setItem('trLaptop2', H.laptop ? '1' : ''); } catch { /* */ } });
     const me = box.querySelector('#trMe');
     if (me) {
       const setLabel = () => { me.classList.toggle('on', !!H.meHold); me.textContent = H.meHold ? '🧑 Dispatcher speaking… (let go when done)' : '🧑 HOLD while YOU speak'; };
@@ -4663,6 +4712,57 @@ function trByVoice(m) {
 const TR_HI = new Set('mein mujhe mujhko aap aapka aapki aapko aapke hai hain hamen hamein humein hum hamara bhai kaisa kaise kaisi kya kyun kyon nahi nahin theek thik dobara yah yeh woh wo karo karna karein raha rahi rahe hoga hogi tha thi awaaz awaz vivah raees rakhna yaad yad kannada chalisa hanuman kisi ji acha accha achha haan bolo abhi phir lekin aur mera meri mere tera teri apna apni wala wali kuch bahut zara jaldi gaadi gari kahan kidhar idhar udhar jana jao aao chalo'.split(' '));
 const trHiCount = (t) => String(t).toLowerCase().split(/[^a-z']+/).filter((w) => TR_HI.has(w)).length;
 const trNoHindi = (t) => String(t).split(/\s+/).filter((w) => !TR_HI.has(w.toLowerCase().replace(/[^a-z']/g, ''))).join(' ').replace(/\s+/g, ' ').trim();
+/* ===== 🧠 Better hearing: free Whisper speech-to-text running inside Chrome on this laptop (like ChatGPT / Claude voice) ===== */
+const TR_W_MODEL = 'Xenova/whisper-base.en';
+const TR_W_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/dist/transformers.min.js';
+let TR_W = null; // { worker, ready: Promise, jobs: Map }
+function trWhisper(onProgress) {
+  if (TR_W) { TR_W.onProgress = onProgress; return TR_W; }
+  const src = `let asr = null;
+self.onmessage = async (e) => { const m = e.data;
+  try {
+    if (m.type === 'load') {
+      const T = await import(m.lib); T.env.allowLocalModels = false;
+      asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback: (p) => { if (p.status === 'progress') self.postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total }); } });
+      self.postMessage({ type: 'ready' });
+    } else if (m.type === 'run') { const out = await asr(m.audio); self.postMessage({ type: 'text', id: m.id, text: String(out && out.text || '').trim() }); }
+  } catch (err) { self.postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }); }
+};`;
+  const W = { jobs: new Map(), files: {}, onProgress };
+  if (window.__trWhisperStub) { W.ready = Promise.resolve(); W.run = (audio) => Promise.resolve(window.__trWhisperStub(audio)); return (TR_W = W); } // tests
+  W.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
+  let id = 0;
+  W.ready = new Promise((ok, no) => {
+    W.worker.onmessage = (e) => { const m = e.data;
+      if (m.type === 'progress') { W.files[m.file] = [m.loaded || 0, m.total || 0]; const v = Object.values(W.files), a = v.reduce((x, y) => x + y[0], 0), b = v.reduce((x, y) => x + y[1], 0); W.onProgress?.(b ? Math.round((a / b) * 100) : 0, Math.round(b / 1048576)); }
+      else if (m.type === 'ready') ok();
+      else if (m.type === 'text') { W.jobs.get(m.id)?.[0](m.text); W.jobs.delete(m.id); }
+      else if (m.type === 'error') { if (m.id != null && W.jobs.has(m.id)) { W.jobs.get(m.id)[1](new Error(m.message)); W.jobs.delete(m.id); } else { no(new Error(m.message)); TR_W = null; } } };
+  });
+  W.worker.postMessage({ type: 'load', lib: TR_W_LIB, model: TR_W_MODEL });
+  W.run = (audio) => new Promise((ok, no) => { const k = ++id; W.jobs.set(k, [ok, no]); W.worker.postMessage({ type: 'run', id: k, audio }, [audio.buffer]); });
+  return (TR_W = W);
+}
+/** Whisper makes things up on noise ("Thank you.", "you", "[BLANK_AUDIO]") – drop those */
+const trWClean = (t, secs) => { t = String(t || '').replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!/[a-z0-9]/i.test(t)) return ''; if (secs < 1.5 && /^(you|thank you|thanks|bye|okay|so|um|uh)[.!?]*$/i.test(t)) return ''; if (/thanks for watching|subscribe/i.test(t)) return ''; return t; };
+/** Cut a sound stream into sentences by pauses; each sentence (16 kHz) goes to onSeg */
+function trCutter(ctx, stream, onSeg, opt = {}) {
+  const sil = opt.silMs || 850, maxMs = 14000, minMs = 450, rate = ctx.sampleRate;
+  const src = ctx.createMediaStreamSource(stream), pr = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(pr); pr.connect(mute); mute.connect(ctx.destination);
+  let floor = 0.004, on = false, buf = [], pre = [], quiet = 0, len = 0, start = 0, peak = 0; const S = { level: 0, speaking: false };
+  const finish = () => { const n = len, parts = buf; on = false; S.speaking = false; buf = []; len = 0; quiet = 0;
+    if ((n / rate) * 1000 < minMs) return; const a = new Float32Array(n); let o = 0; for (const p of parts) { a.set(p, o); o += p.length; }
+    onSeg(a, { from: start, to: Date.now(), secs: n / rate, peak }); peak = 0; };
+  pr.onaudioprocess = (e) => { const x = new Float32Array(e.inputBuffer.getChannelData(0)); let q = 0; for (let i = 0; i < x.length; i++) q += x[i] * x[i]; const r = Math.sqrt(q / x.length); S.level = r;
+    const thr = Math.max(opt.min || 0.012, floor * 3);
+    if (r > thr) { if (!on) { on = true; S.speaking = true; buf = pre.slice(); len = buf.reduce((a, b) => a + b.length, 0); start = Date.now() - 300; opt.onStart?.(); } quiet = 0; peak = Math.max(peak, r); }
+    else { if (!on) floor = floor * 0.97 + r * 0.03; else quiet += (x.length / rate) * 1000; }
+    if (on) { buf.push(x); len += x.length; if (quiet >= sil || (len / rate) * 1000 >= maxMs) finish(); } else { pre.push(x); if (pre.length > 2) pre.shift(); } };
+  S.stop = () => { try { if (on) finish(); pr.disconnect(); src.disconnect(); } catch { /* */ } };
+  return S;
+}
 function trListenConf(onText, onEnd) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
   let stopped = false, cur = '', conf = null, timer = null, lastSent = '', lastAt = 0, rec = null, began = 0, heldNow = false, skip = '';
