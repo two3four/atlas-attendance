@@ -874,6 +874,30 @@ function migrate(state) {
   if (!state.markupsUnlock175) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 150, bonusFrom: 150, unlock: 175, goal: 700 }; state.markupsUnlock175 = true; }
   // January 2027 hour targets (from Monday 4 Jan): Rosor 150 h (Zubair), Samih 172 h and Baba Gutter 68 h (Raheel); the profit plan uses the same
   if (!state.hourTargets2027) { for (const [id, h] of [['rosor', 150], ['samih', 172], ['baba-gutter', 68]]) { const pr = state.projects.find((x) => x.id === id); if (pr) pr.hourTarget = { from: '2027-01', target: h }; const g = state.profitGoal; if (g?.targets?.[id]) g.targets[id].qty = h; } state.hourTargets2027 = true; }
+  // GOA: the driver can't find the vehicle and the customer doesn't pick up → check with the insurance → GOA (gone on arrival)
+  if (state.trainer && !state.trainerGoa) {
+    const mk = (party, title, situation, lines) => state.trainer.dialogues.push({ id: crypto.randomBytes(6).toString('hex'), party, title, situation, by: 'Starter', at: Date.now(), reviewed: true, lines });
+    mk('driver', "Driver can't find the vehicle – customer not picking up (GOA)", 'The driver is at the pickup location, there is no vehicle and the customer does not answer.', [
+      { who: 'them', text: "I'm at the pickup location, but I can't find the vehicle." },
+      { who: 'me', text: 'Okay, did you try to call the customer?' },
+      { who: 'them', text: "Yes, I called the customer a few times, but they're not picking up." },
+      { who: 'me', text: 'Alright, please wait there for a few minutes. Let me check with the insurance and try the customer again.' },
+      { who: 'them', text: "Okay, I'll wait." },
+      { who: 'me', text: "Thank you, I'll call you right back." },
+      { who: 'them', text: 'Any update?' },
+      { who: 'me', text: "The customer is still not picking up. The insurance said we can GOA this ticket, so you're good to go." },
+      { who: 'them', text: 'Okay, thank you.' },
+      { who: 'me', text: 'Thank you, have a good day.' }]);
+    mk('insurance', 'Customer not picking up – GOA the ticket', 'We call the insurance: the driver is on scene, no vehicle, the customer does not answer.', [
+      { who: 'me', text: "Hi, this is Colonial Towing. Our driver is at the pickup location, but he can't find the vehicle and the customer is not picking up. Can you please try to reach the customer?" },
+      { who: 'them', text: 'Sure, please hold on, let me try the customer.' },
+      { who: 'me', text: 'Sure, thank you.' },
+      { who: 'them', text: "I tried to call the customer, but they're not picking up." },
+      { who: 'me', text: "Alright, then we will GOA this ticket, gone on arrival. Is that okay?" },
+      { who: 'them', text: "Yes, that's fine. Go ahead and GOA the ticket." },
+      { who: 'me', text: "Thank you, I'll mark the ticket as GOA. Have a good day." }]);
+    state.trainerGoa = true;
+  }
   // always Pakistan time
   if (state.settings) state.settings.timezone = 'Asia/Karachi';
   // punch in only at the office (500 ft around it); Gull can punch in from anywhere
