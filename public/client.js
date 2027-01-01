@@ -3824,6 +3824,7 @@ async function trainerView(v) {
   return trPractice(box, r);
 }
 const TR_SPACE = {}; let TR_WCTX = null; const TR_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent);
+const TR_BOT = { talking: false, until: 0 }; const trBotBusy = () => TR_BOT.talking || Date.now() < TR_BOT.until;
 let TR_STOPFN = null, TR_ONSTOP = null, TR_CUT = () => {}; const H_HOLD = () => !!S.trH?.meHold;
 const trUnfocus = () => document.body.classList.remove('tr-focus-on'); const trStop = () => { trUnfocus(); if (TR_STOPFN) { const f = TR_STOPFN; TR_STOPFN = null; f(); const g = TR_ONSTOP; TR_ONSTOP = null; g?.(); } try { speechSynthesis.cancel(); } catch { /* */ } };
 /* ----- 🧑‍🏫 Coach: common dispatcher English mistakes (free, rule-based) ----- */
@@ -4471,7 +4472,7 @@ function trHelp(box, r) {
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
-  if (H.whisper === undefined) { try { H.whisper = localStorage.getItem('trWhisper') === '1'; H.laptop = localStorage.getItem('trLaptop2') === '1'; } catch { H.whisper = false; H.laptop = false; } }
+  if (H.whisper === undefined) { try { const w = localStorage.getItem('trWhisper'), l = localStorage.getItem('trLaptop2'); H.whisper = w == null ? !TR_MOBILE : w === '1'; H.laptop = l == null ? !TR_MOBILE : l === '1'; H.bot = localStorage.getItem('trBot') === '1'; } catch { H.whisper = false; H.laptop = false; H.bot = false; } }
   /* Understanding from a few words: rare words ("number", "keys", "hurry", "online") count a lot, common ones ("driver") little;
      words we have never seen in any dialogue are treated as mishearing and ignored. */
   const kk = (t) => [...new Set(trWords(trFix(t)).filter((w) => !TR_STOP.has(w) && w.length > 1).map(trSound))];
@@ -4515,6 +4516,7 @@ function trHelp(box, r) {
   const best = (text, list) => list.map((p) => ({ ...p, s: score(text, p) })).sort((a, b) => b.s - a.s);
   /** one heard sentence → who said it + what to say */
   const handle = (text, conf, span) => {
+    if (H.bot && trBotBusy() && !span?.held && !H_HOLD()) return; // the bot is talking: that is its own voice
     text = trFix(text);
     const snd = span ? TR_VOICE.measure(span.from, span.to) : null;
     if (trWords(text).length < 2 && !/^\d/.test(text) && !(H.addrStep === 'confirm' && /^(yes|yeah|yep|correct|right|no|nope)\W*$/i.test(text.trim()))) return; // a single word – wait for more
@@ -4628,7 +4630,38 @@ function trHelp(box, r) {
     if (who === 'them' && row.unclear && !row.reply && (trWords(text).length <= 5 || dangling)) { row.partial = true; delete row.unclear; } /* half a sentence – wait for the rest, keep the last good hint */
     H.log.push(row); if (H.log.length > 200) H.log.shift();
     paint();
+    if (H.bot && who === 'them' && !row.partial && TR_STOPFN) botAnswer(row);
   };
+  /* 🤖 Bot dispatcher: says the answer out loud (the caller hears it on the phone speaker / the call), and logs it as the dispatcher's line */
+  const botEta = (t) => (r.eta && r.eta !== '40 to 50 minutes' ? String(t || '').replace(/40 to 50 minutes/g, r.eta) : t);
+  const botSay = (lines) => {
+    if (!lines.length) return; try { speechSynthesis.cancel(); } catch { /* */ }
+    TR_BOT.talking = true; let i = 0;
+    const next = () => {
+      if (i >= lines.length || !TR_STOPFN) { TR_BOT.talking = false; TR_BOT.until = Date.now() + 1800; return; }
+      const t = lines[i++]; H.log.push({ who: 'me', text: t, bot: true, at: Date.now() }); paint();
+      trSpeak(t, 0.95, () => { TR_BOT.talking = false; }, () => setTimeout(next, i < lines.length ? 1800 : 0));
+    };
+    next();
+  };
+  const botAnswer = (row) => {
+    if (TR_BOT.talking) return;
+    const out = [];
+    if (row.unclear && !row.reply) out.push(TR_REPEAT[0]);
+    else if (row.hold && /\?\s*$/.test(row.hold)) out.push(row.hold); // a question first (make and model?) – wait for their answer
+    else { if (row.hold) out.push(row.hold); if (row.reply && row.reply !== row.hold) out.push(botEta(row.reply)); }
+    botSay(out.filter(Boolean));
+    // only "please hold on, let me check" → come back after a few seconds with the answer, like a dispatcher who checked the dashboard
+    clearTimeout(TR_BOT.back);
+    if (out.length && /hold on|let me check/i.test(out[out.length - 1]) && H.party !== 'driver') {
+      const n = H.log.length;
+      TR_BOT.back = setTimeout(() => { if (!TR_STOPFN || !H.bot || H.log.slice(n).some((x) => x.who === 'them' || (x.who === 'me' && !x.bot))) return;
+        const m = row.match, safe = m?.later && m.s >= 0.85 && /\b(minutes?|on the way|coming|close)\b/i.test(m.later) && !/cancel|hold on|let me check|refund|new tow/i.test(m.later); // only a close match about the driver coming
+        const later = safe ? botEta(m.later) : `I just checked with the driver, he is on the way and will be there in ${r.eta || '40 to 50 minutes'}.`;
+        botSay([/thank you for holding/i.test(later) ? later : 'Thank you for holding. ' + later]); }, 7000);
+    }
+  };
+  H.botGreet = () => { if (H.bot && r.greeting && H.party && H.party !== 'driver' && !H.log.length) botSay([r.greeting]); };
   const paint = () => {
     const last = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack);
     let hintRow = [...H.log].reverse().find((x) => x.who === 'them' && !x.ack && (x.reply || x.unclear)); // the last thing we know how to answer
@@ -4681,6 +4714,7 @@ function trHelp(box, r) {
         ${trWReady() ? '✅ Downloaded on this laptop' : `<button type="button" class="sm secondary" id="trWdlBtn">⬇️ Download better hearing (about ${TR_W_MODELS[trWModel()][1]} MB, one time)</button>`}</div>
       ${H.whisper ? `<div class="small" style="margin:.2rem 0 0 1.6rem"><label class="inline-check"><input type="radio" name="trWhere" value="phone" ${H.laptop ? '' : 'checked'}> 📱 Phone on speaker next to the laptop (hold 🧑 when you talk)</label><br>
         <label class="inline-check"><input type="radio" name="trWhere" value="laptop" ${H.laptop ? 'checked' : ''}> 💻 Vonage / WhatsApp on this laptop – Chrome asks what to share: <b>Entire screen</b> + tick <b>Share system audio</b> (hold 🧑 when you talk)</label></div>` : ''}`}
+      <label class="small inline-check" style="margin-top:.5rem;display:flex;gap:.4rem;align-items:flex-start"><input type="checkbox" id="trBotOn" ${H.bot ? 'checked' : ''}> <span>🤖 <b>Bot dispatcher</b> – the bot says the answers out loud by itself (for practice: you play the driver / customer / insurance; or a call on the phone speaker)</span></label>
       <div class="row" style="gap:.5rem;margin-top:.5rem"><button id="trLis">▶ Start listening</button>
         ${H.log.length ? `<button class="secondary" id="trSave">✏️ Fix & save call</button><button class="ghost" id="trClear">New call</button>` : ''}</div>
       ${H.log.length ? `<div class="small muted" style="margin-top:.3rem">📝 Saved to Dialogues and Practice${H.savedId ? ' ✓' : ' when you press Stop'}.</div>` : `<p class="small muted" style="margin:.4rem 0 0">Call on <b>speaker</b> → <b>Start listening</b> → choose who is calling. A full-screen focus view opens: hint on top, conversation in the middle, the 🧑 button at the bottom (hold it whenever <b>you</b> talk).</p>`}
@@ -4711,7 +4745,7 @@ function trHelp(box, r) {
     };
     const begin = async () => {
       TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
-      H.diag = null; if (H.whisper && !TR_MOBILE) return beginWhisper();
+      H.diag = null; setTimeout(() => H.botGreet?.(), 600); if (H.whisper && !TR_MOBILE) return beginWhisper();
       TR_STOPFN = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
       paint();
     };
@@ -4759,8 +4793,8 @@ function trHelp(box, r) {
             handle(t, null, { from: sp.from, to: sp.to, held, src });
           }).catch((e) => { pending--; dg('error ' + e.message); if (e.message !== 'switched') toast('Better hearing problem: ' + e.message, true); });
         };
-        cutters.push(trCutter(ctx, mic, seg('mic'), { gate: H.laptop ? () => !H_HOLD() : null, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
-        if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { min: 0.008, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
+        cutters.push(trCutter(ctx, mic, seg('mic'), { gate: H.laptop ? () => !H_HOLD() || (H.bot && trBotBusy() && !H_HOLD()) : () => H.bot && trBotBusy() && !H_HOLD(), silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
+        if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { gate: () => H.bot && trBotBusy(), min: 0.008, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
         TR_STOPFN = stopAll; paint();
         const bars = (v) => { const n = Math.min(8, Math.round(Math.sqrt(v / 0.25) * 8)); return '▮'.repeat(n) + '<span style="opacity:.25">' + '▮'.repeat(8 - n) + '</span>'; };
         meterT = setInterval(() => { // live: is sound coming in, and how many lines are waiting to be written
@@ -4770,7 +4804,7 @@ function trHelp(box, r) {
           mt.innerHTML = `${c1 ? `🔊 Laptop sound ${bars(c1.level)}${c1.speaking ? ' 🗣' : ''} · ` : ''}🎙 Mic ${c0.gated ? '⏸ off – hold 🧑 to talk' : bars(c0.level) + (c0.speaking ? ' 🗣' : '')} · ${W.loadMs == null ? '⏳ loading' : pending ? `✍️ ${pending} waiting` : '✅ ready'} · ${{ best: '🎯 Best', fast: '⚡ Fast', quick: '🚀 Quickest' }[W.model]}${W.device === 'webgpu' ? ' (graphics)' : W.device ? ' (processor)' : ''}${W.lastMs ? ` · ${(W.lastMs / 1000).toFixed(1)}s a line` : ''}`;
         }, 300);
         W.ready.then(() => { trWSetReady(); dg(`ready · ${W.device || '?'} · test ${W.warmMs} ms${W.note ? ' · ' + W.note : ''}`); if (!stopped) note('');
-          if (W.model === 'best' && W.device !== 'webgpu' && W.warmMs > 6000) { try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow on the test – switching to Fast'); toast('🧠 Best hearing is too slow on this laptop – using Fast', true); W = trWhisper(prog); W.ready.then(() => dg(`ready · ${W.device} · test ${W.warmMs} ms (fast)`), () => {}); } }, (e) => { dg('load error ' + e.message); toast('Could not load the better hearing (' + e.message + ') – untick it to use the normal listening', true); });
+          if (W.model === 'best' && W.device !== 'webgpu' && W.warmMs > 6000) { try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow on the test – switching to Fast'); toast('🧠 Best hearing is too slow on this laptop – using Fast', true); W = trWhisper(prog); W.ready.then(() => dg(`ready · ${W.device} · test ${W.warmMs} ms (fast)`), () => {}); } }, (e) => { dg('load error ' + e.message); if (stopped) return; toast('Better hearing could not load – using the normal listening for this call', true); trStop(); H.whisper = false; paint(); setTimeout(() => begin(), 300); });
       } catch (e) { stopAll(); toast(e?.name === 'NotAllowedError' ? 'Sharing or the microphone was not allowed' : 'Could not start: ' + (e?.message || e), true); paint(); }
     };
     btn.onclick = () => {
@@ -4788,6 +4822,7 @@ function trHelp(box, r) {
       W.ready.then(() => { trWSetReady(); const o = document.getElementById('trWdl'); if (o) o.innerHTML = '✅ Downloaded on this laptop – ready'; toast('Better hearing is ready'); },
         (e) => { const o = document.getElementById('trWdl') || out; if (o) o.innerHTML = `❌ Download failed (${esc(e.message)}) – check the internet and try again <button type="button" class="sm secondary" onclick="location.reload()">Retry</button>`;
           api('/api/trainer/diag', { method: 'POST', body: { diag: [`whisper download failed · ${trWModel()} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''} · online ${navigator.onLine}`, String(e.message).slice(0, 280), String(W.note || '').slice(0, 280)] } }).catch(() => {}); }); };
+    const bo = box.querySelector('#trBotOn'); if (bo) bo.onchange = () => { H.bot = bo.checked; try { localStorage.setItem('trBot', bo.checked ? '1' : ''); } catch { /* */ } if (!H.bot) { try { speechSynthesis.cancel(); } catch { /* */ } TR_BOT.talking = false; } };
     const wh = box.querySelector('#trWh'); if (wh) wh.onchange = () => { H.whisper = wh.checked; try { localStorage.setItem('trWhisper', wh.checked ? '1' : ''); } catch { /* */ } paint(); };
     box.querySelectorAll('[name="trWhere"]').forEach((el) => el.onchange = () => { H.laptop = el.value === 'laptop' && el.checked; try { localStorage.setItem('trLaptop2', H.laptop ? '1' : ''); } catch { /* */ } });
     const me = box.querySelector('#trMe');
