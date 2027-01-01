@@ -4368,10 +4368,11 @@ function trHelp(box, r) {
       if (x.who === 'them' && (!next || next.who !== 'me') && x.reply && !said.has(x.reply) && !/^thank you\.? please hold on/i.test(x.reply)) add(x.reply); // the dispatcher's own reply wasn't heard – keep our best answer
     });
     while (lines.length && TR_REPEAT.some((t) => lines[lines.length - 1].text === t)) lines.pop();
-    if (lines.length < 2 || !lines.some((l) => l.who === 'them') || H.savedLen === lines.length) return; // nothing useful to keep
+    if (lines.length < 2 || !lines.some((l) => l.who === 'them') || H.savedLen === lines.length) { if (H.diag?.length > 1 && !H.diagSent) { H.diagSent = true; api('/api/trainer/diag', { method: 'POST', body: { diag: [...H.diag, ...H.log.map((x) => 'heard ' + x.who + (x.unclear ? ' (unclear)' : '') + ': ' + x.text)].slice(-200) } }).catch(() => {}); } return; } // nothing useful to keep – still keep the listening trail
     const when = new Date(now()).toLocaleString('en-GB', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
     const party = H.party || 'driver';
-    const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true };
+    const body = { title: `📞 Call ${when} – ${TR_PARTY[party].replace(/^\S+\s/, '')}`, party, situation: 'Saved from a live call – check the words and fix the answers.', lines, fromCall: true,
+      diag: [...(H.diag || []), ...H.log.map((x) => 'heard ' + x.who + (x.unclear ? ' (unclear)' : '') + ': ' + x.text)].slice(-200) };
     const mine0 = H.log.filter((x) => x.who === 'me').map((x) => x.text); // what the dispatcher really said
     if (mine0.length) api('/api/trainer/said', { method: 'POST', body: { lines: mine0 } }).catch(() => {});
     try { const d = await api(H.savedId ? '/api/trainer/' + H.savedId : '/api/trainer', { method: H.savedId ? 'PUT' : 'POST', body }); H.savedId = d.id; H.savedLen = lines.length;
@@ -4569,7 +4570,7 @@ function trHelp(box, r) {
       lv.innerHTML = `<div class="tr-livetext ${meNow ? 'me' : ''}">${meNow ? '🧑 You' : '🎙'} ${trNums(esc(fixed))}<span class="tr-dot">…</span></div>${meNow ? '' : hint}`;
     };
     const begin = async () => {
-      TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
+      TR_ONSTOP = () => autoSave(); H.diagSent = false; // stopping (or leaving the page) saves the written call
       if (H.laptop) { // 💻 the call is in a dialer app on this laptop: laptop sound + mic in one listener; sound levels tell who is talking
         const snd = await trLaptopSound(); if (!snd) return paint();
         let heardSys = 0, lastMeter = 0;
@@ -4582,14 +4583,19 @@ function trHelp(box, r) {
           const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; }
           if (t) handle(t, conf, { ...span, src: who === 'me' ? 'mic' : 'sys', held: who === 'me' }); };
         const ended = () => { if (TR_STOPFN) { trStop(); paint(); } };
-        let warned = 0; const lis = trListenConf(got, ended, { track: snd.track, src: 'mix', onIssue: (err) => { if (Date.now() - warned > 20000) { warned = Date.now(); toast('Speech listening problem: ' + err + ' – check the internet, or press Stop and Start again', true); } } });
+        H.diag = [`laptop mode · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''} · source ${(() => { try { return localStorage.getItem('trSysDev') ? 'sound input' : 'screen share'; } catch { return '?'; } })()}`];
+        let peak = 0; const lv0 = snd.hooks.onLevel; snd.hooks.onLevel = (sv, mv) => { peak = Math.max(peak, sv); lv0?.(sv, mv); };
+        const diag = (x) => { H.diag.push(new Date().toISOString().slice(11, 19) + ' ' + x + ' · caller peak ' + peak.toFixed(3)); peak = 0; if (H.diag.length > 200) H.diag.shift(); };
+        let warned = 0; const lis = trListenConf(got, ended, { diag, track: snd.track, src: 'mix', onIssue: (err) => { if (Date.now() - warned > 20000) { warned = Date.now(); toast('Speech listening problem: ' + err + ' – check the internet, or press Stop and Start again', true); } } });
         snd.hooks.onSwitch = () => lis?.cut?.(); // caller ↔ dispatcher: close the line at once
         snd.sysTrack.addEventListener('ended', ended); // "Stop sharing" ends the call listening too
         TR_STOPFN = () => { lis?.(); snd.stop(); };
         return paint();
       }
       const raw = await trRawMic();
-      const stopL = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; raw?.stop(); paint(); } }, raw ? { track: raw.track, cont: true, plainOk: true } : {});
+      H.diag = [`phone mode · ${raw ? 'raw laptop mic' : 'normal mic'} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''}`];
+      const diag = (x) => { H.diag.push(new Date().toISOString().slice(11, 19) + ' ' + x); if (H.diag.length > 200) H.diag.shift(); };
+      const stopL = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; raw?.stop(); paint(); } }, raw ? { diag, track: raw.track, cont: true, plainOk: true } : { diag });
       TR_STOPFN = stopL ? () => { stopL(); raw?.stop(); } : null;
       paint();
     };
@@ -4688,7 +4694,9 @@ function trListenConf(onText, onEnd, opts = {}) {
   const start = () => {
     if (stopped) return;
     const r = new TR_REC(); rec = r; r.lang = 'en-US'; r.interimResults = true; r.continuous = sys; r.maxAlternatives = clean ? 1 : 4; from = 0; finals = 0;
+    opts.diag?.('start' + (opts.track ? ' track ' + opts.track.readyState : ' mic'));
     r.onresult = (e) => {
+      if (opts.diag) { const last = e.results[e.results.length - 1]; if (last?.isFinal) opts.diag(`final "${last[0].transcript}" conf ${(last[0].confidence || 0).toFixed(2)}`); }
       let t = '';
       if (sys) { finals = 0; for (let i = 0; i < e.results.length; i++) if (e.results[i].isFinal) finals = i + 1; }
       for (let i = sys ? from : 0; i < e.results.length; i++) {
@@ -4705,10 +4713,10 @@ function trListenConf(onText, onEnd, opts = {}) {
       cur = t; onText(t, false, conf, { src });
       clearTimeout(timer); timer = setTimeout(flush, clean ? 1300 : opts.cont ? 1000 : 700); // a short pause = end of the sentence (callers pause inside sentences – wait longer)
     };
-    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); }
+    r.onerror = (e) => { opts.diag?.('error ' + e.error + (e.message ? ' ' + e.message : '')); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); }
       else if (opts.track && e.error !== 'no-speech' && e.error !== 'aborted') opts.onIssue?.(e.error); };
     // restart at once – no gap. Chrome closes the sound line it was given when a session ends, so each session gets a fresh copy
-    r.onend = () => { flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) setTimeout(start, 30); };
+    r.onend = () => { opts.diag?.('end'); flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) setTimeout(start, 30); };
     try { if (opts.track) r.start(opts.track.clone()); else r.start(); } catch (e) { if (opts.track && e.name === 'TypeError' && opts.plainOk) { opts.track = null; try { r.start(); } catch { /* */ } } else if (opts.track && e.name === 'TypeError') { stopped = true; toast('This Chrome can\'t listen to the laptop sound – update Chrome', true); onEnd?.(); } }
   };
   start(); if (!src) TR_VOICE.start();
@@ -4732,7 +4740,7 @@ async function trLaptopSound() {
   let micStream = null; try { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch { toast('Allow the microphone for this app', true); }
   const sysTrack = sysStream.getAudioTracks()[0];
   const ctx = TR_ACTX && TR_ACTX.state !== 'closed' ? TR_ACTX : new AudioContext(); TR_ACTX = null; try { await ctx.resume(); } catch { /* */ }
-  const out = ctx.createMediaStreamDestination();
+  const out = ctx.createMediaStreamDestination(); out.channelCount = 1; out.channelCountMode = 'explicit'; // one channel, as speech engines expect
   const meter = (stream, gain) => { const src = ctx.createMediaStreamSource(stream), g = ctx.createGain(), an = ctx.createAnalyser(); g.gain.value = gain; an.fftSize = 1024; src.connect(g); g.connect(an); g.connect(out); return an; };
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -30; comp.ratio.value = 6; // even out quiet callers
   const sysSrc = ctx.createMediaStreamSource(new MediaStream([sysTrack])), sg = ctx.createGain(), sAn = ctx.createAnalyser(); sg.gain.value = 2.5; sAn.fftSize = 1024;
