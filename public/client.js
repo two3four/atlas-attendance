@@ -4581,7 +4581,7 @@ function trHelp(box, r) {
           <div id="trLive" style="margin-top:.4rem;min-height:1.2em"></div>
         </div>
         <div class="tr-f-mid tr-log">${logHtml || `<p class="small muted" style="text-align:center;margin-top:1.5rem">The conversation will appear here.<br>Hold the button below whenever <b>you</b> talk.</p>`}</div>
-        <div class="tr-f-bot">${typeRow}${H.whisper && H.laptop && !TR_MOBILE ? `<div class="small muted" style="text-align:center;margin-top:.35rem">🧠 Laptop sound = ${esc(name)} · your mic = you · no button needed · tap a line above to fix who said it</div>` : `${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">Holding = you (dispatcher) · not holding = ${esc(name)} · tap a line above to fix who said it</div>`}</div>
+        <div class="tr-f-bot">${typeRow}${H.whisper && H.laptop && !TR_MOBILE ? `${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">🧠 Laptop sound = ${esc(name)} · your mic is ON only while you hold 🧑 · tap a line above to fix who said it</div>` : `${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">Holding = you (dispatcher) · not holding = ${esc(name)} · tap a line above to fix who said it</div>`}</div>
       </div></div>`;
     } else {
       box.innerHTML = `<div class="card">
@@ -4590,7 +4590,7 @@ function trHelp(box, r) {
       <div class="small" style="margin:.2rem 0 0 1.6rem" id="trWdl"><label class="inline-check"><input type="radio" name="trWm" value="best" ${trWModel() === 'best' ? 'checked' : ''}> 🎯 Best (about 250 MB, a little slower)</label> &nbsp; <label class="inline-check"><input type="radio" name="trWm" value="fast" ${trWModel() === 'fast' ? 'checked' : ''}> ⚡ Fast (about 80 MB)</label><br>
         ${trWReady() ? '✅ Downloaded on this laptop' : `<button type="button" class="sm secondary" id="trWdlBtn">⬇️ Download better hearing (about ${TR_W_MODELS[trWModel()][1]} MB, one time)</button>`}</div>
       ${H.whisper ? `<div class="small" style="margin:.2rem 0 0 1.6rem"><label class="inline-check"><input type="radio" name="trWhere" value="phone" ${H.laptop ? '' : 'checked'}> 📱 Phone on speaker next to the laptop (hold 🧑 when you talk)</label><br>
-        <label class="inline-check"><input type="radio" name="trWhere" value="laptop" ${H.laptop ? 'checked' : ''}> 💻 Vonage / WhatsApp on this laptop – Chrome asks what to share: <b>Entire screen</b> + tick <b>Share system audio</b> (no button needed)</label></div>` : ''}`}
+        <label class="inline-check"><input type="radio" name="trWhere" value="laptop" ${H.laptop ? 'checked' : ''}> 💻 Vonage / WhatsApp on this laptop – Chrome asks what to share: <b>Entire screen</b> + tick <b>Share system audio</b> (hold 🧑 when you talk)</label></div>` : ''}`}
       <div class="row" style="gap:.5rem;margin-top:.5rem"><button id="trLis">▶ Start listening</button>
         ${H.log.length ? `<button class="secondary" id="trSave">✏️ Fix & save call</button><button class="ghost" id="trClear">New call</button>` : ''}</div>
       ${H.log.length ? `<div class="small muted" style="margin-top:.3rem">📝 Saved to Dialogues and Practice${H.savedId ? ' ✓' : ' when you press Stop'}.</div>` : `<p class="small muted" style="margin:.4rem 0 0">Call on <b>speaker</b> → <b>Start listening</b> → choose who is calling. A full-screen focus view opens: hint on top, conversation in the middle, the 🧑 button at the bottom (hold it whenever <b>you</b> talk).</p>`}
@@ -4651,15 +4651,15 @@ function trHelp(box, r) {
         let pending = 0; const chain = { p: Promise.resolve() };
         let sysCut = null;
         const seg = (who) => (audio, sp) => {
-          if (who === 'mic' && sysCut) { // 🔇 the mic also hears Vonage through the speakers: drop mic sound that came while the laptop was playing the caller
+          if (who === 'mic' && sysCut && !H.laptop) { // 🔇 the mic also hears Vonage through the speakers: drop mic sound that came while the laptop was playing the caller
             const share = () => sysCut.activeShare(sp.from + 200, sp.to - 300);
             const sh = share(); if (sh >= 0.25) { dg(`mic ${sp.secs.toFixed(1)}s dropped – laptop sound was playing (${Math.round(sh * 100)}%)`); return; }
           }
           if (who === 'mic' && sp.peak < 0.03) { dg(`mic ${sp.secs.toFixed(1)}s dropped – too quiet (${sp.peak.toFixed(3)})`); return; }
           const held = who === 'mic' && (H.laptop || !!H_HOLD()), src = H.laptop ? who : null; pending++; note('<div class="small muted">✍️ writing…</div>');
-          chain.p = chain.p.then(() => W.ready).then(() => W.run(audio)).then((raw) => {
+          chain.p = chain.p.then(() => W.ready).then(() => W.run(audio, who)).then((raw) => {
             pending--; dg(`${who} ${sp.secs.toFixed(1)}s peak ${sp.peak.toFixed(3)} · ${W.lastMs} ms (${W.model}) → "${raw}"`);
-            if (W.model === 'best' && W.lastMs > 6000 && ++slowRuns >= 2) { // this laptop is too slow for Best: switch to Fast
+            if (W.model === 'best' && W.lastMs > 7000 && ++slowRuns >= 1) { // this laptop is too slow for Best: switch to Fast
               try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow – switching to Fast');
               toast('🧠 Best hearing is too slow on this laptop – switched to Fast', true); W = trWhisper(prog);
             }
@@ -4669,7 +4669,7 @@ function trHelp(box, r) {
             handle(t, null, { from: sp.from, to: sp.to, held, src });
           }).catch((e) => { pending--; dg('error ' + e.message); if (e.message !== 'switched') toast('Better hearing problem: ' + e.message, true); });
         };
-        cutters.push(trCutter(ctx, mic, seg('mic'), { silMs: 1100, maxMs: 20000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
+        cutters.push(trCutter(ctx, mic, seg('mic'), { gate: H.laptop ? () => !H_HOLD() : null, silMs: 1100, maxMs: 20000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
         if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { min: 0.008, silMs: 1300, maxMs: 22000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
         TR_STOPFN = stopAll; paint();
         const bars = (v) => { const n = Math.min(8, Math.round(Math.sqrt(v / 0.25) * 8)); return '▮'.repeat(n) + '<span style="opacity:.25">' + '▮'.repeat(8 - n) + '</span>'; };
@@ -4677,9 +4677,10 @@ function trHelp(box, r) {
           let mt = document.getElementById('trMeter'); const lis = document.getElementById('trLis'); if (!lis) return;
           if (!mt) { mt = document.createElement('div'); mt.id = 'trMeter'; mt.className = 'small muted'; mt.style.cssText = 'margin-top:.35rem;font-family:monospace'; lis.parentElement.after(mt); }
           const c0 = cutters[0], c1 = cutters[1];
-          mt.innerHTML = `${c1 ? `🔊 Laptop sound ${bars(c1.level)}${c1.speaking ? ' 🗣' : ''} · ` : ''}🎙 Mic ${bars(c0.level)}${c0.speaking ? ' 🗣' : ''} · ${W.loadMs == null ? '⏳ loading' : pending ? `✍️ ${pending} waiting` : '✅ ready'} · ${W.model === 'best' ? '🎯 Best' : '⚡ Fast'}${W.lastMs ? ` · ${(W.lastMs / 1000).toFixed(1)}s a line` : ''}`;
+          mt.innerHTML = `${c1 ? `🔊 Laptop sound ${bars(c1.level)}${c1.speaking ? ' 🗣' : ''} · ` : ''}🎙 Mic ${c0.gated ? '⏸ off – hold 🧑 to talk' : bars(c0.level) + (c0.speaking ? ' 🗣' : '')} · ${W.loadMs == null ? '⏳ loading' : pending ? `✍️ ${pending} waiting` : '✅ ready'} · ${W.model === 'best' ? '🎯 Best' : '⚡ Fast'}${W.device === 'webgpu' ? ' (graphics)' : W.device ? ' (processor)' : ''}${W.lastMs ? ` · ${(W.lastMs / 1000).toFixed(1)}s a line` : ''}`;
         }, 300);
-        W.ready.then(() => { trWSetReady(); if (!stopped) note(''); }, (e) => { dg('load error ' + e.message); toast('Could not load the better hearing (' + e.message + ') – untick it to use the normal listening', true); });
+        W.ready.then(() => { trWSetReady(); dg(`ready · ${W.device || '?'} · test ${W.warmMs} ms${W.note ? ' · ' + W.note : ''}`); if (!stopped) note('');
+          if (W.model === 'best' && W.device !== 'webgpu' && W.warmMs > 6000) { try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow on the test – switching to Fast'); toast('🧠 Best hearing is too slow on this laptop – using Fast', true); W = trWhisper(prog); W.ready.then(() => dg(`ready · ${W.device} · test ${W.warmMs} ms (fast)`), () => {}); } }, (e) => { dg('load error ' + e.message); toast('Could not load the better hearing (' + e.message + ') – untick it to use the normal listening', true); });
       } catch (e) { stopAll(); toast(e?.name === 'NotAllowedError' ? 'Sharing or the microphone was not allowed' : 'Could not start: ' + (e?.message || e), true); paint(); }
     };
     btn.onclick = () => {
@@ -4769,8 +4770,8 @@ const trNoHindi = (t) => String(t).split(/\s+/).filter((w) => !TR_HI.has(w.toLow
 /* ===== 🧠 Better hearing: free Whisper speech-to-text running inside Chrome on this laptop (like ChatGPT / Claude voice) ===== */
 const TR_W_MODELS = { best: ['Xenova/whisper-small.en', 250], fast: ['Xenova/whisper-base.en', 80] };
 const trWModel = () => { try { return localStorage.getItem('trWModel') === 'fast' ? 'fast' : 'best'; } catch { return 'best'; } };
-const trWReady = () => { try { return localStorage.getItem('trWhisperReady_' + trWModel()) === '1'; } catch { return false; } };
-const trWSetReady = () => { try { localStorage.setItem('trWhisperReady_' + trWModel(), '1'); } catch { /* */ } };
+const trWReady = () => { try { return localStorage.getItem('trWhisperReady2_' + trWModel()) === '1'; } catch { return false; } };
+const trWSetReady = () => { try { localStorage.setItem('trWhisperReady2_' + trWModel(), '1'); } catch { /* */ } };
 const TR_W_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0/dist/transformers.min.js';
 let TR_W = null; // { worker, ready: Promise, jobs: Map }
 function trWhisper(onProgress) {
@@ -4781,19 +4782,28 @@ self.onmessage = async (e) => { const m = e.data;
   try {
     if (m.type === 'load') {
       const T = await import(m.lib); T.env.allowLocalModels = false;
-      asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback: (p) => { if (p.status === 'progress') self.postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total }); } });
-      self.postMessage({ type: 'ready' });
+      const progress_callback = (p) => { if (p.status === 'progress') self.postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total }); };
+      const warm = async () => { const t0 = performance.now(); await asr(new Float32Array(16000 * 2)); return Math.round(performance.now() - t0); };
+      let device = 'wasm', ms = 0, note = '';
+      if (self.navigator && self.navigator.gpu) { // the graphics chip: usually many times faster
+        try { const ad = await self.navigator.gpu.requestAdapter(); if (!ad) throw new Error('no graphics adapter');
+          asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' }, progress_callback });
+          ms = await warm(); device = 'webgpu';
+        } catch (err) { note = 'graphics chip not used: ' + String(err && err.message || err).slice(0, 120); asr = null; }
+      } else note = 'no graphics chip access in this Chrome';
+      if (!asr) { asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback }); ms = await warm(); }
+      self.postMessage({ type: 'ready', device, ms, note });
     } else if (m.type === 'run') { const t0 = performance.now(); const out = await asr(m.audio); self.postMessage({ type: 'text', id: m.id, text: String(out && out.text || '').trim(), ms: Math.round(performance.now() - t0) }); }
   } catch (err) { self.postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }); }
 };`;
   const W = { jobs: new Map(), files: {}, onProgress, model: trWModel() };
-  if (window.__trWhisperStub) { W.ready = Promise.resolve(); W.loadMs = 0; W.run = (audio) => Promise.resolve(window.__trWhisperStub(audio)); return (TR_W = W); } // tests
+  if (window.__trWhisperStub) { W.ready = Promise.resolve(); W.loadMs = 0; W.run = (audio, who) => { window.__who = who; return Promise.resolve(window.__trWhisperStub(audio)); }; return (TR_W = W); } // tests
   W.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
   let id = 0;
   W.ready = new Promise((ok, no) => {
     W.worker.onmessage = (e) => { const m = e.data;
       if (m.type === 'progress') { W.files[m.file] = [m.loaded || 0, m.total || 0]; const v = Object.values(W.files), a = v.reduce((x, y) => x + y[0], 0), b = v.reduce((x, y) => x + y[1], 0); W.onProgress?.(b ? Math.round((a / b) * 100) : 0, Math.round(b / 1048576)); }
-      else if (m.type === 'ready') ok();
+      else if (m.type === 'ready') { W.device = m.device; W.warmMs = m.ms; W.note = m.note; ok(); }
       else if (m.type === 'text') { W.lastMs = m.ms; W.jobs.get(m.id)?.[0](m.text); W.jobs.delete(m.id); }
       else if (m.type === 'error') { if (m.id != null && W.jobs.has(m.id)) { W.jobs.get(m.id)[1](new Error(m.message)); W.jobs.delete(m.id); } else { no(new Error(m.message)); TR_W = null; } } };
   });
@@ -4816,7 +4826,9 @@ function trCutter(ctx, stream, onSeg, opt = {}) {
   const finish = () => { const n = len, parts = buf; on = false; S.speaking = false; buf = []; len = 0; quiet = 0;
     if ((n / rate) * 1000 < minMs) return; const a = new Float32Array(n); let o = 0; for (const p of parts) { a.set(p, o); o += p.length; }
     onSeg(a, { from: start, to: Date.now(), secs: n / rate, peak }); peak = 0; };
-  pr.onaudioprocess = (e) => { const x = new Float32Array(e.inputBuffer.getChannelData(0)); let q = 0; for (let i = 0; i < x.length; i++) q += x[i] * x[i]; const r = Math.sqrt(q / x.length); S.level = r;
+  pr.onaudioprocess = (e) => { const x = new Float32Array(e.inputBuffer.getChannelData(0)); let q = 0; for (let i = 0; i < x.length; i++) q += x[i] * x[i]; let r = Math.sqrt(q / x.length);
+    S.gated = !!(opt.gate && opt.gate()); if (S.gated) r = 0; // 🔇 paused: the laptop is playing the caller, the mic only hears the speakers
+    S.level = r;
     const thr = Math.max(opt.min || 0.012, floor * 3);
     S.hist.push([Date.now(), r > Math.max(0.006, floor * 2)]); if (S.hist.length > 400) S.hist.shift();
     if (r > thr) { if (!on) { on = true; S.speaking = true; buf = pre.slice(); len = buf.reduce((a, b) => a + b.length, 0); start = Date.now() - 300; opt.onStart?.(); } quiet = 0; peak = Math.max(peak, r); }
