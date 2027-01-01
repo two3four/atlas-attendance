@@ -4337,6 +4337,7 @@ function trHelp(box, r) {
     else mine.push({ d, text: l.text });
   });
   const H = S.trH || (S.trH = { log: [], party: null });
+  if (H.laptop === undefined) { try { H.laptop = localStorage.getItem('trLaptop') === '1'; } catch { H.laptop = false; } }
   /* Understanding from a few words: rare words ("number", "keys", "hurry", "online") count a lot, common ones ("driver") little;
      words we have never seen in any dialogue are treated as mishearing and ignored. */
   const kk = (t) => [...new Set(trWords(trFix(t)).filter((w) => !TR_STOP.has(w) && w.length > 1).map(trSound))];
@@ -4403,7 +4404,8 @@ function trHelp(box, r) {
     const voice = trByVoice(snd);
     let sure = false;
     // simple rule: button held = dispatcher, not held = the caller
-    if (pressed) { who = 'me'; sure = true; }
+    if (span?.src === 'sys') { who = 'them'; sure = true; } // the laptop's sound = the caller
+    else if (pressed) { who = 'me'; sure = true; }
     else if (/\b(make|model)\b.*\b(vehicle|car)\b|colonial towing|how (can|may) i help you|confirm (your|the) (correct )?(pickup |exact )?location|\bi (just |have )?(check|checked) with the driver|are you there,? (sir|ma'?am)|thank you for holding|^(you'?re|your|are|you are) welcome\b|^yes,? (how|colonial)|how may (i )?help/i.test(text)) { who = 'me'; sure = true; } // only the dispatcher says these
     void told; void voice;
     if (sure) trLearn('me', snd); else if (who === 'them' && t0 && t0.s >= 0.5) trLearn('them', snd); // keep learning the two voices
@@ -4527,11 +4529,12 @@ function trHelp(box, r) {
           <div id="trLive" style="margin-top:.4rem;min-height:1.2em"></div>
         </div>
         <div class="tr-f-mid tr-log">${logHtml || `<p class="small muted" style="text-align:center;margin-top:1.5rem">The conversation will appear here.<br>Hold the button below whenever <b>you</b> talk.</p>`}</div>
-        <div class="tr-f-bot">${typeRow}${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">Holding = you (dispatcher) · not holding = ${esc(name)} · tap a line above to fix who said it</div></div>
+        <div class="tr-f-bot">${typeRow}${H.laptop ? `<div class="small muted" style="text-align:center;margin-top:.35rem">💻 Laptop sound = ${esc(name)} · your mic = you (dispatcher) · no button needed · tap a line above to fix who said it</div>` : `${meBtn}<div class="small muted" style="text-align:center;margin-top:.25rem">Holding = you (dispatcher) · not holding = ${esc(name)} · tap a line above to fix who said it</div>`}</div>
       </div></div>`;
     } else {
       box.innerHTML = `<div class="card">
       <div class="row between"><h3 style="margin:0">🎧 Live call helper</h3><span class="small muted">${H.party ? 'Last call: ' + TR_PARTY[H.party] : ''}</span></div>
+      <label class="small inline-check" style="margin-top:.5rem;display:flex;gap:.4rem;align-items:flex-start"><input type="checkbox" id="trLaptop" ${H.laptop ? 'checked' : ''}> <span>💻 <b>The call is on this laptop</b> (dialer app) – listen to the laptop sound for the caller and the mic for me. Use a headset. Chrome asks what to share: choose <b>Entire screen</b> and tick <b>Share system audio</b>.</span></label>
       <div class="row" style="gap:.5rem;margin-top:.5rem"><button id="trLis">▶ Start listening</button>
         ${H.log.length ? `<button class="secondary" id="trSave">✏️ Fix & save call</button><button class="ghost" id="trClear">New call</button>` : ''}</div>
       ${H.log.length ? `<div class="small muted" style="margin-top:.3rem">📝 Saved to Dialogues and Practice${H.savedId ? ' ✓' : ' when you press Stop'}.</div>` : `<p class="small muted" style="margin:.4rem 0 0">Call on <b>speaker</b> → <b>Start listening</b> → choose who is calling. A full-screen focus view opens: hint on top, conversation in the middle, the 🧑 button at the bottom (hold it whenever <b>you</b> talk).</p>`}
@@ -4545,7 +4548,7 @@ function trHelp(box, r) {
     const btn = box.querySelector('#trLis'), live = box.querySelector('#trLive');
     /** While someone is still talking: show their words big and the best answer so far – no waiting. */
     let pvT = 0;
-    const preview = (t) => {
+    const preview = (t, src) => {
       const fixed = trFix(t); let hint = '';
       if (trWords(fixed).length >= 2 && Date.now() - pvT > 150) {
         pvT = Date.now();
@@ -4557,11 +4560,24 @@ function trHelp(box, r) {
       }
       const lv = box.querySelector('#trLive'); if (!lv) return; // the screen may have been redrawn
       if (hint) lv.dataset.hint = hint; else hint = lv.dataset.hint || '';
-      const meNow = H.meHold;
+      const meNow = src ? src === 'mic' : H.meHold;
       lv.innerHTML = `<div class="tr-livetext ${meNow ? 'me' : ''}">${meNow ? '🧑 You' : '🎙'} ${trNums(esc(fixed))}<span class="tr-dot">…</span></div>${meNow ? '' : hint}`;
     };
-    const begin = () => {
+    const begin = async () => {
       TR_ONSTOP = () => autoSave(); // stopping (or leaving the page) saves the written call
+      if (H.laptop) { // 💻 the call is in a dialer app on this laptop: laptop sound = caller, mic = dispatcher – no button needed
+        const snd = await trLaptopSound(); if (!snd) return paint();
+        let lastSys = { t: '', at: 0 };
+        const got = (t, fin, conf, span) => {
+          if (span?.src === 'sys') lastSys = { t, at: Date.now() };
+          else if (lastSys.t && Date.now() - lastSys.at < 5000 && trSim(t, lastSys.t) >= 0.6) return; // the mic heard the caller from the speakers
+          if (!fin) { preview(t, span?.src); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); };
+        const ended = () => { if (TR_STOPFN) { trStop(); paint(); } };
+        const stopSys = trListenConf(got, ended, { track: snd.track, src: 'sys' }), stopMic = trListenConf(got, null, { src: 'mic' });
+        snd.track.addEventListener('ended', ended); // "Stop sharing" in Chrome ends the call listening too
+        TR_STOPFN = () => { stopSys?.(); stopMic?.(); snd.stop(); };
+        return paint();
+      }
       TR_STOPFN = trListenConf((t, fin, conf, span) => { if (!fin) { preview(t); return; } const lv = box.querySelector('#trLive'); if (lv) { lv.innerHTML = ''; delete lv.dataset.hint; } if (t) handle(t, conf, span); }, () => { if (TR_STOPFN) { TR_STOPFN = null; paint(); } });
       paint();
     };
@@ -4574,6 +4590,7 @@ function trHelp(box, r) {
         m.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { closeModal(); H.log = []; H.addrStep = null; H.savedId = null; H.savedLen = 0; H.party = b.dataset.who; H.fixed = true; begin(); });
       });
     };
+    const lap = box.querySelector('#trLaptop'); if (lap) lap.onchange = () => { H.laptop = lap.checked; try { localStorage.setItem('trLaptop', lap.checked ? '1' : ''); } catch { /* */ } };
     const me = box.querySelector('#trMe');
     if (me) {
       const setLabel = () => { me.classList.toggle('on', !!H.meHold); me.textContent = H.meHold ? '🧑 Dispatcher speaking… (let go when done)' : '🧑 HOLD while YOU speak'; };
@@ -4636,17 +4653,18 @@ function trByVoice(m) {
 }
 /** Listening for calls: one sentence at a time. Phones (Android Chrome) send every partial word as "final",
  *  so we never trust that – a sentence is finished only after a short pause; growing text replaces itself. */
-function trListenConf(onText, onEnd) {
+function trListenConf(onText, onEnd, opts = {}) {
   if (!TR_REC) { toast('Speech is not supported in this browser – use Chrome on Android or a laptop (or type)', true); return null; }
+  const src = opts.src || null; // 'sys' = the laptop's sound (the caller in the dialer app), 'mic' = the dispatcher
   let stopped = false, cur = '', conf = null, timer = null, lastSent = '', lastAt = 0, rec = null, began = 0, heldNow = false, skip = '';
   /** the button changed: finish what was said so far (it belongs to the person before), then go on */
-  TR_CUT = (held) => { if (cur.trim()) { skip = cur.trim().toLowerCase(); flush(); } heldNow = held; began = 0; };
+  if (!src) TR_CUT = (held) => { if (cur.trim()) { skip = cur.trim().toLowerCase(); flush(); } heldNow = held; began = 0; };
   const flush = () => {
     clearTimeout(timer); timer = null; const t = cur.trim(); cur = '';
     if (!t) return;
     const lt = t.toLowerCase();
     if ((lt === lastSent || lastSent.startsWith(lt)) && Date.now() - lastAt < 6000) return; // same / shorter repeat
-    lastSent = lt; lastAt = Date.now(); onText(t, true, conf, { from: began - 600, to: Date.now() - 500, held: heldNow }); began = 0;
+    lastSent = lt; lastAt = Date.now(); onText(t, true, conf, { from: began - 600, to: Date.now() - 500, held: src ? src === 'mic' : heldNow, src }); began = 0;
   };
   const start = () => {
     if (stopped) return;
@@ -4664,15 +4682,24 @@ function trListenConf(onText, onEnd) {
       if (!t) return;
       if (skip) { const ls = t.toLowerCase(); if (ls.startsWith(skip)) { t = t.slice(skip.length).trim(); if (!t) return; } else skip = ''; } // drop the part already given to the other person
       if (!began) { began = Date.now(); heldNow = !!H_HOLD(); }
-      cur = t; onText(t, false, conf);
+      cur = t; onText(t, false, conf, { src });
       clearTimeout(timer); timer = setTimeout(flush, 700); // a short pause = end of the sentence
     };
     r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopped = true; toast('Allow the microphone for this app', true); onEnd?.(); } };
-    r.onend = () => { flush(); skip = ''; if (!stopped) start(); }; // restart at once – no gap
-    try { r.start(); } catch { /* */ }
+    r.onend = () => { flush(); skip = ''; if (!stopped && (!opts.track || opts.track.readyState === 'live')) start(); }; // restart at once – no gap
+    try { if (opts.track) r.start(opts.track); else r.start(); } catch (e) { if (opts.track && e.name === 'TypeError') { stopped = true; toast('This Chrome can\'t listen to the laptop sound – update Chrome', true); onEnd?.(); } }
   };
-  start(); TR_VOICE.start();
-  return () => { stopped = true; flush(); try { rec?.stop(); } catch { /* */ } TR_VOICE.stop(); };
+  start(); if (!src) TR_VOICE.start();
+  return () => { stopped = true; flush(); try { rec?.stop(); } catch { /* */ } if (!src) TR_VOICE.stop(); };
+}
+/** The call is in a dialer app on this laptop: share the laptop's sound (the caller). Returns the audio track or null. */
+async function trLaptopSound() {
+  if (!navigator.mediaDevices?.getDisplayMedia) { toast('This browser can\'t share the laptop sound – use Chrome on the laptop', true); return null; }
+  let st; try { st = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false }, systemAudio: 'include', windowAudio: 'system', selfBrowserSurface: 'exclude' }); }
+  catch { toast('Sharing was cancelled – the helper needs the laptop sound to hear the caller', true); return null; }
+  const a = st.getAudioTracks()[0];
+  if (!a) { st.getTracks().forEach((t) => t.stop()); toast('No sound was shared. Choose “Entire screen” and tick “Share system audio” (for a web dialer: choose its tab and tick “Share tab audio”).', true); return null; }
+  return { track: a, stop: () => st.getTracks().forEach((t) => t.stop()) };
 }
 /* ----- Dialogues library: add / edit / delete (owner, admin, Ali, Raheel) ----- */
 function trParse(text, party) {
