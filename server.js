@@ -447,6 +447,7 @@ function migrate(state) {
     }
     state.salaryJan2027 = true;
   }
+  if (!state.aliJan2027Full) { const x = (state.salaryPays?.['aliakbar|2027-01'] || []).find((y) => y.status === 'paid' && y.amount === 13600); if (x) { x.full = true; x.note = 'December 2026 salary – paid in full'; } state.aliJan2027Full = true; }
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
   if (!state.aliDispatch1L && process.env.SKIP_COMPANY_DATA !== '1') {
@@ -2351,7 +2352,8 @@ function salaryPayments(month, now = Date.now()) {
     const paid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
     const planned = r2(parts.reduce((a, x) => a + x.amount, 0));
     const unplanned = r2(Math.max(0, net - planned));
-    return { username: u.username, name: u.name, role: u.role === 'admin' ? 'admin' : 'staff', net, parts, paid, due: r2(Math.max(0, net - paid)), planned, unplanned };
+    const full = parts.some((x) => x.status === 'paid' && x.full); // the owner marked a payment as the full salary – nothing more due
+    return { username: u.username, name: u.name, role: u.role === 'admin' ? 'admin' : 'staff', net, parts, paid, due: full ? 0 : r2(Math.max(0, net - paid)), planned, unplanned: full ? 0 : unplanned, ...(full ? { full: true } : {}) };
   }).filter((x) => x.parts.length); // only salaries the owner split / tracks (e.g. Raheel)
 }
 /** Day-by-day and per-person numbers for a project's chart (credited counts; shared work counted once). */
@@ -4976,6 +4978,7 @@ async function api(req, res, url, body) {
       fillMonthlySalaries(now);
       const staff = db.users.filter((u) => u.role === 'user').map((u) => { const r = computeMonth(u, workMonthFor(month), now); return { username: u.username, name: u.name, role: 'staff', salary: r.totals.salary, deduction: r.totals.deduction, net: r.totals.netSalary }; });
       for (const a of db.users.filter((u) => u.role === 'admin')) staff.push({ username: a.username, name: a.name, role: 'admin', salary: salaryFor(a, workMonthFor(month)), deduction: 0, net: salaryFor(a, workMonthFor(month)) });
+      for (const st of staff) { const parts0 = db.salaryPays[`${st.username}|${month}`] || []; if (parts0.some((x) => x.status === 'paid' && x.full)) st.net = r2(parts0.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0)); }
       for (const st of staff) st.monthOnly = db.salaryMonth[`${st.username}|${month}`] != null;
       const expenses = allExpenses(now).filter((e) => e.date.startsWith(month));
       const mfig = db.monthFigures[month] || {};
@@ -4994,7 +4997,7 @@ async function api(req, res, url, body) {
       const extraIncome = Number(mfig.extraIncome) || 0;
       const salaryPaid = r2(sp2.reduce((a, x) => a + x.paid, 0));
       // per person: what is paid and still due (for the owner's tick boxes)
-      for (const st of staff) { const x = sp2.find((y) => y.username === st.username); st.paid = x ? x.paid : 0; st.due = r2(Math.max(0, st.net - st.paid)); }
+      for (const st of staff) { const x = sp2.find((y) => y.username === st.username); st.paid = x ? x.paid : 0; st.due = x?.full ? 0 : r2(Math.max(0, st.net - st.paid)); }
       // salaries the owner typed for the month + split payments (e.g. Raheel) ticked paid / still due
       const parts = Object.entries(db.salaryPays).filter(([k]) => k.endsWith('|' + month)).flatMap(([, l]) => l);
       const partsPaid = r2(parts.filter((x) => x.status === 'paid').reduce((a, x) => a + x.amount, 0));
@@ -5043,6 +5046,7 @@ async function api(req, res, url, body) {
         if (body.amount !== undefined) { const a = Number(body.amount); if (!Number.isFinite(a) || a <= 0) bad('Enter the amount'); part.amount = r2(a); }
         if (body.payer !== undefined) part.payer = String(body.payer).trim().slice(0, 40) || 'Owner';
         if (body.note !== undefined) part.note = String(body.note).trim().slice(0, 200);
+        if (body.full !== undefined) { if (body.full) part.full = true; else delete part.full; }
         await saveDb();
         return send(res, 200, part);
       }
