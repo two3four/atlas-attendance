@@ -4900,8 +4900,19 @@ function trHelp(box, r) {
           if (H.bot && who === 'mic' && !H.laptop && !H_HOLD()) { const sh = trBotShare(sp.from, sp.to); if (sh >= 0.5) { dg(`mic ${sp.secs.toFixed(1)}s dropped – the bot was speaking (${Math.round(sh * 100)}%)`); return; } } // 🤖 its own voice – don't write it (it blocked the caller's lines for seconds)
           if (who === 'mic' && sp.peak < 0.03) { dg(`mic ${sp.secs.toFixed(1)}s dropped – too quiet (${sp.peak.toFixed(3)})`); return; }
           const held = who === 'mic' && (H.laptop || !!H_HOLD()), src = H.laptop ? who : null; pending++; note('<div class="small muted">✍️ writing…</div>');
+          const job = { who, audio, sp, held, src, n: 1 };
+          const last = queue[queue.length - 1];
+          if (last && last.who === who && last.held === held && sp.from - last.sp.to < 6000 && last.sp.secs + sp.secs < 24) { // ⚡ still busy with an earlier line: join this one to the waiting one – one run for both (each run costs the same, short or long)
+            const gap = new Float32Array(Math.round(16000 * 0.3)), a = new Float32Array(last.audio.length + gap.length + audio.length); a.set(last.audio, 0); a.set(gap, last.audio.length); a.set(audio, last.audio.length + gap.length);
+            last.audio = a; last.sp = { from: last.sp.from, to: sp.to, secs: last.sp.secs + sp.secs, peak: Math.max(last.sp.peak, sp.peak) }; last.n++; pending--; return;
+          }
+          queue.push(job); pump();
+        };
+        const queue = []; let busy = false;
+        const pump = () => { if (busy || !queue.length) return; busy = true; const { who, audio, sp, held, src, n } = queue.shift();
           chain.p = chain.p.then(() => W.ready).then(() => W.run(audio, who)).then((raw) => {
-            pending--; dg(`${who} ${sp.secs.toFixed(1)}s peak ${sp.peak.toFixed(3)} · ${W.lastMs} ms${W.split ? ' [sound ' + W.split.replace('+', ' ms + words ') + ' ms]' : ''} (${W.model}) → "${raw}"`);
+            busy = false; setTimeout(pump, 0);
+            pending--; dg(`${who} ${sp.secs.toFixed(1)}s${n > 1 ? ` (${n} lines joined)` : ''} peak ${sp.peak.toFixed(3)} · ${W.lastMs} ms${W.split ? ' [sound ' + W.split.replace('+', ' ms + words ') + ' ms]' : ''} (${W.model}) → "${raw}"`);
             if (W.model === 'best' && W.lastMs > 7000 && ++slowRuns >= 1) { // this laptop is too slow for Best: switch to Fast
               try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow – switching to Fast');
               toast('🧠 Best hearing is too slow on this laptop – switched to Fast', true); W = trWhisper(prog);
@@ -4910,7 +4921,7 @@ function trHelp(box, r) {
             if (!pending) note(''); if (!t) return;
             if (who === 'sys') lastSys = { t, at: Date.now() }; else if (H.laptop && lastSys.t && Date.now() - lastSys.at < 8000 && trSim(t, lastSys.t) >= 0.6) return; // the mic heard the caller from the speakers
             handle(t, null, { from: sp.from, to: sp.to, held, src });
-          }).catch((e) => { pending--; dg('error ' + e.message); if (e.message !== 'switched') toast('Better hearing problem: ' + e.message, true); });
+          }).catch((e) => { busy = false; setTimeout(pump, 0); pending--; dg('error ' + e.message); if (e.message !== 'switched') toast('Better hearing problem: ' + e.message, true); });
         };
         cutters.push(trCutter(ctx, mic, seg('mic'), { gate: H.laptop ? () => !H_HOLD() : null, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note(`<div class="small muted">${H.laptop || H_HOLD() ? '🧑 You' : '🎙'} …</div>`) }));
         if (sys) { sysCut = trCutter(ctx, sys, seg('sys'), { min: 0.008, silMs: 650, softMs: 4000, softSil: 220, maxMs: 10000, onStart: () => note('<div class="small muted">🎙 …</div>') }); cutters.push(sysCut); }
@@ -4923,6 +4934,7 @@ function trHelp(box, r) {
           mt.innerHTML = `${c1 ? `🔊 Laptop sound ${bars(c1.level)}${c1.speaking ? ' 🗣' : ''} · ` : ''}🎙 Mic ${c0.gated ? '⏸ off – hold 🧑 to talk' : bars(c0.level) + (c0.speaking ? ' 🗣' : '')} · ${W.loadMs == null ? '⏳ loading' : pending ? `✍️ ${pending} waiting` : '✅ ready'} · ${{ best: '🎯 Best', fast: '⚡ Fast', quick: '🚀 Quickest' }[W.model]}${W.device === 'webgpu' ? ' (graphics)' : W.device ? ' (processor)' : ''}${W.lastMs ? ` · ${(W.lastMs / 1000).toFixed(1)}s a line` : ''}`;
         }, 300);
         W.ready.then(() => { trWSetReady(); dg(`ready · ${W.device || '?'} · test ${W.warmMs} ms${W.note ? ' · ' + W.note : ''}`); if (!stopped) note('');
+          if (W.model === 'fast' && (W.plainMs || W.warmMs) > 4000) { try { localStorage.setItem('trWModel', 'quick'); } catch { /* */ } dg(`Fast too slow here (${W.plainMs || W.warmMs} ms) – switching to Quick`); toast('🧠 This laptop is slow – switched to Quick hearing so it keeps up with the call', true); W = trWhisper(prog); W.ready.then(() => dg(`ready · quick · test ${W.warmMs} ms${W.note ? ' · ' + W.note : ''}`), () => {}); }
           if (W.model === 'best' && W.device !== 'webgpu' && W.warmMs > 6000) { try { localStorage.setItem('trWModel', 'fast'); } catch { /* */ } slowRuns = -99; dg('Best too slow on the test – switching to Fast'); toast('🧠 Best hearing is too slow on this laptop – using Fast', true); W = trWhisper(prog); W.ready.then(() => dg(`ready · ${W.device} · test ${W.warmMs} ms (fast)`), () => {}); } }, (e) => { dg('load error ' + e.message); if (stopped) return; toast('Better hearing could not load – using the normal listening for this call', true); trStop(); H.whisper = false; paint(); setTimeout(() => begin(), 300); });
       } catch (e) { stopAll(); toast(e?.name === 'NotAllowedError' ? 'Sharing or the microphone was not allowed' : 'Could not start: ' + (e?.message || e), true); paint(); }
     };
@@ -5073,9 +5085,11 @@ self.onmessage = async (e) => { const m = e.data;
         } catch (err) { note = 'graphics chip not used: ' + String(err && err.message || err).slice(0, 160) + ' ' + note; asr = null; }
       } else note = 'no graphics chip access in this Chrome';
       if (!asr) { asr = await T.pipeline('automatic-speech-recognition', m.model, { device: 'wasm', dtype: 'q8', progress_callback }); ms = await warm(); }
-      try { const t1 = performance.now(); await transcribe(new Float32Array(16000 * 2), m.prompt); const t2 = performance.now(); await asr(new Float32Array(16000 * 2)); note += ' · with hints ' + Math.round(t2 - t1) + ' ms, without ' + Math.round(performance.now() - t2) + ' ms'; } catch { /* */ }
+      let plain = 0; try { const t1 = performance.now(); await transcribe(new Float32Array(16000 * 2), m.prompt); const t2 = performance.now(); await asr(new Float32Array(16000 * 2)); plain = Math.round(performance.now() - t2); const hinted = Math.round(t2 - t1); note += ' · with hints ' + hinted + ' ms, without ' + plain + ' ms';
+        if (hinted > 2500 && hinted > plain * 1.25) { self.noPrompt = true; note += ' · hints off (too slow here)'; ms = plain; } } catch { /* */ }
+      self.plainMs = plain;
       note += ' · ' + (self.crossOriginIsolated ? 'threads ' + (T.env.backends?.onnx?.wasm?.numThreads || '?') + ' of ' + cores + ' cores' : 'one core (page not isolated)');
-      self.postMessage({ type: 'ready', device, ms, note });
+      self.postMessage({ type: 'ready', device, ms, note, plain: self.plainMs || ms });
     } else if (m.type === 'run') { const t0 = performance.now(); const text = await transcribe(m.audio, m.prompt);
       self.postMessage({ type: 'text', id: m.id, text, ms: Math.round(performance.now() - t0), split: self.split || '' }); self.split = ''; }
   } catch (err) { self.postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }); }
@@ -5087,7 +5101,7 @@ self.onmessage = async (e) => { const m = e.data;
   W.ready = new Promise((ok, no) => {
     W.worker.onmessage = (e) => { const m = e.data;
       if (m.type === 'progress') { W.files[m.file] = [m.loaded || 0, m.total || 0]; const v = Object.values(W.files), a = v.reduce((x, y) => x + y[0], 0), b = v.reduce((x, y) => x + y[1], 0); W.onProgress?.(b ? Math.round((a / b) * 100) : 0, Math.round(b / 1048576)); }
-      else if (m.type === 'ready') { W.device = m.device; W.warmMs = m.ms; W.note = m.note; ok(); }
+      else if (m.type === 'ready') { W.device = m.device; W.warmMs = m.ms; W.plainMs = m.plain; W.note = m.note; ok(); }
       else if (m.type === 'note') { W.note = (W.note ? W.note + ' · ' : '') + m.text; }
       else if (m.type === 'text') { W.lastMs = m.ms; W.split = m.split; W.jobs.get(m.id)?.[0](m.text); W.jobs.delete(m.id); }
       else if (m.type === 'error') { if (m.id != null && W.jobs.has(m.id)) { W.jobs.get(m.id)[1](new Error(m.message)); W.jobs.delete(m.id); } else { no(new Error(m.message)); TR_W = null; } } };
