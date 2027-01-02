@@ -4612,7 +4612,7 @@ function trHelp(box, r) {
       H.log.push(row); if (H.log.length > 200) H.log.shift(); return paint();
     }
     if (who === 'them') row.rules = trRuleHits(trCarText(text), r.rules).filter((q) => H.party !== 'driver' || !/gave the vehicle|stay calm|make and model|they want the eta|never answer right away|driver's phone number/i.test(q.rule || '')); // customer rules don't apply to drivers
-    const ack = who === 'them' && H.addrStep !== 'confirm' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam)$/.test(w));
+    const ack = who === 'them' && H.addrStep !== 'confirm' && trWords(text).length <= 4 && trWords(text).every((w) => /^(ok|okay|thanks|thank|you|sure|yes|yeah|yep|no|problem|alright|right|fine|great|perfect|bye|cool|got|it|sir|ma'am|maam|sounds|good)$/.test(w));
     if (ack) { H.log.push({ ...row, ack: true }); if (H.log.length > 200) H.log.shift(); if (H.bot && TR_STOPFN && /\b(thank|thanks|bye)\b/i.test(text)) { clearTimeout(TR_BOT.wait); TR_BOT.wait = setTimeout(botTurn, 1100); } return paint(); } // "okay thank you" – nothing to answer
     if (who === 'them') {
       const asked = H.log.some((x) => (x.who === 'me' && /\b(make|model)\b/i.test(x.text)) || (x.who === 'them' && (x.rules || []).some((q) => /gave the vehicle/i.test(q.rule || ''))));
@@ -4643,10 +4643,16 @@ function trHelp(box, r) {
       row.addr = true; H.addrStep = 'ask'; row.reply = H.party === 'driver' ? 'Okay. What is the new pickup address?' : 'Sure. What is the new pickup address?'; }
     if (row.addr) { delete row.unclear; row.rules = []; row.alts = []; row.match = null; if (H.addrStep !== 'ask' || !row.reply.startsWith('Sure.')) row.noHold = true; }
     if (who === 'them' && row.guess && /\b(ford|toyota|honda|nissan|chevy|chevrolet|explorer|camry|accord|civic|corolla|altima|jeep|dodge|bmw|kia|hyundai|tesla|mercedes|gmc|lexus|subaru|mazda|volkswagen|audi|acura|infiniti|cadillac|buick|chrysler)\b/i.test(text)) { delete row.guess; row.alts = (row.alts || []).filter((a) => !/repeat|say that/i.test(a.reply || '')); } // they named the car: the hold-on rule is clear
-    const confirms = who === 'them' && !row.addr && H.log.some((x) => x.who === 'me') && (/(hasn'?t|has not|not) been cancel|\b(ok|okay|alright|got it|perfect|thanks?|thank you)\W*$/i.test(text)) && !/\?\s*$/.test(text) && trWords(text).length <= 16;
+    const confirms = who === 'them' && !row.addr && H.log.some((x) => x.who === 'me') && (/(hasn'?t|has not|not) been cancel|\b(ok|okay|alright|got it|perfect|thanks?|thank you)\W*$/i.test(text)) && !/\?\s*$/.test(text) && trWords(text).length <= 16 && !/\b(that'?s all|that'?s it|nothing else|bye|have a (good|nice|great))\b/i.test(text);
     if (row.addr) { /* address change – handled above */ }
     else if (confirms && H.party !== 'driver') { row.reply = "You're welcome. The driver is on the way, and I'll keep you updated."; row.rules = []; row.noHold = true; row.alts = []; delete row.unclear; } // they confirm what you said – close nicely
     else if (who === 'them' && TR_OFF.test(text) && (H.party === 'driver' || !H.party)) { const offRule = (r.rules || []).find((q) => /finishing for the day/i.test(q.rule || '')); row.reply = offRule?.say || 'Alright, no problem. Thank you for your work today. Please update me when you drop the car.'; row.off = true; delete row.unclear; row.noHold = true; row.alts = []; if (row.match && !/close|last|done|home|off/i.test(row.match.text)) row.match = null; } // finishing for the day – never offer a job
+    else if (who === 'them' && H.party !== 'driver' && /\b(driver|he|they|someone|somebody|anyone)\b[^.?!]{0,25}\b(call|text|message|ring|notify|let me know)\b[^.?!]{0,10}\b(me|us)\b|\b(driver|he)\b[^.?!]{0,15}\b(call|calls|text|texts)\b[^.?!]{0,12}\b(when|before|once)\b[^.?!]{0,20}\b(arriv|get|gets|reach|there|here|close)|\b(will|would|is|does|gonna|going to)\b[^.?!]{0,20}\b(call|text)\b[^.?!]{0,6}\bme\b[^.?!]{0,30}\b(arriv|get there|gets there|get here|gets here|reach|close|near|on (his|the) way|before)/i.test(text) && !/\b(called|texted|messaged|told) me\b/i.test(text)) { // "will the driver call me when he arrives?"
+      row.reply = 'Yes, the driver will give you a call when he is close to the pickup location. Please keep your phone close to you.';
+      row.alts = [{ reply: "Yes, he'll call you before he arrives. He is on the way and will be there in 40 to 50 minutes." }]; row.rules = []; row.noHold = true; delete row.unclear; delete row.guess; delete row.partial; row.match = null; }
+    else if (who === 'them' && H.party !== 'driver' && (/\b(i'?m|i am|i will|i'?ll|i have to|i need to|i'?m going to|i'?m gonna|gonna|going to)\b[^.?!]{0,15}\b(leav(e|ing)|go(ing)? home|head(ing)? (out|home)|not (be )?(there|here|stay))\b[^.?!]{0,25}\b(car|vehicle|truck|it|there|here|keys?)?/i.test(text) || /\bcan'?t (stay|wait)\b|\bwon'?t be (there|here|with)\b|\bleave (the|my) (car|vehicle|truck)\b/i.test(text)) && !/\bkeys?\b[^.?!]{0,20}\?/i.test(text) && !/\b(not|never|don'?t|won'?t|can'?t)\b[^.?!]{0,15}\bleav/i.test(text)) { // "I'm going to leave my car" – the customer won't stay with it
+      row.reply = "Yes, no problem. You can leave the keys on the driver's seat or the dashboard and keep one door unlocked. The driver will tow the car and send pictures.";
+      row.alts = [{ reply: 'Sure, no problem. Just leave the keys inside and keep one door unlocked. The driver will send pictures when he picks it up.' }]; row.rules = []; row.noHold = true; delete row.unclear; delete row.guess; delete row.partial; row.match = null; }
     else if (who === 'them' && H.party !== 'driver' && /\b(leave|put|keep|drop|do)\b[^.?!]{0,40}\bkeys?\b|\bkeys?\b[^.?!]{0,25}\b(where|leave)\b|\b(where|instructions?)\b[^.?!]{0,35}\bkeys?\b/i.test(text)) { // the customer asks where to leave the key
       const eta = /\bhow (long|far|much longer)\b|\bwait(ing)? for\b|\bwhen\b[^.?!]{0,20}\b(come|here|arrive)\b/i.test(text) ? "I'm really sorry for the wait. The driver will be there in 40 to 50 minutes. " : '';
       row.reply = TR_NEG.test(text) ? "Alright, no problem. Please stay with the vehicle in a safe place. The driver will be there in 40 to 50 minutes, and he'll call you when he's close." : eta + 'You can leave the keys on the dashboard or on the wheel and keep one door unlocked. The driver will tow the car and send pictures.';
@@ -4734,12 +4740,16 @@ function trHelp(box, r) {
     if (dangl && (TR_BOT.waited || 0) < 1) { TR_BOT.waited = (TR_BOT.waited || 0) + 1; TR_BOT.wait = setTimeout(botTurn, 3500); return; } // still talking – give them time
     TR_BOT.waited = 0;
     if (dangl) return botSay(['Yes, go ahead, I am listening.']);
-    if (trWords(rows.map((x) => x.text).join(' ')).length >= 2) botSay([TR_REPEAT[0]]); // not understood – ask again instead of going quiet
+    if (trWords(rows.map((x) => x.text).join(' ')).length >= 2) botSay([botStuck() ? botFallback() : TR_REPEAT[0]]); // not understood – ask again once, then a safe answer instead of asking again
   };
+  const botStuck = () => { const lb = [...H.log].reverse().find((x) => x.who === 'me'); return lb && lb.bot && /repeat|say that again/i.test(lb.text); };
+  const botFallback = () => { const caller = H.party !== 'driver';
+    return caller ? `I'm sorry about that. Let me check it with the driver and I'll call you back in a few minutes. The driver is on the way and will be there in ${r.eta || '40 to 50 minutes'}.` : "Sorry, the line is not clear. Let me call you back in a few minutes."; };
   const botAnswer = (row) => {
     if (TR_BOT.talking) return;
     const out = [];
-    if (row.unclear && !row.reply) out.push(TR_REPEAT[0]);
+    if (row.unclear && !row.reply) out.push(botStuck() ? botFallback() : TR_REPEAT[0]);
+    else if (botStuck() && !row.eta && !row.cancel && /^please hold on, let me check\.?$/i.test(row.reply || '')) out.push(botFallback()); // asked to repeat, still only a weak guess – a safe answer
     else if (row.hold && /\?\s*$/.test(row.hold)) out.push(row.hold); // a question first (make and model?) – wait for their answer
     else if (row.hold && /hold on|let me check/i.test(row.hold)) out.push(row.hold); // put on hold – the come-back below gives the answer
     else { if (row.hold) out.push(row.hold); if (row.reply && row.reply !== row.hold) out.push(botEta(row.reply)); }
