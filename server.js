@@ -463,6 +463,7 @@ function migrate(state) {
     for (const t of state.recurring) if (stop(t) && (!t.endMonth || t.endMonth > '2026-12')) t.endMonth = '2026-12'; // December stays, nothing from January
     state.officeOnlyInternet = true;
   }
+  if (!state.aliJan2027Through) { const x = (state.salaryPays?.['aliakbar|2027-01'] || []).find((y) => y.status === 'paid' && y.full); if (x && !x.through) x.through = '2027-01-01'; state.aliJan2027Through = true; } // paid on 1 Jan – his hours on 2–3 Jan go to January's pay
   if (!state.aliJan2027Full) { const x = (state.salaryPays?.['aliakbar|2027-01'] || []).find((y) => y.status === 'paid' && y.amount === 13600); if (x) { x.full = true; x.note = 'December 2026 salary – paid in full'; } state.aliJan2027Full = true; }
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
@@ -1955,7 +1956,7 @@ function countedSpan(u, date, rec) {
   return { in: i, out: o, extra: Math.round(((rec.out - rec.in) - (o - i)) / 60000) };
 }
 /** Compute every day of a month for a user + totals. */
-function computeMonth(u, month, now = Date.now()) {
+function computeMonth(u, month, now = Date.now(), opts = {}) {
   const s = db.settings;
   const today = todayStr(now);
   const perDay = fullSalaryFor(u, month) / 30; // a day's pay is the same whether or not they joined mid-month
@@ -2085,6 +2086,15 @@ function computeMonth(u, month, now = Date.now()) {
     hourPay = { rate: round2(rate), hours: round2(hours), hoursPerMonth: u.hourly.hoursPerMonth, earned: round2(earned), capped: !u.hourly.noCap && hours * rate > full, full };
     for (const d of days) d.deduction = 0;
     salary = earned; deduction = 0;
+    // last month was paid in full before it ended (e.g. paid on 1 Jan, month ran to 3 Jan): the hours after the pay date are added here
+    const paidLast = !opts.noCarry && (db.salaryPays?.[`${u.username}|${month}`] || []).find((x) => x.status === 'paid' && x.full && x.through);
+    if (paidLast) {
+      const pm = prevMonthOf(month), last = computeMonth(u, pm, now, { noCarry: true }), after = last.days.filter((d) => d.date > paidLast.through && d.workedMinutes > 0);
+      const mins = after.reduce((a, d) => a + d.workedMinutes, 0);
+      if (mins > 0) { const r0 = last.totals.hourPay?.rate || rate, amt = round2((mins / 60) * r0);
+        hourPay.carry = { hours: round2(mins / 60), amount: amt, rate: r0, from: after[0].date, to: after[after.length - 1].date, month: pm, paidOn: paidLast.through };
+        salary = round2(salary + amt); hourPay.earned = round2(hourPay.earned + amt); }
+    }
   }
   // salary slip: the admin/owner can choose not to deduct some days (or all), and add a bonus
   const slip = db.slips?.[`${u.username}|${month}`] || {};
