@@ -6,7 +6,10 @@ const app = require('../server.js');
 (async () => {
   await app.loadDb();
   const db = app.db; const sal = Object.fromEntries(db.users.map((u) => [u.username, u.salary]));
-  assert.deepEqual([sal.hamza, sal.zubair, sal.usman, sal.gull, sal.raheel], [11000, 31000, 12000, 18000, 130000]);
+  assert.deepEqual([sal.hamza, sal.zubair, sal.usman, sal.gull, sal.raheel], [11000, 35000, 12000, 18000, 130000]);
+  assert.equal(db.salaryMonth['zubair|2026-12'], 31000, 'Zubair: December keeps 31,000 (35,000 from January 2027)');
+  assert.deepEqual(db.salaryPays['zubair|2027-01'].map((x) => [x.amount, x.status]), [[35000, 'paid']]);
+  assert.deepEqual(db.salaryPays['raheel|2027-01'].map((x) => [x.amount, x.payer, x.status]), [[40000, 'Dispatch (third party)', 'due'], [90000, 'Owner', 'paid']]);
   assert.equal(db.salaryMonth['hamza|2026-11'], 7333, 'November keeps the old salary'); assert.equal(db.salaryMonth['hamza|2026-12'], undefined, 'December uses 11,000');
   const dsp = db.projects.find((x) => /dispatch/i.test(x.name));
   assert.ok(dsp && dsp.monthlyIncome === 40000 && dsp.valuePerHour === 416, 'Dispatch 40k / 416 per hour');
@@ -130,7 +133,7 @@ const app = require('../server.js');
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
   assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 6700]]);
   const mo = app.localParts(Date.now(), db.settings.timezone).date.slice(0, 7);
-  assert.deepEqual(db.salaryPays[`raheel|${mo}`].map((x) => [x.amount, x.payer, x.status]), [[40000, 'Dispatch (third party)', 'due'], [90000, 'Owner', 'due']]);
+  assert.deepEqual(db.salaryPays[`raheel|${mo}`].map((x) => [x.amount, x.payer, x.status]), [[40000, 'Dispatch (third party)', 'due'], [90000, 'Owner', mo === '2027-01' ? 'paid' : 'due']]); // January 2027: the owner's part was paid
   const spR = app.salaryPayments(mo).find((x) => x.username === 'raheel');
   assert.equal(spR.net, 130000); assert.equal(spR.unplanned, 0, '40k + 90k covers it');
   // owner changes a salary later -> not overwritten on the next load

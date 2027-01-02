@@ -428,6 +428,25 @@ function migrate(state) {
     state.cashSalaries = true;
   }
   fillSalaryPlans(state);
+  // Salaries paid at the start of January 2027 (December's work). Zubair: December stays Rs 31,000 (the extra 4,000 was a bonus), his salary is Rs 35,000 from January 2027.
+  // Raheel: the owner's Rs 90,000 part is paid; the dispatch Rs 40,000 part stays as it is.
+  if (!state.salaryJan2027 && process.env.SKIP_COMPANY_DATA !== '1') {
+    state.salaryMonth = state.salaryMonth || {}; state.salaryPays = state.salaryPays || {};
+    const z = state.users.find((u) => u.username === 'zubair');
+    if (z && z.salary !== 35000) {
+      const old = z.salary || 0, start = '2025-01';
+      for (let mo = start, i = 0; mo <= '2026-12' && i < 60; mo = nextMonthOf(mo), i++) if (state.salaryMonth[`zubair|${mo}`] == null) state.salaryMonth[`zubair|${mo}`] = old; // earlier months keep the old salary
+      z.salary = 35000;
+    }
+    if (z && !(state.salaryPays['zubair|2027-01'] || []).length) state.salaryPays['zubair|2027-01'] = [{ id: crypto.createHash('md5').update('paid|zubair|2027-01').digest('hex').slice(0, 12), amount: 35000, payer: 'Owner', note: 'December 2026 salary – paid (31,000 + 4,000 bonus)', status: 'paid', paidAt: Date.now(), at: Date.now() }];
+    const plan = state.salaryPlans?.raheel, rk = 'raheel|2027-01';
+    if (plan && state.users.some((u) => u.username === 'raheel')) {
+      if (!(state.salaryPays[rk] || []).length) state.salaryPays[rk] = plan.parts.map((x, j) => ({ id: crypto.createHash('md5').update(`plan|${rk}|${j}`).digest('hex').slice(0, 12), amount: x.amount, payer: x.payer, note: x.note || '', status: 'due', paidAt: null, at: 0, ...(x.dueDay ? { dueDate: `2027-01-${pad(x.dueDay)}` } : {}) }));
+      const own = state.salaryPays[rk].find((x) => x.payer === 'Owner' && x.amount === 90000);
+      if (own && own.status !== 'paid') { own.status = 'paid'; own.paidAt = Date.now(); own.note = 'December 2026 salary – paid'; }
+    }
+    state.salaryJan2027 = true;
+  }
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
   if (!state.aliDispatch1L && process.env.SKIP_COMPANY_DATA !== '1') {
