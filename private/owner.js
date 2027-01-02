@@ -1019,7 +1019,6 @@ window.ownerProfileExtras = (box, a, p) => {
 /** Owner-only cards placed into shared screens. */
 window.ownerExtras = {
   home: (v) => { const so = document.createElement('div'); v.prepend(so); shoutoutsCard(so, { onlyPending: true }); },
-  staff: (v, u) => { const box = document.createElement('div'); v.appendChild(box); notifLogCard(box, u.username, u.name); },
   settings: (el) => { if (!el) return; el.innerHTML = '<div id="moveBox"></div><div id="storeBox"></div><div id="hookBox"></div><div id="relayBox"></div>'; moveDbCard(el.querySelector('#moveBox')); storageCard(el.querySelector('#storeBox')); hookCard(el.querySelector('#hookBox')); relayCard(el.querySelector('#relayBox')); },
 };
 
