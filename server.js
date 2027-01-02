@@ -2236,10 +2236,6 @@ function allExpenses(now = Date.now()) {
       list.push({ id: `rec-${t.id}-${mo}`, rid: t.id, recurring: true, name: t.name, category: t.category, amount: t.amount, date: `${mo}-${pad(Math.min(t.day || 1, calDays(mo)))}`, note: 'Every month', status: paidAt ? 'paid' : 'unpaid', paidAt, addedBy: t.addedBy, at: t.at });
     }
   }
-  for (const x of db.iowe || []) for (const y of x.spent || []) {
-    if (!y.id || /balance/i.test(y.note || '')) continue; // the opening balance is old months' costs – not added again
-    list.push({ id: `iowe-${x.id}-${y.id}`, iowe: true, recurring: false, name: y.note || 'Office cost', category: /rent/i.test(y.note) ? 'Rent' : /tea|milk|food|lunch|dinner/i.test(y.note) ? 'Food & tea' : 'Other', amount: y.amount, date: y.when, note: `Paid by ${x.name} – in "I owe"`, status: 'paid', addedBy: 'sidd' });
-  }
   return list.map((e) => ({ ...e, addedByName: findUser(e.addedBy)?.name || e.addedBy }));
 }
 function expenseSummary(month, now = Date.now()) {
@@ -3621,7 +3617,7 @@ function iOweOut(x, now = Date.now()) {
   const spent = r2(x.spent.reduce((a, y) => a + y.amount, 0)), paid = r2(x.paid.reduce((a, y) => a + y.amount, 0)), owe = r2(Math.max(0, spent - paid));
   let plan = null;
   if (x.plan?.amount > 0) { // fixed monthly pay-back (e.g. Rs 10,000 a month to Raheel)
-    const mo = todayStr(now).slice(0, 7), paidMonth = r2(x.paid.filter((y) => (y.when || '').startsWith(mo)).reduce((a, y) => a + y.amount, 0));
+    const mo = monthOf(todayStr(now)), paidMonth = r2(x.paid.filter((y) => y.when && monthOf(y.when) === mo).reduce((a, y) => a + y.amount, 0));
     const dueMonth = mo < x.plan.from ? 0 : r2(Math.max(0, Math.min(x.plan.amount, owe + paidMonth) - paidMonth));
     plan = { ...x.plan, month: mo, paidMonth, dueMonth, monthsLeft: Math.ceil(owe / x.plan.amount) };
   }
@@ -3635,6 +3631,14 @@ async function iOweReminders(now) {
   for (const x0 of db.iowe || []) { const x = iOweOut(x0, now); if (!x.plan?.dueMonth || Number(lp.date.slice(8)) < (x.plan.day || 1)) continue;
     sent += await pushOnce(`iowe|${x.id}|${x.plan.month}`, owners, { title: `💳 Pay ${x.name} Rs ${Math.round(x.plan.dueMonth).toLocaleString('en-PK')} this month`, body: `Office costs you owe: Rs ${Math.round(x.owe).toLocaleString('en-PK')} left. Tick it in Owner → Loans & I owe.`, tag: 'iowe', url: '/#owner/loans' }, now); }
   return sent;
+}
+/** Pay-backs in a month (for costs & profit): what was paid back, and this month's planned amount still to pay. */
+function iOweCosts(month, now = Date.now()) {
+  let paid = 0, due = 0; const cur = monthOf(todayStr(now));
+  for (const x0 of db.iowe || []) { const x = iOweOut(x0, now);
+    paid += x0.paid.filter((y) => y.when && monthOf(y.when) === month).reduce((a, y) => a + y.amount, 0);
+    if (month === cur && x.plan) due += x.plan.dueMonth; }
+  return { paid: r2(paid), due: r2(due) };
 }
 function iOweLine(b, needNote) {
   const amount = Number(String(b.amount ?? '').replace(/[, ]/g, '')); if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount');
@@ -5078,7 +5082,7 @@ async function api(req, res, url, body) {
       return send(res, 200, {
         salaryOverdue, salaryOverdueTotal, forMonth: workMonthFor(month),
         month, staff, payroll, payrollCalc, figures: mfig, ...es, extraExpenses: extraExp, extraIncome,
-        salariesEntered: Number(mfig.salaries) || 0, partsPaid, partsDue, profitEntered: mfig.profit ?? null,
+        salariesEntered: Number(mfig.salaries) || 0, partsPaid, partsDue, iowe: iOweCosts(month, now), profitEntered: mfig.profit ?? null,
         monthTotal: r2(es.monthTotal + extraExp),
         expPaid: r2(es.monthPaid + extraExp), expDue: es.monthUnpaid, // extra whole-month expenses count as paid
         salaryPaid, salaryDue: r2(Math.max(0, payroll - salaryPaid)),
