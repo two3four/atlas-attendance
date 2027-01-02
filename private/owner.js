@@ -2,7 +2,7 @@
 /* Owner-only screens (profit, reports, salaries, value board, profit goal, side deals, loans,
    notification log, badge approvals, storage, outside messages, voice relay).
    Served only to the owner's login – admin and staff never download this file. */
-const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['late', '⏰ Late insights'], ['deals', '🤝 Side deals'], ['loans', '💸 Loans given'], ['notifs', '🔔 Notifications']];
+const OWNER_SECTIONS = [['money', '💰 Profit'], ['reports', '📈 Reports'], ['expenses', '💸 Expenses'], ['salaries', '💵 Salary payments'], ['income', '🧮 Income & calculator'], ['people', '👥 People & admin'], ['value', '💎 Value board'], ['late', '⏰ Late insights'], ['deals', '🤝 Side deals'], ['loans', '💸 Loans & I owe'], ['notifs', '🔔 Notifications']];
 async function ownerView(v) {
   S.ownerSub = S.ownerSub || 'money';
   const chips = `<div class="onav-wrap"><button type="button" class="onav-arrow l" aria-label="Show tabs on the left">‹</button><div class="owner-nav">${OWNER_SECTIONS.map(([k, l]) => `<button type="button" class="chip-btn ${S.ownerSub === k ? 'on' : ''}" data-osec="${k}">${l}</button>`).join('')}</div><button type="button" class="onav-arrow r" aria-label="Show tabs on the right">›</button></div>`;
@@ -20,7 +20,7 @@ async function ownerView(v) {
     const on = nav.querySelector('.chip-btn.on'); if (on && (on.offsetLeft < nav.scrollLeft || on.offsetLeft + on.offsetWidth > nav.scrollLeft + nav.clientWidth)) nav.scrollLeft = on.offsetLeft - 40;
     upd(); setTimeout(upd, 300);
   };
-  if (S.ownerSub === 'loans') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return loansView(v.querySelector('#osub')); }
+  if (S.ownerSub === 'loans') { v.innerHTML = chips + '<div id="oiowe"></div><div id="osub"></div>'; bindChips(); iOweView(v.querySelector('#oiowe')); return loansView(v.querySelector('#osub')); }
   if (S.ownerSub === 'deals') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return sideDeals(v.querySelector('#osub')); }
   if (S.ownerSub === 'late') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return lateInsightsView(v.querySelector('#osub')); }
   if (S.ownerSub === 'value') { v.innerHTML = chips + '<div id="osub"></div>'; bindChips(); return valueBoard(v.querySelector('#osub')); }
@@ -340,6 +340,38 @@ async function shoutoutsCard(box, { onlyPending = false } = {}) {
   });
   box.querySelectorAll('[data-sogive]').forEach((b) => b.onclick = () => withBtn(b, async () => { const x = find(b.dataset.sogive); await send(x, 'give'); toast(`${x.badge.icon} Given to ${x.name}`); shoutoutsCard(box, { onlyPending }); }));
   box.querySelectorAll('[data-soskip]').forEach((b) => b.onclick = () => withBtn(b, async () => { await send(find(b.dataset.soskip), 'skip'); shoutoutsCard(box, { onlyPending }); }));
+}
+/* ---------- I owe: office costs staff paid from their own pocket (rent, food / tea, extras) – the owner pays them back later ---------- */
+async function iOweView(box) {
+  const r = await api('/api/owner/iowe');
+  const d = (w) => (w ? esc(fmtDate(w, { day: 'numeric', month: 'short', year: 'numeric' })) : '');
+  const card = (x) => `<div class="pv-card dl-card ${x.owe ? '' : 'muted'}">
+    <div class="row between"><b>👤 ${esc(x.name)}</b><span class="v-profit ${x.owe ? 'warn-t' : 'ok-t'}">${x.owe ? money(x.owe) : '✅ nothing due'}</span></div>
+    <div class="small muted">paid for the office ${money(x.total)}${x.paidBack ? ` · you paid back ${money(x.paidBack)}` : ''}</div>
+    ${x.plan ? `<div class="small" style="margin-top:.3rem">📅 Plan: <b>${money(x.plan.amount)} a month</b> · this month: ${x.plan.dueMonth ? `<b class="warn-t">${money(x.plan.dueMonth)} to pay</b>` : x.owe ? '<b class="ok-t">✅ paid</b>' : '—'}${x.owe ? ` · about ${x.plan.monthsLeft} month${x.plan.monthsLeft === 1 ? '' : 's'} left` : ''} <button class="ghost sm" data-iwplan="${esc(x.id)}">change</button></div>` : `<button class="ghost sm" data-iwplan="${esc(x.id)}" style="padding-left:0">📅 Set a monthly amount</button>`}
+    <details class="small" style="margin-top:.3rem"><summary>History (${x.spent.length + x.paid.length})</summary>
+      ${[...x.spent.map((y) => ({ ...y, k: 'spent' })), ...x.paid.map((y) => ({ ...y, k: 'paid' }))].sort((a, b) => (a.when < b.when ? 1 : -1)).map((y) => `<div class="row between" style="gap:.4rem;padding:.15rem 0">
+        <span>${y.k === 'spent' ? '🧾' : '💵'} ${d(y.when)} – ${y.k === 'spent' ? `${esc(x.name)} paid` : 'You paid back'} <b>${money(y.amount)}</b>${y.note ? ` · ${esc(y.note)}` : ''}</span>
+        <button class="ghost sm" data-iwdel="${esc(x.id)}|${y.k}|${esc(y.id || '')}" aria-label="Remove">✕</button></div>`).join('') || '<div class="muted">Nothing yet</div>'}</details>
+    <div class="row" style="gap:.35rem;margin-top:.4rem;flex-wrap:wrap"><button class="secondary sm" data-iwspent="${esc(x.id)}">+ ${esc(x.name)} paid an office cost</button><button class="sm" data-iwpaid="${esc(x.id)}">💵 I paid back</button></div>
+  </div>`;
+  box.innerHTML = `<div class="card"><div class="row between"><h2 style="margin:0">💳 I owe</h2><button class="sm" id="iwAdd">+ Person</button></div>
+    <div class="small muted" style="margin:.3rem 0 .6rem">🔒 Only you see this. Office costs someone paid from their own pocket – rent, food / tea, extras – that you pay back when you have time.</div>
+    <div class="stats" style="margin-bottom:.6rem"><div class="stat warn"><div class="v money">${money(r.total)}</div><div class="l">You still owe</div></div></div>
+    ${r.people.length ? r.people.map(card).join('') : '<p class="muted">Nobody yet.</p>'}</div>`;
+  const ask = (q, def = '') => { const a = prompt(q, def); if (!a) return null; const n = Number(String(a).replace(/[, ]/g, '')); if (!(n > 0)) { toast('Type an amount', true); return null; } return n; };
+  box.querySelector('#iwAdd').onclick = () => { const name = prompt('Who paid for the office?', ''); if (!name) return; api('/api/owner/iowe', { method: 'POST', body: { name } }).then(() => iOweView(box)).catch((e) => toast(e.message, true)); };
+  box.querySelectorAll('[data-iwspent]').forEach((b) => b.onclick = () => { const x = r.people.find((y) => y.id === b.dataset.iwspent);
+    const n = ask(`How much did ${x.name} pay for the office? (Rs)`); if (!n) return; const note = prompt('What was it for? (rent, tea, food, …)', ''); if (!note) return;
+    withBtn(b, async () => { await api(`/api/owner/iowe/${x.id}/spent`, { method: 'POST', body: { amount: n, note } }); toast('Added'); iOweView(box); }); });
+  box.querySelectorAll('[data-iwpaid]').forEach((b) => b.onclick = () => { const x = r.people.find((y) => y.id === b.dataset.iwpaid);
+    const n = ask(`How much did you pay back to ${x.name}? (Rs) – still owed: ${Math.round(x.owe).toLocaleString('en-PK')}`, String(Math.round(x.plan?.dueMonth || x.plan?.amount || x.owe))); if (!n) return;
+    withBtn(b, async () => { await api(`/api/owner/iowe/${x.id}/paid`, { method: 'POST', body: { amount: n, note: prompt('Note (optional)', '') || '' } }); toast('Saved'); iOweView(box); }); });
+  box.querySelectorAll('[data-iwplan]').forEach((b) => b.onclick = () => { const x = r.people.find((y) => y.id === b.dataset.iwplan);
+    const a = prompt(`How much will you pay ${x.name} every month? (Rs, 0 = no plan)`, String(x.plan?.amount || 10000)); if (a === null) return;
+    withBtn(b, async () => { await api(`/api/owner/iowe/${x.id}`, { method: 'PUT', body: { planAmount: Number(String(a).replace(/[, ]/g, '')) || 0 } }); toast('Saved'); iOweView(box); }); });
+  box.querySelectorAll('[data-iwdel]').forEach((b) => b.onclick = () => { const [id, k, lid] = b.dataset.iwdel.split('|'); if (!lid || !confirm('Remove this line?')) return;
+    withBtn(b, async () => { await api(`/api/owner/iowe/${id}/${k}/${lid}`, { method: 'DELETE' }); iOweView(box); }); });
 }
 /* ---------- loans given (owner): who owes him, approx or exact, daily reminder ---------- */
 const monthTxt = (w) => (!w ? '' : w.length === 7 ? new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(w + '-15T12:00:00Z')) : fmtDate(w, { day: 'numeric', month: 'short', year: 'numeric' }));

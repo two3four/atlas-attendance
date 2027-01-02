@@ -131,7 +131,8 @@ const app = require('../server.js');
   for (const un of ['usman', 'gull', 'hamza']) assert.ok(db.users.find((u) => u.username === un).minuteCut, un + ' short time cut on');
   const all = app.allExpenses();
   assert.equal(all.find((e) => e.name === 'Previous overdue').amount, 82510);
-  assert.deepEqual(db.recurring.map((t) => [t.name, t.amount]), [['Office rent', 6000], ['Milk', 2700], ['Internet', 6700]]);
+  assert.deepEqual(db.recurring.filter((t) => !t.endMonth || t.endMonth > '2026-12').map((t) => [t.name, t.amount]), [['Internet', 6700]], 'from January 2027 only Internet – rent / milk are paid by Raheel (I owe)');
+  { const ra = db.iowe.find((x) => x.username === 'raheel'); assert.equal(ra.spent[0].amount, 56160); assert.equal(ra.plan.amount, 10000); }
   const mo = app.localParts(Date.now(), db.settings.timezone).date.slice(0, 7);
   assert.deepEqual(db.salaryPays[`raheel|${mo}`].map((x) => [x.amount, x.payer, x.status]), [[40000, 'Dispatch (third party)', 'due'], [90000, 'Owner', mo === '2027-01' ? 'paid' : 'due']]); // January 2027: the owner's part was paid
   const spR = app.salaryPayments(mo).find((x) => x.username === 'raheel');
@@ -142,6 +143,6 @@ const app = require('../server.js');
   delete require.cache[require.resolve('../server.js')];
   const app2 = require('../server.js'); await app2.loadDb();
   assert.equal(app2.db.users.find((u) => u.username === 'usman').salary, 15000);
-  assert.equal(app2.db.recurring.length, 3, 'no duplicates');
+  assert.equal(app2.db.recurring.length, 1, 'no duplicates (rent / milk not added back)'); assert.equal(app2.db.iowe.length, 1, 'I owe not added twice');
   console.log('Company data tests passed ✔');
 })().catch((e) => { console.error(e); process.exit(1); });

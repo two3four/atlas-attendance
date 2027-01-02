@@ -447,6 +447,22 @@ function migrate(state) {
     }
     state.salaryJan2027 = true;
   }
+  // money the owner owes people who paid office costs from their own pocket (rent, food / tea, extras) – owner only
+  if (!Array.isArray(state.iowe)) state.iowe = [];
+  if (!state.iowe2027 && process.env.SKIP_COMPANY_DATA !== '1') {
+    if (state.users.some((u) => u.username === 'raheel') && !state.iowe.some((x) => x.username === 'raheel'))
+      state.iowe.push({ id: crypto.createHash('md5').update('iowe|raheel').digest('hex').slice(0, 12), name: 'Raheel', username: 'raheel', at: Date.now(),
+        plan: { amount: 10000, from: '2027-01', day: 1 },
+        spent: [{ id: crypto.createHash('md5').update('iowe-open|raheel').digest('hex').slice(0, 10), amount: 56160, when: '2027-01-02', note: 'Office costs from the previous months (rent, food / tea, extras) – balance' }], paid: [] });
+    state.iowe2027 = true;
+  }
+  // from January 2027 only Internet is an office expense; rent, milk / tea and the rest are paid by Raheel and go in "I owe"
+  if (!state.officeOnlyInternet && process.env.SKIP_COMPANY_DATA !== '1') {
+    const stop = (t) => !/internet/i.test(t.name || '') && /office rent|rent|milk|tea/i.test(t.name || '');
+    state.recurring = (state.recurring || []).filter((t) => !(stop(t) && t.startMonth > '2026-12')); // started in January or later – gone
+    for (const t of state.recurring) if (stop(t) && (!t.endMonth || t.endMonth > '2026-12')) t.endMonth = '2026-12'; // December stays, nothing from January
+    state.officeOnlyInternet = true;
+  }
   if (!state.aliJan2027Full) { const x = (state.salaryPays?.['aliakbar|2027-01'] || []).find((y) => y.status === 'paid' && y.amount === 13600); if (x) { x.full = true; x.note = 'December 2026 salary – paid in full'; } state.aliJan2027Full = true; }
   // Ali Akbar is paid by the hour: monthly salary ÷ 240 hours × his counted punch-in hours
   // Ali Akbar's weekday dispatch is its own contract: the client pays Rs 1,00,000 a month (weekend dispatch stays 40k)
@@ -2220,6 +2236,10 @@ function allExpenses(now = Date.now()) {
       list.push({ id: `rec-${t.id}-${mo}`, rid: t.id, recurring: true, name: t.name, category: t.category, amount: t.amount, date: `${mo}-${pad(Math.min(t.day || 1, calDays(mo)))}`, note: 'Every month', status: paidAt ? 'paid' : 'unpaid', paidAt, addedBy: t.addedBy, at: t.at });
     }
   }
+  for (const x of db.iowe || []) for (const y of x.spent || []) {
+    if (!y.id || /balance/i.test(y.note || '')) continue; // the opening balance is old months' costs – not added again
+    list.push({ id: `iowe-${x.id}-${y.id}`, iowe: true, recurring: false, name: y.note || 'Office cost', category: /rent/i.test(y.note) ? 'Rent' : /tea|milk|food|lunch|dinner/i.test(y.note) ? 'Food & tea' : 'Other', amount: y.amount, date: y.when, note: `Paid by ${x.name} – in "I owe"`, status: 'paid', addedBy: 'sidd' });
+  }
   return list.map((e) => ({ ...e, addedByName: findUser(e.addedBy)?.name || e.addedBy }));
 }
 function expenseSummary(month, now = Date.now()) {
@@ -2512,6 +2532,7 @@ async function runNotifications(now = Date.now()) {
   let sent = brkSent + await dealReminders(now).catch((e) => { console.error('deal reminders:', e.message); return 0; });
   sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
   sent += await salaryPartReminders(now).catch((e) => { console.error('salary reminders:', e.message); return 0; });
+  sent += await iOweReminders(now).catch((e) => { console.error('i-owe reminders:', e.message); return 0; });
   sent += await planNotifications(now).catch((e) => { console.error('plan notifications:', e.message); return 0; });
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
@@ -3594,6 +3615,31 @@ function profitGoal(pv, now) {
   return { monthly, yearly, profit, pace, gap: r2(monthly - pace), onTrack: pace >= monthly, daysLeft: dim - daysSoFar, needPerDay: r2(Math.max(0, monthly - profit) / left), projects,
     yearSoFar: r2(yearSoFar), startMonth: start, yearEnd, inWindow, monthsLeft, projection, caps, flex, daily: db.profitGoal?.daily || {}, shortfall, targets: projectTargets(pv, monthly, now),
     flexYear: inWindow && db.profitGoal?.flexYear !== false, baseMonthly, priorProfit: r2(priorProfit), monthsBefore, yearMonths, advice: [] };
+}
+/* ---------- I owe: office costs someone paid from their own pocket, paid back by the owner later ---------- */
+function iOweOut(x, now = Date.now()) {
+  const spent = r2(x.spent.reduce((a, y) => a + y.amount, 0)), paid = r2(x.paid.reduce((a, y) => a + y.amount, 0)), owe = r2(Math.max(0, spent - paid));
+  let plan = null;
+  if (x.plan?.amount > 0) { // fixed monthly pay-back (e.g. Rs 10,000 a month to Raheel)
+    const mo = todayStr(now).slice(0, 7), paidMonth = r2(x.paid.filter((y) => (y.when || '').startsWith(mo)).reduce((a, y) => a + y.amount, 0));
+    const dueMonth = mo < x.plan.from ? 0 : r2(Math.max(0, Math.min(x.plan.amount, owe + paidMonth) - paidMonth));
+    plan = { ...x.plan, month: mo, paidMonth, dueMonth, monthsLeft: Math.ceil(owe / x.plan.amount) };
+  }
+  return { ...x, total: spent, paidBack: paid, owe, plan };
+}
+/** Owner: on the plan's day each month, remind to pay back (e.g. "Pay Raheel Rs 10,000"). */
+async function iOweReminders(now) {
+  const owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username), lp = localParts(now, db.settings.timezone);
+  if (!owners.length || lp.minutes < 11 * 60) return 0;
+  let sent = 0;
+  for (const x0 of db.iowe || []) { const x = iOweOut(x0, now); if (!x.plan?.dueMonth || Number(lp.date.slice(8)) < (x.plan.day || 1)) continue;
+    sent += await pushOnce(`iowe|${x.id}|${x.plan.month}`, owners, { title: `💳 Pay ${x.name} Rs ${Math.round(x.plan.dueMonth).toLocaleString('en-PK')} this month`, body: `Office costs you owe: Rs ${Math.round(x.owe).toLocaleString('en-PK')} left. Tick it in Owner → Loans & I owe.`, tag: 'iowe', url: '/#owner/loans' }, now); }
+  return sent;
+}
+function iOweLine(b, needNote) {
+  const amount = Number(String(b.amount ?? '').replace(/[, ]/g, '')); if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount');
+  const note = String(b.note || '').trim().slice(0, 200); if (needNote && !note) bad('What was it for? (rent, tea, …)');
+  return { id: crypto.randomBytes(5).toString('hex'), amount: r2(amount), when: isDate(b.when) ? b.when : todayStr(), note };
 }
 /* ---------- loans given by the owner ---------- */
 function validLoan(b) {
@@ -4900,6 +4946,24 @@ async function api(req, res, url, body) {
     }
     /* ----- owner's side deals (his own work with outside people / investments) – separate from company money ----- */
     /* ----- loans given by the owner: who owes him, roughly how much and since when ----- */
+    if (p === '/api/owner/iowe' && m === 'GET') {
+      const list = (db.iowe || []).map((x) => iOweOut(x, now)).sort((a, b) => b.owe - a.owe);
+      return send(res, 200, { people: list, total: r2(list.reduce((a, x) => a + x.owe, 0)) });
+    }
+    if (p === '/api/owner/iowe' && m === 'POST') { // a new person
+      const name = String(body.name || '').trim().slice(0, 80); if (!name) bad('Who paid?');
+      const x = { id: crypto.randomBytes(6).toString('hex'), name, username: findUser(body.username)?.username || null, at: now, spent: [], paid: [] };
+      if (body.amount) x.spent.push(iOweLine(body, false));
+      (db.iowe ||= []).push(x); await saveDb(); return send(res, 200, iOweOut(x, now));
+    }
+    const iw = p.match(/^\/api\/owner\/iowe\/([a-f0-9]+)(?:\/(spent|paid)(?:\/([a-f0-9]+))?)?$/);
+    if (iw) {
+      const x = (db.iowe || []).find((y) => y.id === iw[1]); if (!x) throw new HttpError(404, 'Not found');
+      if (!iw[2] && m === 'PUT') { const a = Number(body.planAmount); if (!a) delete x.plan; else { if (!(a > 0 && a < 1e8)) bad('Bad amount'); x.plan = { amount: r2(a), from: x.plan?.from || todayStr(now).slice(0, 7), day: Math.min(28, Math.max(1, Number(body.planDay) || x.plan?.day || 1)) }; } await saveDb(); return send(res, 200, iOweOut(x, now)); }
+      if (!iw[2] && m === 'DELETE') { db.iowe = db.iowe.filter((y) => y !== x); await saveDb(); return send(res, 200, { ok: true }); }
+      if (iw[2] && !iw[3] && m === 'POST') { x[iw[2]].push(iOweLine(body, iw[2] === 'spent')); await saveDb(); return send(res, 200, iOweOut(x)); } // they paid a cost / I paid them back
+      if (iw[2] && iw[3] && m === 'DELETE') { x[iw[2]] = x[iw[2]].filter((y) => y.id !== iw[3]); await saveDb(); return send(res, 200, iOweOut(x)); }
+    }
     if (p === '/api/owner/loans' && m === 'GET') {
       const list = (db.loans || []).map(loanOut).sort((a, b) => (a.settled - b.settled) || b.owed - a.owed);
       return send(res, 200, { loans: list, totals: { owed: r2(list.filter((x) => !x.settled).reduce((a, x) => a + x.owed, 0)), approx: list.some((x) => !x.settled && x.hasApprox), people: list.filter((x) => !x.settled).length },
