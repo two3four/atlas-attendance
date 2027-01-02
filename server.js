@@ -908,6 +908,14 @@ function migrate(state) {
   // Markups January 2027: 175 each (Raheel's silent share comes to 175 too), the bonus still starts after 150, team goal 700
   if (!state.markups175b) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 175, bonusFrom: 150, goal: 700 }; state.markups175b = true; }
   // Markups January 2027: own target 150; the bonus unlocks at 175 (rising when the admin is behind) and then pays for every markup above 150; team goal 700
+  // Markups from January 2027 – targets by salary: Gull 175 (bonus unlocks at 200), Usman 150 (175), Hamza 125 (150); Rs 50 a markup above the own target;
+  // team goal 700 = 🎉 party; 625 = must level; Raheel's silent share = 700 − the unlock lines (175)
+  if (!state.markupsBySalary && process.env.SKIP_COMPANY_DATA !== '1') {
+    const mk = state.projects.find((p) => p.id === 'markups');
+    if (mk?.perPerson) { mk.perPerson = { ...mk.perPerson, goal: 700, must: 625, party: true };
+      for (const [un, t, ul] of [['gull', 175, 200], ['usman', 150, 175], ['hamza', 125, 150]]) { const a = state.users.find((u) => u.username === un)?.projects?.find((x) => x.projectId === mk.id); if (a) { a.personTarget = t; a.personUnlock = ul; } } }
+    state.markupsBySalary = true;
+  }
   if (!state.markupsUnlock175) { const mk = state.projects.find((p) => p.id === 'markups'); if (mk?.perPerson) mk.perPerson = { ...mk.perPerson, target: 150, bonusFrom: 150, unlock: 175, goal: 700 }; state.markupsUnlock175 = true; }
   // January 2027 hour targets (from Monday 4 Jan): Rosor 150 h (Zubair), Samih 172 h and Baba Gutter 68 h (Raheel); the profit plan uses the same
   if (!state.hourTargets2027) { for (const [id, h] of [['rosor', 150], ['samih', 172], ['baba-gutter', 68]]) { const pr = state.projects.find((x) => x.id === id); if (pr) pr.hourTarget = { from: '2027-01', target: h }; const g = state.profitGoal; if (g?.targets?.[id]) g.targets[id].qty = h; } state.hourTargets2027 = true; }
@@ -1569,9 +1577,10 @@ function dailyTargetFor(u, a, date) {
     for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i);
       if (i < refDay) doneBefore += doneFor(u.username, a.projectId, d) || 0;
       else if (worksOnProject(u, a, d) && !onApprovedLeave(u, d)) left++; }
-    const own = monthlyTargetFor(u, a, month), pr1 = projectById(a.projectId), unlock = doneBefore >= own ? bonusUnlockAt(pr1, month) : null;
+    const own = monthlyTargetFor(u, a, month), pr1 = projectById(a.projectId), unlock = doneBefore >= own ? bonusUnlockAt(pr1, month, Date.now(), u) : null;
     const need = Math.max(0, (unlock && unlock > own ? unlock : own) - doneBefore); /* own target first; once it's done, the push is toward the bonus unlock */
-    return left ? ceilUp(need / left) : 0;
+    const steady = mkBaseDaily(u, a, month); /* never lower than the steady pace – someone ahead keeps going (more bonus, team past 700) */
+    return Math.max(steady, left ? ceilUp(need / left) : 0) + mkCover(u, pr1, date).extra;
   }
   const plan = teamPlan(a.projectId, ref);
   if (!plan.weight) return 0;
@@ -1599,14 +1608,85 @@ function autoMonthlyShare(pid) {
 const perPersonOn = (pr, month) => !!(pr?.perPerson?.from && month >= pr.perPerson.from);
 const teamMonthlyFor = (pr, month) => (perPersonOn(pr, month) ? null : pr?.teamMonthlyTarget ?? null);
 const stretchFor = (pr, month) => (perPersonOn(pr, month) ? pr.perPerson.goal || null : pr?.stretchMonthlyTarget || null); /* per-person months: the team goal (everyone sees it) */
+/** Markups today for one person: the big number on their home page, their month, pace, bonus, the team party. */
+function markupsToday(u, now = Date.now()) {
+  const pr = projectById('markups'); if (!pr) return null;
+  const date = todayStr(now), month = monthOf(date); if (!perPersonOn(pr, month)) return null;
+  const a = mkAsg(u, pr); if (!a) return null;
+  const dim = daysInMonth(month), ref = dayNum(month, date);
+  let done = 0, doneToday = 0, daysDone = 0, left = 0;
+  for (let i = 1; i <= dim; i++) { const d = mDay(month, i), v = doneFor(u.username, pr.id, d) || 0, works = worksOnProject(u, a, d) && !onApprovedLeave(u, d);
+    if (i < ref) { done += v; if (works) daysDone++; } else if (i === ref) { done += v; doneToday = v; if (works) left++; } else if (works) left++; }
+  const target = monthlyTargetFor(u, a, month), unlock = bonusUnlockAt(pr, month, now, u), steady = mkBaseDaily(u, a, month);
+  const works = worksOnProject(u, a, date) && !onApprovedLeave(u, date), cover = mkCover(u, pr, date);
+  const today = works ? dailyTargetFor(u, a, date) : 0;
+  const pace = daysDone ? (done - doneToday) / daysDone : steady, projected = Math.round(done + Math.max(pace, steady) * Math.max(0, left - (doneToday >= today ? 1 : 0)));
+  const bonusEach = db.markupsBonus?.amount || 0, bonusNow = done >= unlock ? Math.max(0, done - target) * bonusEach : 0, bonusProj = projected >= unlock ? Math.max(0, projected - target) * bonusEach : 0;
+  const expected = steady * daysDone, ahead = Math.round((done - doneToday) - expected);
+  const team = projectMembers(pr.id).reduce((x, m) => x + (workForMonth(m, month).find((w) => w.projectId === pr.id)?.done || 0), 0) + (pr.includeAdmin ? adminMonthDone(pr.id, month) : 0);
+  return { month, date, works, today, doneToday, steady, cover: cover.from, coverExtra: cover.extra, monthDone: done, target, unlock, bonusFrom: target, bonusEach, bonusNow, bonusProj, projected, ahead, daysLeft: left,
+    forBonusPerDay: left ? Math.max(steady, ceilUp(Math.max(0, unlock - (done - doneToday)) / left)) : 0,
+    party: { done: Math.round(team * 10) / 10, goal: pr.perPerson.goal || 700, must: pr.perPerson.must || null } };
+}
+/** Admin / owner: everyone's markups plan for a day – who is working, each daily number, the silent target, the party. */
+function markupsPlan(date, now = Date.now()) {
+  const pr = projectById('markups'); if (!pr) return null;
+  const month = monthOf(date); if (!perPersonOn(pr, month)) return null;
+  const people = projectMembers(pr.id).map((m) => { const a = mkAsg(m, pr), rec = db.attendance[`${m.username}|${date}`];
+    const mw = workForMonth(m, month).find((w) => w.projectId === pr.id);
+    const status = !worksOnProject(m, a, date) ? 'off' : onApprovedLeave(m, date) ? 'leave' : rec?.in ? (rec.out ? 'done' : 'in') : 'notin';
+    return { username: m.username, name: m.name, status, shift: daySched(m, date), today: status === 'off' || status === 'leave' ? 0 : dailyTargetFor(m, a, date), doneToday: doneFor(m.username, pr.id, date) || 0,
+      steady: mkBaseDaily(m, a, month), cover: mkCover(m, pr, date).extra, monthDone: mw?.done || 0, target: monthlyTargetFor(m, a, month), unlock: bonusUnlockAt(pr, month, now, m) }; });
+  const silent = adminSilentTarget(pr, month), adminMonth = adminMonthDone(pr.id, month);
+  const team = people.reduce((x, p2) => x + p2.monthDone, 0) + (pr.includeAdmin ? adminMonth : 0);
+  const f = markupsForecast(month, now), projected = f ? f.people.reduce((x, p2) => x + p2.projected, 0) + (f.admin?.projected || 0) : null;
+  return { date, month, people, admin: { name: findUser(adminProfileUser())?.name || 'Admin', silent, done: adminMonth, today: adminDone(pr.id, date) || 0 }, party: { done: Math.round(team * 10) / 10, goal: pr.perPerson.goal || 700, must: pr.perPerson.must || null }, projected };
+}
+/** Admin before the shift: who is working on markups today, and who covers someone on leave. Owner: alert when the team is heading below 700. */
+async function markupsAlerts(now) {
+  const pr = projectById('markups'); if (!pr) return 0;
+  const date = todayStr(now), plan = markupsPlan(date, now); if (!plan) return 0;
+  const lp = localParts(now, db.settings.timezone), mins = lp.minutes; let sent = 0;
+  const admins = db.users.filter((u) => u.role === 'admin' && u.active !== false).map((u) => u.username), owners = db.users.filter((u) => u.role === 'owner').map((u) => u.username);
+  const working = plan.people.filter((p2) => p2.status !== 'off');
+  const firstStart = Math.min(...working.map((p2) => { const [h, m] = String(p2.shift?.start || '09:00').split(':').map(Number); return h * 60 + m; }), 24 * 60);
+  if (working.length && mins >= firstStart - 45 && mins < firstStart + 60) { // about 45 minutes before the first shift
+    const away = working.filter((p2) => p2.status === 'leave'), here = working.filter((p2) => p2.status !== 'leave');
+    const body = (away.length ? `🏖 On leave: ${away.map((p2) => p2.name).join(', ')} – their markups are split: ` : '✅ Everyone is working today: ') + here.map((p2) => `${p2.name} ${p2.today}${p2.cover ? ` (+${p2.cover})` : ''}`).join(' · ') + `. Team ${plan.party.done}/${plan.party.goal}.`;
+    sent += await pushOnce(`mkday|${date}`, [...admins, ...owners], { title: away.length ? `⚠️ Markups today: ${away.length} on leave` : '🎯 Markups today', body, tag: 'mkday', url: '/#work' }, now);
+  }
+  const dayOfMonth = dayNum(plan.month, date);
+  if (plan.projected != null && dayOfMonth >= 3 && mins >= 14 * 60 && plan.projected < plan.party.goal) {
+    const short = plan.party.goal - plan.projected, away = plan.people.filter((p2) => p2.status === 'leave').map((p2) => p2.name);
+    const behind = plan.people.filter((p2) => p2.status !== 'leave').map((p2) => ({ n: p2.name, g: p2.monthDone - p2.steady * Math.max(0, dayOfMonth - 1) })).filter((x) => x.g < -3).map((x) => `${x.n} ${Math.round(x.g)}`);
+    sent += await pushOnce(`mkshort|${date}`, owners, { title: `⚠️ Markups on pace for ${plan.projected} – ${short} short of 700`, body: [away.length ? `On leave today: ${away.join(', ')}` : '', behind.length ? `Behind: ${behind.join(', ')}` : '', 'Give markups to a backup, or push someone extra.'].filter(Boolean).join(' · '), tag: 'mkshort', url: '/#owner' }, now);
+  }
+  return sent;
+}
 /** the admin's silent share of the team goal: goal − everyone's own targets (only owner / admin see it) */
 /** the admin's silent share of the team goal: goal − everyone's bonus-unlock line (only owner / admin see it) */
-const adminSilentTarget = (pr, month) => { if (!perPersonOn(pr, month) || !pr.perPerson.goal) return null; const base = pr.perPerson.unlock ?? pr.perPerson.target; return Math.max(0, pr.perPerson.goal - projectMembers(pr.id).length * base); };
+const mkAsg = (u, pr) => u.projects?.find((x) => x.projectId === pr.id);
+/** a person's own unlock line before the admin's shortfall is added (e.g. Gull 200) */
+const unlockBaseFor = (pr, a) => a?.personUnlock ?? (a?.personTarget != null ? a.personTarget + Math.max(0, (pr.perPerson.unlock ?? pr.perPerson.target) - pr.perPerson.target) : pr.perPerson.unlock ?? pr.perPerson.target);
+/** working days of the month for the person on the project, and how many are approved leave */
+function mkDays(u, a, month) { let work = 0, leave = 0; for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i); if (!worksOnProject(u, a, d)) continue; work++; if (onApprovedLeave(u, d)) leave++; } return { work, leave }; }
+/** the person's steady daily number (own target ÷ working days) – the daily target never goes below it */
+const mkBaseDaily = (u, a, month) => { const pr = projectById(a.projectId), own = a.personTarget ?? pr.perPerson.target, { work } = mkDays(u, a, month); return work ? ceilUp(own / work) : 0; };
+/** someone on leave today: their daily number is split between the others working today */
+function mkCover(u, pr, date) {
+  const month = monthOf(date), team = projectMembers(pr.id), out = [];
+  const here = team.filter((m) => { const a = mkAsg(m, pr); return a && worksOnProject(m, a, date) && !onApprovedLeave(m, date); });
+  if (!here.some((m) => m.username === u.username)) return { extra: 0, from: [] };
+  let extra = 0;
+  for (const m of team) { const a = mkAsg(m, pr); if (!a || !worksOnProject(m, a, date) || !onApprovedLeave(m, date)) continue; const share = mkBaseDaily(m, a, month) / here.length; extra += share; out.push({ name: m.name, share: Math.round(share * 10) / 10 }); }
+  return { extra: Math.ceil(extra), from: out };
+}
+const adminSilentTarget = (pr, month) => { if (!perPersonOn(pr, month) || !pr.perPerson.goal) return null; return Math.max(0, pr.perPerson.goal - projectMembers(pr.id).reduce((x, m) => x + unlockBaseFor(pr, mkAsg(m, pr)), 0)); };
 /** Where the bonus unlocks for each person: from 175, going up slowly when the admin is behind his silent pace
  *  (his shortfall so far is shared by the team). The bonus, once unlocked, is paid for every markup above 150. */
-function bonusUnlockAt(pr, month, now = Date.now()) {
+function bonusUnlockAt(pr, month, now = Date.now(), u = null) {
   if (!perPersonOn(pr, month)) return null;
-  const base = pr.perPerson.unlock ?? pr.perPerson.target, silent = adminSilentTarget(pr, month), team = projectMembers(pr.id);
+  const a = u ? mkAsg(u, pr) : null, base = a ? unlockBaseFor(pr, a) : pr.perPerson.unlock ?? pr.perPerson.target, silent = adminSilentTarget(pr, month), team = projectMembers(pr.id);
   if (!silent || !team.length) return base;
   const today = todayStr(now), dim = daysInMonth(month); let all = 0, passed = 0;
   for (let i = 1; i <= dim; i++) { const d = mDay(month, i); if (!team.some((u) => worksOnProject(u, u.projects.find((a) => a.projectId === pr.id), d))) continue; all++; if (d < today) passed++; }
@@ -1617,7 +1697,7 @@ function bonusUnlockAt(pr, month, now = Date.now()) {
 const adminMonthDoneBefore = (pid, month, today) => { let t = 0; for (let i = 1; i <= daysInMonth(month); i++) { const d = mDay(month, i); if (d < today || monthOf(today) > month) t += adminDone(pid, d) || 0; } return t; };
 function monthlyTargetFor(u, a, month) {
   const pr0 = projectById(a.projectId);
-  if (perPersonOn(pr0, month)) return a.personTarget ?? pr0.perPerson.target; /* e.g. Markups from January 2027: 150 each */
+  if (perPersonOn(pr0, month)) return a.personTarget ?? pr0.perPerson.target; /* e.g. Markups from January 2027: Gull 175, Usman 150, Hamza 125 – leave does not lower it (the other days make up for it) */
   if (a.monthlyTarget != null) return a.monthlyTarget;
   const share = autoMonthlyShare(a.projectId);
   if (share != null) return share;
@@ -2418,7 +2498,8 @@ function projectChart(pr, month, now = Date.now(), showStretch = false) {
       }
     }
     const left = Math.max(0, stretchFor(pr, month) - monthDone);
-    stretch = { open: perPersonOn(pr, month), unlockAt: bonusUnlockAt(pr, month, now), bonusFrom: pr.perPerson?.bonusFrom ?? null, target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
+    const perUnlock = projectMembers(pr.id).some((m) => mkAsg(m, pr)?.personUnlock != null);
+    stretch = { open: perPersonOn(pr, month), unlockAt: perUnlock ? null : bonusUnlockAt(pr, month, now), bonusFrom: perUnlock ? null : pr.perPerson?.bonusFrom ?? null, party: !!pr.perPerson?.party, must: pr.perPerson?.must || null, target: stretchFor(pr, month), left, daysLeft, perDay: daysLeft ? Math.ceil(left / daysLeft) : null };
   }
   return {
     stretch,
@@ -2539,6 +2620,7 @@ async function runNotifications(now = Date.now()) {
   sent += await loanReminders(now).catch((e) => { console.error('loan reminders:', e.message); return 0; });
   sent += await salaryPartReminders(now).catch((e) => { console.error('salary reminders:', e.message); return 0; });
   sent += await iOweReminders(now).catch((e) => { console.error('i-owe reminders:', e.message); return 0; });
+  sent += await markupsAlerts(now).catch((e) => { console.error('markups alerts:', e.message); return 0; });
   sent += await planNotifications(now).catch((e) => { console.error('plan notifications:', e.message); return 0; });
   for (const u of db.users) {
     if (u.role !== 'user' || !u.active) continue;
@@ -3287,7 +3369,7 @@ function markupsForecast(month, now) {
     }
     const perDay = wdDone ? done / wdDone : 0;
     const tg = monthlyTargetFor(u, a, month);
-    return { username: u.username, name: u.name, done, target: tg, bonusFrom: perPersonOn(pr, month) ? pr.perPerson.bonusFrom ?? tg : tg, unlockAt: bonusUnlockAt(pr, month, now), perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
+    return { username: u.username, name: u.name, done, target: tg, bonusFrom: perPersonOn(pr, month) ? (a.personTarget != null ? tg : pr.perPerson.bonusFrom ?? tg) : tg, unlockAt: bonusUnlockAt(pr, month, now, u), perDay: Math.round(perDay * 10) / 10, wdLeft, projected: Math.round(done + perDay * wdLeft) };
   });
   // admin markups (credited to Raheel) – same per-day pace over the team's working days
   let admin = null;
@@ -4664,9 +4746,11 @@ async function api(req, res, url, body) {
   }
 
   /* ---------------- user routes ---------------- */
+  if (p === '/api/markups-plan' && m === 'GET') { if (!isManager(me)) throw new HttpError(403, 'Admins only'); const d = url.searchParams.get('date'); return send(res, 200, { plan: markupsPlan(isDate(d) ? d : todayStr(now), now) }); } // admin / owner: everyone's markups today
   if (p.startsWith('/api/user/')) {
     if (me.role !== 'user') throw new HttpError(403, 'Staff only');
 
+    if (p === '/api/user/markups' && m === 'GET') return send(res, 200, { mk: markupsToday(me, now) });
     if (p === '/api/user/today' && m === 'GET') {
       const sd = shiftDateFor(me, now);
       const open = openRecord(me, now);
@@ -5800,7 +5884,7 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 // Export the request handler itself (Vercel's Node preset can use it directly),
 // with helpers attached for tests and api/index.js.
 module.exports = handle;
-Object.assign(handle, { breakWatch, breakLocation, roiPush, projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
+Object.assign(handle, { markupsPlan, markupsToday, markupsAlerts, breakWatch, breakLocation, roiPush, projectValues, workPlan, planNotifications, markupsCoverage, adviser, monthStart, monthEnd, monthOf, monthDates, projectTargets, fillMonthlySalaries, salaryPayments, projectRevenue, firstDataMonth, memberValues, distM, autoPunchOut, lateInsights, fillSalaryPlans, weekRange, hourRateOn, hourIncome, autoFillHours, dailyBackup, spaceGuard, loanReminders, dealsDue, dealReminders, migrate, salaryPayments, allExpenses, startingSoon, nextShift, runNotifications, pushTo, loadDb, createServer, handle, computeMonth, zonedToUtc, localParts, shiftDateFor, lateAlerts, punchOutAlerts, workReminder });
 Object.defineProperty(handle, 'db', { get: () => cur() });
 
 if (require.main === module) {

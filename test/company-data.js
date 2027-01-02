@@ -144,5 +144,8 @@ const app = require('../server.js');
   const app2 = require('../server.js'); await app2.loadDb();
   assert.equal(app2.db.users.find((u) => u.username === 'usman').salary, 15000);
   assert.equal(app2.db.recurring.length, 1, 'no duplicates (rent / milk not added back)'); assert.equal(app2.db.iowe.length, 1, 'I owe not added twice');
+  { const mk = app2.db.projects.find((x) => x.id === 'markups'), tg = (un) => app2.db.users.find((u) => u.username === un).projects.find((x) => x.projectId === 'markups');
+    assert.deepEqual(['gull', 'usman', 'hamza'].map((un) => [tg(un).personTarget, tg(un).personUnlock]), [[175, 200], [150, 175], [125, 150]], 'markups targets by salary');
+    assert.equal(mk.perPerson.goal, 700); assert.equal(mk.perPerson.must, 625); }
   console.log('Company data tests passed ✔');
 })().catch((e) => { console.error(e); process.exit(1); });

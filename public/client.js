@@ -892,8 +892,46 @@ async function fillCheer(v) {
     celebrate(r.me);
   } catch {}
 }
+/* ----- 🎯 Markups: the big daily number on the staff home page, and the admin's plan for everyone ----- */
+function mkCardHTML(k) {
+  const need = k.today, got = k.doneToday || 0, pct = need ? Math.min(1, got / need) : 1, C = 2 * Math.PI * 54;
+  const done = need && got >= need, col = done ? 'var(--ok)' : pct >= 0.5 ? '#e0a800' : '#f97316';
+  const partyPct = Math.min(100, (k.party.done / k.party.goal) * 100);
+  const msg = !k.works ? '🏖 Not a markups day for you today.'
+    : k.monthDone >= k.unlock ? `💰 Bonus unlocked! Every markup above ${num(k.bonusFrom)} = Rs ${num(k.bonusEach)}. Now: <b>Rs ${num(k.bonusNow)}</b>`
+    : k.monthDone >= k.target ? `✅ Target done! Reach <b>${num(k.unlock)}</b> to unlock the bonus (Rs ${num(k.bonusEach)} each above ${num(k.bonusFrom)}).`
+    : k.ahead > 0 ? `🔥 You're <b>${num(k.ahead)} ahead</b>! Keep this pace → about <b>${num(k.projected)}</b> this month${k.bonusProj ? ` = <b>Rs ${num(k.bonusProj)}</b> bonus` : ''}.`
+    : k.ahead < 0 ? `💪 ${num(-k.ahead)} behind – today's number helps you catch up.` : '👍 Right on pace – keep going!';
+  return `<div class="card mk-card ${got ? '' : 'mk-pulse'} ${done ? 'mk-done' : ''}">
+    <div class="mk-top"><span>🎯 Markups today</span><span class="small muted">${esc(fmtDate(k.date))}</span></div>
+    <div class="mk-ring"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="54" class="mk-bg"/><circle cx="60" cy="60" r="54" class="mk-fg" style="stroke:${col};stroke-dasharray:${C};stroke-dashoffset:${C * (1 - pct)}"/></svg>
+      <div class="mk-num">${k.works ? num(Math.max(0, need - got)) || '✓' : '—'}</div><div class="mk-sub">${!k.works ? 'day off' : done ? 'today done! 🎉' : `to go · ${num(got)} / ${num(need)} done`}</div></div>
+    ${done ? '<div class="small" style="text-align:center;margin:.2rem 0 .4rem">Every extra markup counts – for you and the team!</div>' : ''}
+    <div class="mk-lines small">
+      <div>📅 This month: <b>${num(k.monthDone)} / ${num(k.target)}</b> · bonus unlocks at <b>${num(k.unlock)}</b></div>
+      <div>💰 For the bonus: <b>${num(k.forBonusPerDay)} a day</b> · Rs ${num(k.bonusEach)} for every markup above ${num(k.bonusFrom)}</div>
+      <div>${msg}</div>
+    </div>
+    <div class="mk-party"><div class="row between small"><b>🎉 Team party unlocks at ${num(k.party.goal)}</b><span>${num(k.party.done)} / ${num(k.party.goal)}</span></div>
+      <div class="bar"><i style="width:${partyPct}%"></i></div><div class="small muted">${k.party.done >= k.party.goal ? '🎉🎉 PARTY UNLOCKED! 🎉🎉' : `${num(Math.max(0, k.party.goal - k.party.done))} to go for the party`}</div></div>
+  </div>`;
+}
+function mkPlanHTML(P) {
+  const st = { in: '✅ in', done: '✅ done', notin: '⏳ not in yet', leave: '🏖 on leave', off: '— off' };
+  const working = P.people.filter((x) => x.status !== 'off'), away = working.filter((x) => x.status === 'leave');
+  return `<div class="card mk-plan"><div class="row between"><h3 style="margin:0">🎯 Markups plan – ${esc(fmtDate(P.date))}</h3><span class="small muted">🔒 admin &amp; owner</span></div>
+    <div class="notice ${away.length ? 'warn' : 'ok'} small" style="margin:.5rem 0">${away.length ? `🏖 ${away.map((x) => esc(x.name)).join(', ')} on leave – their markups are split between the others today.` : working.length ? `✅ All ${working.length} working today.` : 'No markups today.'} <b>Check before the shift that everyone is coming.</b></div>
+    <table class="tbl small"><tr><th>Person</th><th>Today</th><th>Month</th></tr>
+      ${P.people.map((x) => `<tr><td><b>${esc(x.name)}</b><br><span class="muted">${st[x.status] || x.status}</span></td><td><b>${x.status === 'leave' || x.status === 'off' ? '—' : `${num(x.doneToday)} / ${num(x.today)}`}</b>${x.cover ? `<br><span class="muted">incl. +${num(x.cover)} cover</span>` : ''}</td><td>${num(x.monthDone)} / ${num(x.target)}<br><span class="muted">bonus at ${num(x.unlock)}</span></td></tr>`).join('')}
+      <tr><td><b>${esc(P.admin.name)}</b> 🔒<br><span class="muted">silent target</span></td><td><b>${num(P.admin.today)}</b><br><span class="muted">team doesn't see it</span></td><td>${num(P.admin.done)} / ${num(P.admin.silent)}</td></tr></table>
+    <div class="mk-party" style="margin-top:.6rem"><div class="row between small"><b>🎉 Party at ${num(P.party.goal)}</b><span>${num(P.party.done)} / ${num(P.party.goal)}${P.party.must ? ` · must ${num(P.party.must)}` : ''}</span></div>
+      <div class="bar"><i style="width:${Math.min(100, (P.party.done / P.party.goal) * 100)}%"></i></div>
+      ${P.projected != null ? `<div class="small ${P.projected < P.party.goal ? 'warn-t' : 'ok-t'}">At this pace: about <b>${num(P.projected)}</b> this month${P.projected < P.party.goal ? ` – ${num(P.party.goal - P.projected)} short` : ' 🎉'}</div>` : ''}</div>
+    <div class="small muted" style="margin-top:.4rem">Everyone's own target + daily number: ${P.people.map((x) => `${esc(x.name)} ${num(x.steady)}/day`).join(' · ')} · team ${num(P.party.goal)} a month unlocks the party.</div></div>`;
+}
 async function userToday(v) {
   setTimeout(() => fillCheer(v), 0);
+  setTimeout(async () => { try { const { mk } = await api('/api/user/markups'); if (!mk || !v.isConnected) return; const el = document.createElement('div'); el.innerHTML = mkCardHTML(mk); v.prepend(el.firstElementChild); if (mk.works && mk.today && mk.doneToday >= mk.today && !sessionStorage.getItem('mkBurst' + mk.date)) { sessionStorage.setItem('mkBurst' + mk.date, '1'); try { confetti(); } catch { /* */ } } } catch { /* */ } }, 0);
   const [d, mon, rep] = await Promise.all([api('/api/user/today'), api('/api/user/month?month=' + curMonth()), api('/api/user/reports')]);
   const myProjects = (d.work || []);
   S.clockOffset = d.serverTime - Date.now();
@@ -1234,6 +1272,7 @@ async function planCard(el) {
   if (b) b.onclick = async () => { b.disabled = true; try { await api('/api/admin/plan/ack', { method: 'POST', body: {} }); planCard(el); } catch (e) { b.disabled = false; alert(e.message); } };
 }
 async function adminDashboard(v) {
+  setTimeout(async () => { try { const { plan } = await api('/api/markups-plan'); if (!plan || !v.isConnected) return; const el = document.createElement('div'); el.innerHTML = mkPlanHTML(plan); v.prepend(el.firstElementChild); } catch { /* */ } }, 0);
   const r = await api('/api/admin/overview?month=' + S.month);
   S.clockOffset = r.serverTime - Date.now();
   updateBadge(r.pendingLeaves);
